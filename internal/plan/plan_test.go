@@ -213,6 +213,28 @@ func TestFormSecurityReplacesTheEndpoints(t *testing.T) {
 	}
 }
 
+func TestNoBase(t *testing.T) {
+	// base is optional in AID 1.2, as Studio leaves it out; the hrefs are
+	// then absolute.
+	plans := edited(t, func(env map[string]any) {
+		em := endpoint(env, "InterfaceHTTP").(map[string]any)
+		var kept []any
+		for _, e := range em["value"].([]any) {
+			if e.(map[string]any)["idShort"] != "base" {
+				kept = append(kept, e)
+			}
+		}
+		em["value"] = kept
+		for _, v := range []string{"l1", "l2", "l3"} {
+			set(forms(env, "InterfaceHTTP", "voltage_"+v), "href", "http://pm-200.local:8080/api/measurements/voltage/"+v)
+		}
+	})
+	d := plans[1].Sources[0].Device
+	if len(plans[1].Findings) != 0 || d.Base != "http://pm-200.local:8080/" || d.Href != "http://pm-200.local:8080/api/measurements/voltage/l1" {
+		t.Fatalf("base %q, href %q, findings %v", d.Base, d.Href, plans[1].Findings)
+	}
+}
+
 func TestTopicSpellings(t *testing.T) {
 	for _, href := range []string{"pm200/000417/power", "/pm200/000417/power",
 		"mqtt://broker.local:1883/pm200/000417/power", "mqtt://BROKER.local/pm200/000417/power"} {
@@ -275,9 +297,14 @@ func TestFindings(t *testing.T) {
 		{"MQTT publish", 0, func(env map[string]any) {
 			set(forms(env, "InterfaceMQTT", "power_total"), "mqv_controlPacket", "publish")
 		}, "read with subscribe"},
-		{"no base", 1, func(env map[string]any) {
+		{"no base, relative href", 1, func(env map[string]any) {
 			set(endpoint(env, "InterfaceHTTP"), "base", "")
-		}, "has no host"},
+		}, "has no base"},
+		{"htv_headers", 1, func(env map[string]any) {
+			form := forms(env, "InterfaceHTTP", "voltage_l1").(map[string]any)
+			form["value"] = append(form["value"].([]any), map[string]any{"idShort": "htv_headers", "modelType": "SubmodelElementCollection",
+				"value": []any{map[string]any{"idShort": "Accept", "modelType": "Property", "valueType": "xs:string", "value": "text/csv"}}})
+		}, "htv_headers"},
 		{"MQTT over TLS", 0, func(env map[string]any) {
 			set(endpoint(env, "InterfaceMQTT"), "base", "mqtts://broker.local:8883")
 		}, "not supported yet"},

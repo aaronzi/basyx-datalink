@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
@@ -121,5 +122,12 @@ func TestDecode(t *testing.T) {
 		if (err == nil) != c.ok || got != c.want {
 			t.Errorf("Decode(%q, %q, %q): got %v, %v", c.contentType, c.typ, c.payload, got, err)
 		}
+	}
+}
+
+func TestErrorsDoNotQuotePayloads(t *testing.T) {
+	_, err := Decode("text/plain", "number", nil, []byte(strings.Repeat("x", maxPayload)))
+	if err == nil || len(err.Error()) > 100 {
+		t.Fatalf("got %d bytes of error", len(err.Error()))
 	}
 }

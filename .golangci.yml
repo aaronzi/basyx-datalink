@@ -30,6 +30,9 @@ linters:
     presets:
       # Such as the errors of Close in a defer.
       - std-error-handling
+    paths:
+      # A copy of gopher-lua's pattern matcher, kept close to the original.
+      - internal/luasandbox/pm
     rules:
       # The helpers of the tests take fixed arguments for readability.
       - path: _test\.go

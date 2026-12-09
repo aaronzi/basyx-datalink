@@ -29,6 +29,12 @@ var options = plan.Options{
 	Lua:            luasandbox.Limits{Timeout: time.Second, CallStackSize: 256, RegistryMaxSize: 65536},
 }
 
+// closeConnection as a status closes the connection instead of answering.
+const closeConnection = -1
+
+// blobReads counts the reads with Blob values per submodel ID.
+var blobReads = map[string]int{}
+
 // repository serves the submodels of Studio's PM-200 demo. status gives a
 // status code to answer instead for a submodel ID.
 func repository(t *testing.T, status map[string]int) client.Server {
@@ -75,6 +81,14 @@ func edited(t *testing.T, status map[string]int, change map[string]func(map[stri
 			return
 		}
 		id := decode(strings.TrimPrefix(r.URL.Path, "/submodels/"))
+		if r.URL.Query().Get("extent") == "withBlobValue" {
+			blobReads[id]++
+		}
+		if status[id] == closeConnection {
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			_ = conn.Close()
+			return
+		}
 		if code := status[id]; code != 0 {
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"messages":[]}`))
@@ -188,5 +202,21 @@ func TestBrokenAIMCFailsAlone(t *testing.T) {
 func TestRateLimitIsAnOutage(t *testing.T) {
 	if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusTooManyRequests}), options); err == nil {
 		t.Fatal("no error")
+	}
+}
+
+func TestBrokenConnectionIsAnOutage(t *testing.T) {
+	if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: closeConnection}), options); err == nil {
+		t.Fatal("a broken connection made the plans invalid")
+	}
+}
+
+func TestOnlyAIMCsAreReadWithBlobs(t *testing.T) {
+	clear(blobReads)
+	if _, err := Plans(context.Background(), repository(t, nil), options); err != nil {
+		t.Fatal(err)
+	}
+	if blobReads[sinkSubmodel] != 0 || blobReads["urn:studio:test:sm:asset-interfaces:aimc"] != 1 {
+		t.Fatalf("reads with Blob values: %v", blobReads)
 	}
 }

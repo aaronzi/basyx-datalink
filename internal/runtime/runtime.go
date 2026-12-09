@@ -3,12 +3,13 @@
 // SPDX-License-Identifier: MIT
 
 // Package runtime runs plans: one runner per plan that reads its sources,
-// evaluates the mapping whenever a value arrives, and hands the results to
-// the writer; and a supervisor that starts and stops runners by fingerprint.
+// evaluates the mapping whenever a value arrives, with the sources that have
+// a fresh value, and hands the results to the writer; and a supervisor that starts and stops runners by fingerprint.
 package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -128,22 +129,45 @@ func (r *Runner) run(ctx context.Context) {
 		for _, u := range batch {
 			apply(u, values, stale)
 		}
-		if len(stale) > 0 {
+		// Sources without a value yet, or failing ones, are left out, so the
+		// other outputs of the mapping are still written.
+		fresh := maps.Clone(values)
+		for id := range stale {
+			delete(fresh, id)
+		}
+		var err error
+		if len(fresh) > 0 {
+			err = r.evaluate(ctx, fresh)
+		}
+		switch {
+		case err != nil && len(fresh) < len(r.plan.Sources):
+			// Most likely a transformation that reads a source without a fresh
+			// value, as the demo's do: nothing is written until it has one.
 			for id, err := range stale {
-				setState("degraded", "source", id, "error", err)
+				setState("degraded", "source", id, "error", short(err))
 				break
 			}
-			continue
+		case err != nil:
+			setState("failing", "error", short(err))
+		case len(stale) > 0:
+			for id, err := range stale {
+				setState("degraded", "source", id, "error", short(err))
+				break
+			}
+		default:
+			setState("running")
 		}
-		if len(values) < len(r.plan.Sources) {
-			continue
-		}
-		if err := r.evaluate(ctx, values); err != nil {
-			setState("failing", "error", err)
-			continue
-		}
-		setState("running")
 	}
+}
+
+// short gives the error's text cut to 1 KiB: a transformation can raise an
+// error with a string of any size.
+func short(err error) string {
+	s := err.Error()
+	if len(s) > 1<<10 {
+		s = s[:1<<10] + fmt.Sprintf("… (%d bytes)", len(s))
+	}
+	return s
 }
 
 func apply(u update, values map[string]any, stale map[string]error) {
@@ -202,18 +226,26 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 	}
 }
 
-// evaluate runs the mapping on the current values and queues the results.
+// evaluate runs the mapping on the values of the sources that have a fresh
+// one and queues the results.
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
-	results := values
-	if r.plan.Script != nil {
-		var err error
-		if results, err = r.plan.Script.Run(ctx, maps.Clone(values)); err != nil {
-			return err
-		}
-		for id := range results {
-			if !r.hasSink(id) {
-				return fmt.Errorf("aimc_main returned %q, which is no SinkId", id)
+	if r.plan.Script == nil {
+		// Without a transformation the pairs are independent.
+		var errs []error
+		for _, sink := range r.plan.Sinks {
+			if v, ok := values[sink.ID]; ok {
+				errs = append(errs, r.sinks.Write(&r.plan, map[string]any{sink.ID: v}))
 			}
+		}
+		return errors.Join(errs...)
+	}
+	results, err := r.plan.Script.Run(ctx, maps.Clone(values))
+	if err != nil {
+		return err
+	}
+	for id := range results {
+		if !r.hasSink(id) {
+			return fmt.Errorf("aimc_main returned %q, which is no SinkId", id)
 		}
 	}
 	// A sink without a result is not written in this evaluation.

@@ -16,7 +16,6 @@ import (
 
 	lua "github.com/yuin/gopher-lua"
 	"github.com/yuin/gopher-lua/parse"
-	"github.com/yuin/gopher-lua/pm"
 )
 
 // Limits bound one evaluation.
@@ -28,14 +27,14 @@ type Limits struct {
 
 // The time limit is checked between Lua instructions, not inside the Go
 // functions of the string library. maxRep bounds what string.rep and
-// string.gsub with a string replacement create in one call; maxMatchSteps
-// bounds the backtracking of a pattern function.
+// string.gsub create in one call; maxMatchSteps bounds the work of one call
+// of a pattern function.
 //
 // shortcut: memory is not bounded in-process (a loop of s = s .. s still
 // grows), until transformations run in a separate process with limits.
 const (
 	maxRep        = 1 << 20
-	maxMatchSteps = 1e8
+	maxMatchSteps = 10_000_000 // about 50 ms
 	maxPattern    = 4 << 10
 	maxCaptures   = 32 // LUA_MAXCAPTURES of Lua 5.1
 	// maxSource bounds a transformation: gopher-lua's parser and compiler
@@ -119,6 +118,9 @@ func (s *Script) run(ctx context.Context, sources map[string]any) (map[string]an
 		CallStackSize:   s.limits.CallStackSize,
 		RegistrySize:    min(1024, s.limits.RegistryMaxSize),
 		RegistryMaxSize: s.limits.RegistryMaxSize,
+		// gopher-lua grows the registry by 32 slots and copies it each time,
+		// which costs quadratic time on the way to the maximum.
+		RegistryGrowStep: 4096,
 	})
 	defer L.Close()
 	ctx, cancel := context.WithTimeout(ctx, s.limits.Timeout)
@@ -136,9 +138,7 @@ func (s *Script) run(ctx context.Context, sources map[string]any) (map[string]an
 	for _, name := range removed {
 		L.SetGlobal(name, lua.LNil)
 	}
-	if str, ok := L.GetGlobal("string").(*lua.LTable); ok {
-		bound(L, str)
-	}
+	bound(L)
 
 	if err := L.CallByParam(lua.P{Fn: L.NewFunctionFromProto(s.proto), NRet: 0, Protect: true}); err != nil {
 		return nil, wrap(ctx, err)
@@ -177,242 +177,6 @@ func (s *Script) run(ctx context.Context, sources map[string]any) (map[string]an
 		values[string(key)] = value
 	})
 	return values, bad
-}
-
-// bound replaces the functions of the string library whose work the time
-// limit can not interrupt with checked ones.
-func bound(L *lua.LState, str *lua.LTable) {
-	str.RawSetString("rep", L.NewFunction(func(L *lua.LState) int {
-		text, n := L.CheckString(1), L.CheckInt(2)
-		if n > 0 && int64(len(text))*int64(n) > maxRep {
-			L.RaiseError("string.rep: result longer than %d bytes", maxRep)
-		}
-		L.Push(lua.LString(strings.Repeat(text, max(n, 0))))
-		return 1
-	}))
-	if original, ok := str.RawGetString("format").(*lua.LFunction); ok {
-		str.RawSetString("format", L.NewFunction(func(L *lua.LState) int {
-			if err := checkFormat(L.CheckString(1)); err != nil {
-				L.RaiseError("string.format: %v", err)
-			}
-			return original.GFunction(L)
-		}))
-	}
-	for _, name := range []string{"find", "match", "gmatch", "gfind", "gsub"} {
-		original, ok := str.RawGetString(name).(*lua.LFunction)
-		if !ok {
-			continue
-		}
-		// gmatch reads its iterator from an upvalue, so the wrapper keeps them.
-		var upvalues []lua.LValue
-		for _, u := range original.Upvalues {
-			upvalues = append(upvalues, u.Value())
-		}
-		str.RawSetString(name, L.NewClosure(func(L *lua.LState) int {
-			subject, pattern := L.CheckString(1), L.CheckString(2)
-			plain := name == "find" && lua.LVAsBool(L.Get(4))
-			if !plain {
-				if err := checkPattern(pattern, len(subject)); err != nil {
-					L.RaiseError("string.%s: %v", name, err)
-				}
-			}
-			if name == "gsub" {
-				return gsub(L, subject, pattern)
-			}
-			return original.GFunction(L)
-		}, upvalues...))
-	}
-}
-
-// gsub is string.gsub with Lua 5.1's replacement rules, built in linear
-// time and refused once the result is longer than maxRep. gopher-lua's own
-// copies the whole string for every match.
-func gsub(L *lua.LState, subject, pattern string) int {
-	L.CheckTypes(3, lua.LTString, lua.LTTable, lua.LTFunction)
-	repl := L.Get(3)
-	limit := -1 // as in gopher-lua: no limit
-	if n, ok := L.Get(4).(lua.LNumber); ok && n >= 0 && n < math.MaxInt32 {
-		limit = int(n)
-	}
-	matches, err := pm.Find(pattern, []byte(subject), 0, limit)
-	if err != nil {
-		L.RaiseError("string.gsub: %v", err)
-	}
-	var b strings.Builder
-	add := func(s string) {
-		if b.Len()+len(s) > maxRep {
-			L.RaiseError("string.gsub: result longer than %d bytes", maxRep)
-		}
-		b.WriteString(s)
-	}
-	// capture gives capture i (1-based) as a value; capture 0, or 1 without
-	// captures, is the whole match.
-	capture := func(m *pm.MatchData, i int) lua.LValue {
-		if i == 1 && m.CaptureLength() == 2 {
-			i = 0
-		}
-		if 2*i >= m.CaptureLength() {
-			L.RaiseError("string.gsub: invalid capture index %%%d", i)
-		}
-		if m.IsPosCapture(2 * i) {
-			return lua.LNumber(m.Capture(2 * i))
-		}
-		return lua.LString(subject[m.Capture(2*i):m.Capture(2*i+1)])
-	}
-	last := 0
-	for _, m := range matches {
-		start, end := m.Capture(0), m.Capture(1)
-		add(subject[last:start])
-		last = end
-		var v lua.LValue
-		switch r := repl.(type) {
-		case lua.LString:
-			var part strings.Builder
-			for i := 0; i < len(r); i++ {
-				c := r[i]
-				if c != '%' || i+1 == len(r) {
-					part.WriteByte(c)
-				} else if i++; r[i] >= '0' && r[i] <= '9' {
-					part.WriteString(capture(m, int(r[i]-'0')).String())
-				} else {
-					part.WriteByte(r[i]) // %% and %x give the character
-				}
-				if part.Len() > maxRep {
-					L.RaiseError("string.gsub: result longer than %d bytes", maxRep)
-				}
-			}
-			add(part.String())
-			continue
-		case *lua.LTable:
-			v = L.GetTable(r, capture(m, 1))
-		case *lua.LFunction:
-			n := max(1, m.CaptureLength()/2-1)
-			L.Push(r)
-			for i := 1; i <= n; i++ {
-				L.Push(capture(m, i))
-			}
-			L.Call(n, 1)
-			v = L.Get(-1)
-			L.Pop(1)
-		}
-		switch v := v.(type) {
-		case lua.LString, lua.LNumber:
-			add(v.String())
-		default:
-			if lua.LVAsBool(v) {
-				L.RaiseError("string.gsub: invalid replacement value (a %s)", v.Type())
-			}
-			add(subject[start:end]) // nil or false keeps the match
-		}
-	}
-	add(subject[last:])
-	L.Push(lua.LString(b.String()))
-	L.Push(lua.LNumber(len(matches)))
-	return 2
-}
-
-// checkFormat refuses widths and precisions of more than two digits, as Lua
-// 5.1 does; Go's fmt pads to a million characters per directive.
-func checkFormat(format string) error {
-	for i := 0; i < len(format); i++ {
-		if format[i] != '%' {
-			continue
-		}
-		i++
-		for i < len(format) && strings.IndexByte("-+ #0", format[i]) >= 0 {
-			i++
-		}
-		for _, part := range []string{"width", "precision"} {
-			digits := 0
-			for i < len(format) && format[i] >= '0' && format[i] <= '9' {
-				i++
-				digits++
-			}
-			if digits > 2 {
-				return fmt.Errorf("invalid format (%s too long)", part)
-			}
-			if part == "width" && i < len(format) && format[i] == '.' {
-				i++
-			} else {
-				break
-			}
-		}
-	}
-	return nil
-}
-
-// checkPattern refuses patterns that gopher-lua parses by recursion too deep
-// for the Go stack, or whose matching could take more than maxMatchSteps.
-func checkPattern(pattern string, n int) error {
-	if len(pattern) > maxPattern {
-		return fmt.Errorf("pattern longer than %d bytes", maxPattern)
-	}
-	steps, captures := matchSteps(pattern, n)
-	if captures > maxCaptures {
-		return fmt.Errorf("pattern has more than %d captures", maxCaptures)
-	}
-	if steps > maxMatchSteps {
-		return fmt.Errorf("pattern %q is too costly for a string of %d bytes", pattern, n)
-	}
-	return nil
-}
-
-// matchSteps is an upper bound on the steps of matching the pattern at every
-// position of a subject of n bytes, and the number of captures. Each
-// repetition (*, +, - or ? after a character class), %b and back-reference
-// can backtrack or compare over the whole subject.
-func matchSteps(pattern string, n int) (steps float64, captures int) {
-	repetitions := 1 // the start positions
-	class := false   // whether a character class was just read
-	for i := 0; i < len(pattern); i++ {
-		switch c := pattern[i]; {
-		case c == '%' && i+1 < len(pattern) && pattern[i+1] == 'b':
-			repetitions++
-			i += 3
-			class = false
-		case c == '%' && i+1 < len(pattern) && pattern[i+1] == 'f':
-			i = skipSet(pattern, i+2)
-			class = false
-		case c == '%' && i+1 < len(pattern) && pattern[i+1] >= '1' && pattern[i+1] <= '9':
-			repetitions++
-			i++
-			class = false
-		case c == '%':
-			i++
-			class = true
-		case c == '[':
-			i = skipSet(pattern, i)
-			class = true
-		case (c == '*' || c == '+' || c == '-' || c == '?') && class:
-			repetitions++
-			class = false
-		case c == '(':
-			captures++
-			class = false
-		case c == ')':
-			class = false
-		default:
-			class = true
-		}
-	}
-	return math.Pow(float64(n+1), float64(repetitions)), captures
-}
-
-// skipSet gives the index of the ] that ends the set starting at i.
-func skipSet(pattern string, i int) int {
-	j := i + 1
-	if j < len(pattern) && pattern[j] == '^' {
-		j++
-	}
-	if j < len(pattern) && pattern[j] == ']' {
-		j++
-	}
-	for ; j < len(pattern) && pattern[j] != ']'; j++ {
-		if pattern[j] == '%' {
-			j++
-		}
-	}
-	return j
 }
 
 func wrap(ctx context.Context, err error) error {

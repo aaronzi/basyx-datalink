@@ -50,6 +50,9 @@ const (
 // again. A variable for tests.
 var subscribeRetry = 30 * time.Second
 
+// reconnectBackoff gives the delay before an MQTT connection is tried again.
+var reconnectBackoff = autopaho.DefaultExponentialBackoff()
+
 // Pool reads sources.
 type Pool struct {
 	guard   *netguard.Guard
@@ -162,7 +165,9 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	if u.Port() == "" {
 		host = net.JoinHostPort(u.Hostname(), "1883")
 	}
-	user, password, _, err := p.credential(d, d.Base)
+	// A secret that can not be read yet fails the subscription, which the
+	// runner tries again.
+	user, _, _, err := p.credential(d, d.Base)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +177,13 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	p.mu.Lock()
 	b, ok := p.brokers[key]
 	if !ok {
-		b, err = p.connect(host, user, password)
+		// Read on every connection attempt, so that a corrected or rotated
+		// secret is used without a restart.
+		credential := func() (string, string, error) {
+			user, password, _, err := p.credential(d, d.Base)
+			return user, password, err
+		}
+		b, err = p.connect(host, credential)
 		if err != nil {
 			p.mu.Unlock()
 			return nil, err
@@ -221,7 +232,7 @@ type broker struct {
 	retries map[string]*time.Timer // at most one pending retry per topic
 }
 
-func (p *Pool) connect(host, user, password string) (*broker, error) {
+func (p *Pool) connect(host string, credential func() (string, string, error)) (*broker, error) {
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
 	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry,
@@ -231,12 +242,16 @@ func (p *Pool) connect(host, user, password string) (*broker, error) {
 		ServerUrls:                    []*url.URL{server},
 		KeepAlive:                     30,
 		CleanStartOnInitialConnection: true,
-		ReconnectBackoff:              autopaho.DefaultExponentialBackoff(),
-		ConnectUsername:               user,
-		ConnectPassword:               []byte(password),
+		ReconnectBackoff:              reconnectBackoff,
 		// Asks MQTT 5 brokers not to send packets DataLink would refuse anyway,
 		// since paho reads a whole packet into memory before handing it over.
 		ConnectPacketBuilder: func(c *paho.Connect, _ *url.URL) (*paho.Connect, error) {
+			user, password, err := credential()
+			if err != nil {
+				return nil, err
+			}
+			c.Username, c.UsernameFlag = user, user != ""
+			c.Password, c.PasswordFlag = []byte(password), password != ""
 			if c.Properties == nil {
 				c.Properties = &paho.ConnectProperties{}
 			}
@@ -300,9 +315,14 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 
 func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, topic string, qos byte) {
 	// This attempt replaces a pending retry, such as after a reconnection.
+	// A topic whose last plan stopped meanwhile is not subscribed again.
 	b.mu.Lock()
 	b.stopRetry(topic)
+	used := len(b.topics[topic]) > 0
 	b.mu.Unlock()
+	if !used {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: topic, QoS: qos}}})
@@ -425,6 +445,25 @@ func Decode(contentType, typ string, keys []string, payload []byte) (any, error)
 	return convert(v, typ)
 }
 
+// describe names a decoded value in an error without quoting a payload of
+// up to maxPayload bytes into the log.
+func describe(v any) string {
+	switch x := v.(type) {
+	case string:
+		if len(x) > 64 {
+			return fmt.Sprintf("a string of %d bytes", len(x))
+		}
+		return strconv.Quote(x)
+	case map[string]any:
+		return "a JSON object"
+	case []any:
+		return "a JSON array"
+	case nil:
+		return "null"
+	}
+	return fmt.Sprint(v)
+}
+
 func convert(v any, typ string) (any, error) {
 	switch typ {
 	case "number", "integer":
@@ -435,10 +474,10 @@ func convert(v any, typ string) (any, error) {
 		case string:
 			var err error
 			if f, err = strconv.ParseFloat(x, 64); err != nil {
-				return nil, fmt.Errorf("%q is not a number", x)
+				return nil, fmt.Errorf("%s is not a number", describe(x))
 			}
 		default:
-			return nil, fmt.Errorf("%v is not a number", v)
+			return nil, fmt.Errorf("%s is not a number", describe(v))
 		}
 		if math.IsNaN(f) || math.IsInf(f, 0) || (typ == "integer" && f != math.Trunc(f)) {
 			return nil, fmt.Errorf("%v is not a valid %s", f, typ)
@@ -457,12 +496,12 @@ func convert(v any, typ string) (any, error) {
 				return b, nil
 			}
 		}
-		return nil, fmt.Errorf("%v is not a boolean", v)
+		return nil, fmt.Errorf("%s is not a boolean", describe(v))
 	case "string":
 		if s, ok := v.(string); ok {
 			return s, nil
 		}
-		return nil, fmt.Errorf("%v is not a string", v)
+		return nil, fmt.Errorf("%s is not a string", describe(v))
 	}
 	if v == nil {
 		return nil, errors.New("no value")

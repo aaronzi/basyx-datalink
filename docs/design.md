@@ -222,9 +222,11 @@ of the mappings that reference it. Only a failed connection, a server error,
 a 401 or 407 for DataLink's own identity, a 408 or a 429 fail the whole
 discovery, which leaves running plans as they are and is retried with backoff
 from one second up to `events.resync`. So does a discovery that takes longer
-than `events.resync`, such as a listing whose pages do not end. Submodels are
-always read with `extent=withBlobValue`, since an AIMC can also be referenced
-by another one.
+than `events.resync`, such as a listing whose pages do not end. AIMC
+submodels are read with `extent=withBlobValue`, also when another AIMC
+references one; all other submodels without Blob values, since sink and
+source submodels can hold large Blobs. Each referenced submodel is read once
+per resync.
 
 ### Parsing
 
@@ -264,12 +266,15 @@ For a device source, the compiler takes from the AID:
   entries of `securityDefinitions`. A form's own `security` replaces the
   endpoint's, as in WoT, if it refers to a scheme; the AID template has an
   entry without a reference in each form. Security that refers to no scheme,
-  or to one that is not in `securityDefinitions`, gives an invalid mapping. The `base` of HTTP must be `http` or `https`, and of
-  MQTT `mqtt` or `tcp`, with a host; MQTT over TLS or WebSocket is not
-  supported yet,
+  or to one that is not in `securityDefinitions`, gives an invalid mapping.
+  The `base` of HTTP must be `http` or `https`, and of MQTT `mqtt` or
+  `tcp`, with a host; MQTT over TLS or WebSocket is not supported yet.
+  `base` is optional in AID 1.2, and Studio leaves it out when none is
+  given. Then the `href` must be absolute, and its origin is the base,
 * the property's `type`, `unit` and `observable`, and its `forms` with
   `href`, `contentType` and the binding's terms (`htv_*`, `mqv_*`, `modv_*`,
-  and the OPC UA node ID form).
+  and the OPC UA node ID form). `htv_headers` is not sent yet, so a form
+  with headers gives an invalid mapping rather than requests without them.
 
 A nested property (one under `properties` of an object property) has no
 forms of its own. DataLink reads the top-level property with its form and
@@ -314,8 +319,16 @@ Each plan has one runner, a goroutine that owns the plan's state:
 * the status (see [Errors and Status](#errors-and-status)).
 
 Sources deliver values to the runner over a channel. The runner evaluates the
-mapping when a value arrives and every source has a value, as AIMC 2.0
-re-evaluates the whole configuration on any change. Evaluations of one plan
+mapping when a value arrives, with the sources that have a fresh value, as
+AIMC 2.0 re-evaluates the whole configuration on any change. A source
+without a value yet, such as an MQTT topic without a retained message, or a
+failing one is left out (nil in Lua). So one source does not hold back the
+outputs that do not need it: Studio's block editor writes each output only
+when the sources it needs have a value, and without a transformation each
+source/sink pair is written on its own. A hand-written transformation that
+reads a missing source gets nil; if it then fails, as the transformations of
+Studio's demo do, the runner reports no error and writes nothing until every
+source has a fresh value, as if it had waited for them. Evaluations of one plan
 never overlap. Values that arrive during an evaluation are folded into one
 next evaluation with the newest value of each source, so a fast source can
 not build up a queue.
@@ -423,15 +436,26 @@ The sandbox:
   stack.
 * The context is checked between Lua instructions, not inside the Go
   functions of the libraries. The string functions that can run long in one
-  call are wrapped. `string.rep` and `string.gsub` create at most 1 MiB.
-  DataLink has its own `gsub` with Lua 5.1's replacement rules, since
-  gopher-lua's copies the whole string for every match. `string.format`
-  refuses widths and precisions of more than two digits, as Lua 5.1 does.
-  `find`, `match`, `gmatch` and `gsub` refuse patterns longer than 4 KiB or
-  with more than 32 captures (gopher-lua parses captures by recursion), and
-  patterns whose backtracking over the subject could take more than 10^8
-  steps: each `*`, `+`, `-` or `?` after a character class, each `%b` and
-  each back-reference `%1` to `%9` multiplies by the subject's length.
+  call are replaced. `string.rep` and `string.gsub` create at most 1 MiB.
+  `find`, `match`, `gmatch` and `gsub` run on a copy of gopher-lua's
+  pattern matcher (`internal/luasandbox/pm`, MIT) that counts its steps and
+  stops a call after 10^7 of them, about 50 ms, and at a recursion depth of
+  200,000. They refuse patterns longer than 4 KiB or with more than 32
+  captures, since gopher-lua parses captures by recursion, and `%f`, which
+  gopher-lua reads as the letter f rather than as a frontier.
+* DataLink's `gsub` is linear and follows Lua 5.1: a count below 1 replaces
+  nothing, and a number is accepted as the replacement. gopher-lua's copies
+  the whole string for every match. `string.format` accepts only Lua 5.1's
+  directives, with at most two digits of width and of precision, and needs
+  an argument for each; gopher-lua hands the format to Go's `fmt`, which
+  also takes argument indexes, `*` and verbs such as `%v`.
+* `tostring`, `%s` in `string.format` and `gsub` write numbers with `%.14g`
+  as Lua 5.1 does, so `0.1 + 0.2` gives `0.3`, as in Studio's preview. Inside
+  the VM, `..` still writes all digits (`0.30000000000000004`); that can
+  only change in gopher-lua.
+* The registry grows by 4096 slots at a time; gopher-lua's default of 32
+  copies it on every step, which costs quadratic time up to
+  `registryMaxSize`.
 * A transformation longer than 64 KiB is an error of the mapping, since
   gopher-lua's parser and compiler recurse once per nesting level.
 * If an evaluation still has not returned after twice `lua.timeout`, the
@@ -454,7 +478,8 @@ evaluation is written, whatever the order of the sinks.
 A pushed source whose subscription fails, such as before a secret file is
 mounted, is subscribed again with backoff from one second to 30 seconds. A
 topic the broker refuses is tried again after 30 seconds, with at most one
-pending retry per topic, also across reconnections.
+pending retry per topic, also across reconnections, and not after its last
+plan stopped.
 
 ## Writing Values
 
@@ -572,8 +597,8 @@ Each plan has a status:
   to.
 
 A failing source keeps its last value in the cache, marked stale, and the
-plan is `degraded`. The runner does not evaluate with a stale value; it
-evaluates again when the source recovers. A Lua error fails one evaluation;
+plan is `degraded`. The runner does not evaluate with a stale value: the
+source is left out until it recovers. A Lua error fails one evaluation;
 the next value tries again. None of this affects other plans.
 
 The status is served by the admin API and summarised in metrics. Whether it is
@@ -632,8 +657,10 @@ redirect to another port of the same host. Without the origin, whoever can edit 
 allowlisted host of their own and receive the password.
 
 Secrets come from environment variables or files in the MVP, and from
-Kubernetes secrets and Vault in milestone 4. They are read when needed, held
-only in the endpoint pool, and never logged, written to the AAS or returned
+Kubernetes secrets and Vault in milestone 4. They are read when needed, for
+HTTP on each request and for MQTT on each connection attempt, so a corrected
+or rotated secret is used without a restart. They are held only in the
+endpoint pool, and never logged, written to the AAS or returned
 by the admin API.
 
 ### AAS Side
@@ -694,7 +721,10 @@ Studio's ADR 0055 keeps live device access out of Studio.
 ## Observability
 
 * Logs: `log/slog` with JSON output, one record per plan state change and per
-  error, with the plan ID. Payloads are logged only at debug level.
+  error, with the plan ID. Payloads are logged only at debug level. Error
+  text is cut to 1 KiB, since a transformation can raise an error of any
+  size, and decoding errors name the type and length of a value rather
+  than quote it.
 * Metrics (milestone 4, Prometheus and OpenTelemetry): plans by state,
   evaluations and their duration, Lua errors, reads and writes by endpoint
   and result, open connections, event lag.

@@ -155,8 +155,15 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 	case "2":
 		p.QoS = 2
 	}
+	// base is optional in AID 1.2; then the href is absolute.
+	if href, err := url.Parse(p.Href); p.Base == "" && err == nil && href.IsAbs() && href.Host != "" {
+		p.Base = href.Scheme + "://" + href.Host + "/"
+	}
 	switch p.Binding {
 	case BindingHTTP:
+		if len(aasutil.Children(aasutil.Child(form, "", "htv_headers"))) > 0 {
+			return nil, true, fmt.Errorf("htv_headers is not supported yet")
+		}
 		err = p.resolveHTTP()
 	case BindingMQTT:
 		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"))
@@ -220,6 +227,9 @@ func (p *Property) resolveMQTT(controlPacket string) error {
 // baseURL parses the endpoint's base, which must have one of the schemes
 // and a host.
 func baseURL(base string, schemes ...string) (*url.URL, error) {
+	if base == "" {
+		return nil, fmt.Errorf("the interface has no base, and the href is not an absolute URL")
+	}
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, fmt.Errorf("base %q: %w", base, err)

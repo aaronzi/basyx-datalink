@@ -140,10 +140,16 @@ func TestGsubLikeLua(t *testing.T) {
   local e = ("a.b"):gsub("%.", { ["."] = false })
   local f = ("()"):gsub("()", "%1")
   local g = ("hi"):gsub("", "-")
-  return { a = a, n = n, b = b, c = c, d = d, e = e, f = f, g = g }
+  local h, hn = ("aaa"):gsub("a", "b", 0)
+  local i = ("a,b"):gsub(",", 0)
+  local j = ("aaa"):gsub("a", "b", "2")
+  local k = ("x"):gsub("x", function() return 0.1 + 0.2 end)
+  return { a = a, n = n, b = b, c = c, d = d, e = e, f = f, g = g, h = h, hn = hn, i = i, j = j, k = k,
+    l = tostring(0.1 + 0.2), m = tostring(3), o = string.format("%s|%5.1f", 0.1 + 0.2, 2) }
 end`, nil)
 	want := map[string]any{"a": "hell0 world", "n": 1.0, "b": "1 = x, 2 = y", "c": "aabbcc",
-		"d": "50% of", "e": "a.b", "f": "1(2)3", "g": "-h-i-"}
+		"d": "50% of", "e": "a.b", "f": "1(2)3", "g": "-h-i-", "h": "aaa", "hn": 0.0, "i": "a0b", "j": "bba",
+		"k": "0.3", "l": "0.3", "m": "3", "o": "0.3|  2.0"}
 	if err != nil || fmt.Sprint(result) != fmt.Sprint(want) {
 		t.Fatalf("got %v, %v", result, err)
 	}
@@ -163,10 +169,15 @@ func TestStringWorkIsBounded(t *testing.T) {
 		"gsub, function":     `string.gsub(string.rep("a", 1000), "a", function() return string.rep("b", 2000) end)`,
 		"format, width":      `string.format("%999999d", 1)`,
 		"format, precision":  `string.format("%.100f", 1)`,
+		"format, index":      `string.format("%.[1]999999f", 1)`,
+		"format, Go verb":    `string.format("%v", {})`,
+		"format, missing":    `string.format("%d %d", 1)`,
+		"unpack":             `unpack({}, 1, 1e5)`,
 	} {
 		start := time.Now()
 		_, err := run(t, "function aimc_main(s) local x = "+src+" return {} end", nil)
-		if err == nil && name != "gsub, many matches" {
+		// A count below 1 means no replacement in Lua 5.1, so nothing to refuse.
+		if err == nil && name != "gsub, many matches" && name != "gsub, limit -1" && name != "gsub, limit NaN" {
 			t.Errorf("%s: no error", name)
 		}
 		if d := time.Since(start); d > time.Second {
@@ -185,13 +196,38 @@ func TestLongTransformation(t *testing.T) {
 	}
 }
 
-func TestMatchSteps(t *testing.T) {
-	for pattern, repetitions := range map[string]int{
-		"abc": 1, "%d+": 2, "(%d+)-(%d+)": 3, "[%]-]*x": 2, "a-b": 2, "%b()": 2, "%f[%w]%w+": 2, "a?b": 2,
-		"(.-)%1": 3,
+func TestPatternIdioms(t *testing.T) {
+	// Common idioms work on long strings; the step budget counts real work.
+	result, err := run(t, `function aimc_main(s)
+  local text = string.rep(" ", 1000) .. string.rep("ab", 5000) .. string.rep(" ", 1000)
+  local words = 0
+  for w in ("one two three"):gmatch("%a+") do words = words + 1 end
+  local a, b, x = ("key=42"):find("=(%d+)")
+  return {
+    trimmed = #text:match("^%s*(.-)%s*$"),
+    date = ("2026-12-09"):gsub("(%d+)-(%d+)-(%d+)", "%3.%2.%1"),
+    words = words, a = a, b = b, x = x,
+    plain = ("a.b"):find(".", 1, true),
+    init = ("aXbX"):find("X", 3),
+  }
+end`, nil)
+	want := map[string]any{"trimmed": 10000.0, "date": "09.12.2026", "words": 3.0, "a": 4.0, "b": 6.0, "x": "42", "plain": 2.0, "init": 4.0}
+	if err != nil || fmt.Sprint(result) != fmt.Sprint(want) {
+		t.Fatalf("got %v, %v", result, err)
+	}
+	// Patterns that backtrack too long, also those an estimate missed.
+	for name, src := range map[string]string{
+		"frontier":       `string.rep("f", 61):find(string.rep("%f[f]*", 12) .. "y")`,
+		"long literal":   `string.rep("a", 4000):find("a*" .. string.rep("a", 2000) .. "b")`,
+		"deep recursion": `string.rep("f", 999000):find("[f]*")`,
 	} {
-		if got, _ := matchSteps(pattern, 9); got != math.Pow(10, float64(repetitions)) {
-			t.Errorf("%s: got %v, want %v", pattern, got, math.Pow(10, float64(repetitions)))
+		start := time.Now()
+		_, err := run(t, "function aimc_main(s) local x = "+src+" return {} end", nil)
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+		if err == nil && name != "deep recursion" {
+			t.Errorf("%s: no error", name)
 		}
 	}
 }

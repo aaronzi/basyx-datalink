@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
+	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -33,6 +34,8 @@ type fakeBroker struct {
 	conn       net.Conn
 	subscribed chan string
 	subscribes map[string]int
+	password   string   // if set, CONNECTs with another one are refused
+	passwords  []string // of every CONNECT
 }
 
 func (b *fakeBroker) count(topic string) int {
@@ -79,7 +82,18 @@ func (b *fakeBroker) serve(conn net.Conn) {
 		}
 		switch p := cp.Content.(type) {
 		case *packets.Connect:
-			b.write(packets.NewControlPacket(packets.CONNACK))
+			b.mu.Lock()
+			b.passwords = append(b.passwords, string(p.Password))
+			refuse := b.password != "" && string(p.Password) != b.password
+			b.mu.Unlock()
+			ack := packets.NewControlPacket(packets.CONNACK)
+			if refuse {
+				ack.Content.(*packets.Connack).ReasonCode = 0x86 // bad user name or password
+				b.write(ack)
+				_ = conn.Close()
+				return
+			}
+			b.write(ack)
 		case *packets.Subscribe:
 			ack := packets.NewControlPacket(packets.SUBACK)
 			suback := ack.Content.(*packets.Suback)
@@ -260,5 +274,40 @@ func TestOneRetryPerRefusedTopic(t *testing.T) {
 	defer brk.mu.Unlock()
 	if len(brk.retries) != 0 {
 		t.Fatal("a retry is still pending")
+	}
+}
+
+func TestCredentialIsReadOnEachConnect(t *testing.T) {
+	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
+	t.Cleanup(func() { reconnectBackoff = autopaho.DefaultExponentialBackoff() })
+	t.Setenv("MQTT_USER", "meter")
+	t.Setenv("MQTT_PASSWORD", "wrong")
+	b := newBroker(t, "")
+	b.password = "right"
+	store := secrets.Store{{
+		AID: "urn:aid", Interface: "InterfaceMQTT", Scheme: "basic_sc", Origin: "mqtt://" + b.addr,
+		Username: secrets.Secret{Env: "MQTT_USER"}, Password: secrets.Secret{Env: "MQTT_PASSWORD"},
+	}}
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	got := make(chan delivery, 16)
+	stop, err := pool.Subscribe(context.Background(), plan.Source{ID: "x", Device: &aid.Property{
+		AIDSubmodelID: "urn:aid", Interface: "InterfaceMQTT", Binding: aid.BindingMQTT, Base: "mqtt://" + b.addr,
+		Href: "pm200/power", Type: "number", Security: map[string]string{"basic_sc": "basic"},
+	}}, func(v any, err error) { got <- delivery{v, err} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if d := receive(t, got); d.err == nil { // the refused connection
+		t.Fatalf("got %v", d.value)
+	}
+	t.Setenv("MQTT_PASSWORD", "right") // corrected while DataLink runs
+	await(t, b.subscribed, "pm200/power")
+	b.publish("pm200/power", "1.5")
+	for {
+		if d := receive(t, got); d.value == 1.5 {
+			break
+		}
 	}
 }
