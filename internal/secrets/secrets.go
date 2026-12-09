@@ -60,8 +60,8 @@ func (s Store) Basic(aid, itf, scheme, base string) (username, password string, 
 		if b.AID != aid || b.Interface != itf || b.Scheme != scheme {
 			continue
 		}
-		if origin(b.Origin) == "" || origin(b.Origin) != origin(base) {
-			return "", "", fmt.Errorf("the credential for %s %s is bound to %s, not to %s", itf, scheme, b.Origin, origin(base))
+		if Origin(b.Origin) == "" || Origin(b.Origin) != Origin(base) {
+			return "", "", fmt.Errorf("the credential for %s %s is bound to %s, not to %s", itf, scheme, b.Origin, Origin(base))
 		}
 		if username, err = b.Username.Read(); err != nil {
 			return "", "", err
@@ -77,9 +77,9 @@ func (s Store) Basic(aid, itf, scheme, base string) (username, password string, 
 // defaultPorts are left out of origins, so http://h and http://h:80 match.
 var defaultPorts = map[string]string{"http": "80", "https": "443", "mqtt": "1883", "tcp": "1883"}
 
-// origin gives scheme://host[:port] in lower case without a default port,
+// Origin gives scheme://host[:port] in lower case without a default port,
 // or "".
-func origin(raw string) string {
+func Origin(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
@@ -95,7 +95,7 @@ func origin(raw string) string {
 // with a scheme DataLink sends credentials over.
 func CheckOrigin(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || origin(raw) == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+	if err != nil || Origin(raw) == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return fmt.Errorf("origin %q must be scheme://host[:port]", raw)
 	}
 	if _, ok := defaultPorts[strings.ToLower(u.Scheme)]; !ok {

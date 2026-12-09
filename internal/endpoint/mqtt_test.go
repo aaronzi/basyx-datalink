@@ -32,6 +32,13 @@ type fakeBroker struct {
 	mu         sync.Mutex
 	conn       net.Conn
 	subscribed chan string
+	subscribes map[string]int
+}
+
+func (b *fakeBroker) count(topic string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.subscribes[topic]
 }
 
 func newBroker(t *testing.T, refused string) *fakeBroker {
@@ -41,7 +48,7 @@ func newBroker(t *testing.T, refused string) *fakeBroker {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	b := &fakeBroker{addr: ln.Addr().String(), refused: refused, subscribed: make(chan string, 16)}
+	b := &fakeBroker{addr: ln.Addr().String(), refused: refused, subscribed: make(chan string, 16), subscribes: map[string]int{}}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -86,7 +93,13 @@ func (b *fakeBroker) serve(conn net.Conn) {
 			}
 			b.write(ack)
 			for _, s := range p.Subscriptions {
-				b.subscribed <- s.Topic
+				b.mu.Lock()
+				b.subscribes[s.Topic]++
+				b.mu.Unlock()
+				select {
+				case b.subscribed <- s.Topic:
+				default:
+				}
 			}
 		case *packets.Unsubscribe:
 			ack := packets.NewControlPacket(packets.UNSUBACK)
@@ -101,10 +114,15 @@ func (b *fakeBroker) serve(conn net.Conn) {
 	}
 }
 
-func (b *fakeBroker) publish(topic, payload string) {
+func (b *fakeBroker) publish(topic, payload string) { b.publishAs(topic, payload, "") }
+
+func (b *fakeBroker) publishAs(topic, payload, contentType string) {
 	cp := packets.NewControlPacket(packets.PUBLISH)
 	p := cp.Content.(*packets.Publish)
 	p.Topic, p.Payload = topic, []byte(payload)
+	if contentType != "" {
+		p.Properties = &packets.Properties{ContentType: contentType}
+	}
 	b.write(cp)
 }
 
@@ -157,6 +175,24 @@ func TestSubscribeMQTT(t *testing.T) {
 	if d := receive(t, power); d.err != nil || d.value != 1831.0 {
 		t.Fatalf("got %v, %v", d.value, d.err)
 	}
+	// Without a contentType in the AID, the message's own is used.
+	state := make(chan delivery, 16)
+	stateSource := source("pm200/state")
+	stateSource.Device.Type = "string"
+	stopState, err := pool.Subscribe(ctx, stateSource, func(v any, err error) { state <- delivery{v, err} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, b.subscribed, "pm200/state")
+	b.publishAs("pm200/state", "running", "text/plain")
+	if d := receive(t, state); d.err != nil || d.value != "running" {
+		t.Fatalf("got %v, %v", d.value, d.err)
+	}
+	b.publish("pm200/power", strings.Repeat("1", maxPayload+1))
+	if d := receive(t, power); d.err == nil || !strings.Contains(d.err.Error(), "larger than") {
+		t.Fatalf("got %v, %v", d.value, d.err)
+	}
+	stopState()
 
 	stopRefused()
 	stopPower()
@@ -188,5 +224,41 @@ func receive(t *testing.T, c chan delivery) delivery {
 	case <-time.After(5 * time.Second):
 		t.Fatal("nothing delivered")
 		return delivery{}
+	}
+}
+
+func TestOneRetryPerRefusedTopic(t *testing.T) {
+	subscribeRetry = 50 * time.Millisecond
+	t.Cleanup(func() { subscribeRetry = 30 * time.Second })
+	b := newBroker(t, "pm200/refused")
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, client.Server{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	stop, err := pool.Subscribe(context.Background(), plan.Source{ID: "x", Device: &aid.Property{
+		Binding: aid.BindingMQTT, Base: "mqtt://" + b.addr, Href: "pm200/refused", Type: "number",
+	}}, func(any, error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, b.subscribed, "pm200/refused")
+	pool.mu.Lock()
+	brk := pool.brokers[b.addr+"\x00"] // host and no user
+	pool.mu.Unlock()
+	if brk == nil {
+		t.Fatalf("no connection to %s in %v", b.addr, pool.brokers)
+	}
+	for range 5 { // what five reconnections do
+		brk.resubscribe(brk.cm)
+	}
+	before := b.count("pm200/refused")
+	time.Sleep(500 * time.Millisecond)
+	// One retry each 50ms gives about 10; one per reconnection about 60.
+	if n := b.count("pm200/refused") - before; n > 20 {
+		t.Fatalf("%d SUBSCRIBEs in 500ms", n)
+	}
+	stop()
+	brk.mu.Lock()
+	defer brk.mu.Unlock()
+	if len(brk.retries) != 0 {
+		t.Fatal("a retry is still pending")
 	}
 }

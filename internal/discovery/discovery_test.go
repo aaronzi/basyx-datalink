@@ -81,6 +81,9 @@ func edited(t *testing.T, status map[string]int, change map[string]func(map[stri
 			return
 		}
 		if sm, ok := byID[id]; ok {
+			if r.URL.Query().Get("extent") != "withBlobValue" {
+				sm = withoutBlobValues(sm) // as AAS servers do by default
+			}
 			_ = json.NewEncoder(w).Encode(sm)
 			return
 		}
@@ -88,6 +91,32 @@ func edited(t *testing.T, status map[string]int, change map[string]func(map[stri
 	}))
 	t.Cleanup(srv.Close)
 	return client.Server{HTTPClient: srv.Client(), BaseURL: srv.URL}
+}
+
+// withoutBlobValues gives a copy of the submodel without the values of its
+// Blobs.
+func withoutBlobValues(sm map[string]any) map[string]any {
+	b, _ := json.Marshal(sm)
+	var copied map[string]any
+	_ = json.Unmarshal(b, &copied)
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if v["modelType"] == "Blob" {
+				delete(v, "value")
+			}
+			for _, c := range v {
+				walk(c)
+			}
+		case []any:
+			for _, c := range v {
+				walk(c)
+			}
+		}
+	}
+	walk(copied)
+	return copied
 }
 
 func dig(m map[string]any, path ...any) string {

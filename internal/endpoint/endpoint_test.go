@@ -106,6 +106,8 @@ func TestDecode(t *testing.T) {
 		ok                        bool
 	}{
 		{"application/json", "number", `230.4`, 230.4, true},
+		{"application/json", "integer", `9007199254740991`, 9007199254740991.0, true},
+		{"application/json", "integer", `9007199254740993`, nil, false},
 		{"application/json; charset=utf-8", "integer", `42`, 42.0, true},
 		{"application/json", "integer", `4.2`, nil, false},
 		{"text/plain", "number", " 50.01\n", 50.01, true},

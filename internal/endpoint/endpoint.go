@@ -215,15 +215,17 @@ type broker struct {
 	log   *slog.Logger
 	retry time.Duration
 
-	mu     sync.Mutex
-	topics map[string]map[*handler]bool
-	qos    map[string]byte
+	mu      sync.Mutex
+	topics  map[string]map[*handler]bool
+	qos     map[string]byte
+	retries map[string]*time.Timer // at most one pending retry per topic
 }
 
 func (p *Pool) connect(host, user, password string) (*broker, error) {
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
-	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}}
+	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry,
+		topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
 	server := &url.URL{Scheme: "mqtt", Host: host}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{server},
@@ -290,12 +292,17 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 	if len(b.topics[topic]) == 0 {
 		delete(b.topics, topic)
 		delete(b.qos, topic)
+		b.stopRetry(topic)
 		last = true
 	}
 	return last, len(b.topics) == 0
 }
 
 func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, topic string, qos byte) {
+	// This attempt replaces a pending retry, such as after a reconnection.
+	b.mu.Lock()
+	b.stopRetry(topic)
+	b.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	_, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: topic, QoS: qos}}})
@@ -308,19 +315,22 @@ func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, 
 		b.log.Warn("MQTT subscribe failed", "topic", topic, "error", err, "retry", b.retry.String())
 		b.fail(topic, fmt.Errorf("subscribing to %s: %w", topic, err))
 		// The broker may allow it later, such as after an ACL change.
-		time.AfterFunc(b.retry, func() {
-			if b.has(topic) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if len(b.topics[topic]) > 0 && b.retries[topic] == nil {
+			b.retries[topic] = time.AfterFunc(b.retry, func() {
 				b.subscribe(context.Background(), cm, topic, qos)
-			}
-		})
+			})
+		}
 	}
 }
 
-// has tells whether a plan still uses the topic.
-func (b *broker) has(topic string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.topics[topic]) > 0
+// stopRetry stops the topic's pending retry. The caller holds b.mu.
+func (b *broker) stopRetry(topic string) {
+	if t := b.retries[topic]; t != nil {
+		t.Stop()
+		delete(b.retries, topic)
+	}
 }
 
 func (b *broker) unsubscribe(topic string) {
@@ -432,6 +442,10 @@ func convert(v any, typ string) (any, error) {
 		}
 		if math.IsNaN(f) || math.IsInf(f, 0) || (typ == "integer" && f != math.Trunc(f)) {
 			return nil, fmt.Errorf("%v is not a valid %s", f, typ)
+		}
+		// Beyond 2^53 a float64 rounds integers, as the AAS client refuses too.
+		if typ == "integer" && math.Abs(f) > 1<<53-1 {
+			return nil, fmt.Errorf("%v is outside the integers DataLink reads exactly", f)
 		}
 		return f, nil
 	case "boolean":

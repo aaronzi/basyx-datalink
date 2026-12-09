@@ -42,16 +42,16 @@ func Plans(ctx context.Context, server client.Server, options plan.Options) ([]p
 	failed := map[string]error{}
 	var down error
 	// The transformation is a Blob, whose value servers leave out unless
-	// asked for it.
+	// asked for it. Every read asks, since an AIMC can also be referenced.
 	withBlobs := &submodelrepository.GetSubmodelByIDOptions{Extent: new(types.ExtentWithBlobValue)}
-	read := func(id string, options *submodelrepository.GetSubmodelByIDOptions) (types.ISubmodel, error) {
+	get := func(id string) (types.ISubmodel, error) {
 		if sm, ok := cache[id]; ok {
 			return sm, nil
 		}
 		if err, ok := failed[id]; ok {
 			return nil, err
 		}
-		sm, err := submodelrepository.GetSubmodelByID(ctx, server, id, options)
+		sm, err := submodelrepository.GetSubmodelByID(ctx, server, id, withBlobs)
 		if err != nil {
 			if unavailable(err) {
 				down = err
@@ -62,11 +62,10 @@ func Plans(ctx context.Context, server client.Server, options plan.Options) ([]p
 		cache[id] = sm
 		return sm, nil
 	}
-	get := func(id string) (types.ISubmodel, error) { return read(id, nil) }
 
 	var plans []plan.Plan
 	for _, id := range ids {
-		sm, err := read(id, withBlobs)
+		sm, err := get(id)
 		if err == nil {
 			var compiled []plan.Plan
 			if compiled, err = plan.Compile(sm, get, options); err == nil {

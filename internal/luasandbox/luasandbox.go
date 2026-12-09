@@ -16,6 +16,7 @@ import (
 
 	lua "github.com/yuin/gopher-lua"
 	"github.com/yuin/gopher-lua/parse"
+	"github.com/yuin/gopher-lua/pm"
 )
 
 // Limits bound one evaluation.
@@ -189,6 +190,14 @@ func bound(L *lua.LState, str *lua.LTable) {
 		L.Push(lua.LString(strings.Repeat(text, max(n, 0))))
 		return 1
 	}))
+	if original, ok := str.RawGetString("format").(*lua.LFunction); ok {
+		str.RawSetString("format", L.NewFunction(func(L *lua.LState) int {
+			if err := checkFormat(L.CheckString(1)); err != nil {
+				L.RaiseError("string.format: %v", err)
+			}
+			return original.GFunction(L)
+		}))
+	}
 	for _, name := range []string{"find", "match", "gmatch", "gfind", "gsub"} {
 		original, ok := str.RawGetString(name).(*lua.LFunction)
 		if !ok {
@@ -208,62 +217,128 @@ func bound(L *lua.LState, str *lua.LTable) {
 				}
 			}
 			if name == "gsub" {
-				boundReplacement(L, len(subject))
+				return gsub(L, subject, pattern)
 			}
 			return original.GFunction(L)
 		}, upvalues...))
 	}
 }
 
-// boundReplacement checks that gsub creates at most maxRep bytes: up front
-// for a string replacement, and per match for a table or function, which it
-// wraps in a function that counts what it returns.
-func boundReplacement(L *lua.LState, subject int) {
-	total := int64(subject)
-	count := func(v lua.LValue) {
-		switch v := v.(type) {
-		case lua.LString:
-			total += int64(len(v))
-		case lua.LNumber:
-			total += int64(len(v.String()))
-		}
-		if total > maxRep {
+// gsub is string.gsub with Lua 5.1's replacement rules, built in linear
+// time and refused once the result is longer than maxRep. gopher-lua's own
+// copies the whole string for every match.
+func gsub(L *lua.LState, subject, pattern string) int {
+	L.CheckTypes(3, lua.LTString, lua.LTTable, lua.LTFunction)
+	repl := L.Get(3)
+	limit := -1 // as in gopher-lua: no limit
+	if n, ok := L.Get(4).(lua.LNumber); ok && n >= 0 && n < math.MaxInt32 {
+		limit = int(n)
+	}
+	matches, err := pm.Find(pattern, []byte(subject), 0, limit)
+	if err != nil {
+		L.RaiseError("string.gsub: %v", err)
+	}
+	var b strings.Builder
+	add := func(s string) {
+		if b.Len()+len(s) > maxRep {
 			L.RaiseError("string.gsub: result longer than %d bytes", maxRep)
 		}
+		b.WriteString(s)
 	}
-	switch repl := L.Get(3).(type) {
-	case lua.LString:
-		n := subject + 1
-		if limit, ok := L.Get(4).(lua.LNumber); ok {
-			n = min(n, max(int(limit), 0))
+	// capture gives capture i (1-based) as a value; capture 0, or 1 without
+	// captures, is the whole match.
+	capture := func(m *pm.MatchData, i int) lua.LValue {
+		if i == 1 && m.CaptureLength() == 2 {
+			i = 0
 		}
-		refs := strings.Count(string(repl), "%")
-		if int64(subject)+int64(n)*int64(len(repl))+int64(refs)*int64(subject) > maxRep {
-			L.RaiseError("string.gsub: result can be longer than %d bytes", maxRep)
+		if 2*i >= m.CaptureLength() {
+			L.RaiseError("string.gsub: invalid capture index %%%d", i)
 		}
-	case *lua.LTable:
-		// As a table, gsub looks up the first capture or the whole match.
-		L.Replace(3, L.NewFunction(func(L *lua.LState) int {
-			v := L.GetTable(repl, L.Get(1))
-			count(v)
-			L.Push(v)
-			return 1
-		}))
-	case *lua.LFunction:
-		L.Replace(3, L.NewFunction(func(L *lua.LState) int {
-			n := L.GetTop()
-			L.Push(repl)
+		if m.IsPosCapture(2 * i) {
+			return lua.LNumber(m.Capture(2 * i))
+		}
+		return lua.LString(subject[m.Capture(2*i):m.Capture(2*i+1)])
+	}
+	last := 0
+	for _, m := range matches {
+		start, end := m.Capture(0), m.Capture(1)
+		add(subject[last:start])
+		last = end
+		var v lua.LValue
+		switch r := repl.(type) {
+		case lua.LString:
+			var part strings.Builder
+			for i := 0; i < len(r); i++ {
+				c := r[i]
+				if c != '%' || i+1 == len(r) {
+					part.WriteByte(c)
+				} else if i++; r[i] >= '0' && r[i] <= '9' {
+					part.WriteString(capture(m, int(r[i]-'0')).String())
+				} else {
+					part.WriteByte(r[i]) // %% and %x give the character
+				}
+				if part.Len() > maxRep {
+					L.RaiseError("string.gsub: result longer than %d bytes", maxRep)
+				}
+			}
+			add(part.String())
+			continue
+		case *lua.LTable:
+			v = L.GetTable(r, capture(m, 1))
+		case *lua.LFunction:
+			n := max(1, m.CaptureLength()/2-1)
+			L.Push(r)
 			for i := 1; i <= n; i++ {
-				L.Push(L.Get(i))
+				L.Push(capture(m, i))
 			}
 			L.Call(n, 1)
-			v := L.Get(-1)
+			v = L.Get(-1)
 			L.Pop(1)
-			count(v)
-			L.Push(v)
-			return 1
-		}))
+		}
+		switch v := v.(type) {
+		case lua.LString, lua.LNumber:
+			add(v.String())
+		default:
+			if lua.LVAsBool(v) {
+				L.RaiseError("string.gsub: invalid replacement value (a %s)", v.Type())
+			}
+			add(subject[start:end]) // nil or false keeps the match
+		}
 	}
+	add(subject[last:])
+	L.Push(lua.LString(b.String()))
+	L.Push(lua.LNumber(len(matches)))
+	return 2
+}
+
+// checkFormat refuses widths and precisions of more than two digits, as Lua
+// 5.1 does; Go's fmt pads to a million characters per directive.
+func checkFormat(format string) error {
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		i++
+		for i < len(format) && strings.IndexByte("-+ #0", format[i]) >= 0 {
+			i++
+		}
+		for _, part := range []string{"width", "precision"} {
+			digits := 0
+			for i < len(format) && format[i] >= '0' && format[i] <= '9' {
+				i++
+				digits++
+			}
+			if digits > 2 {
+				return fmt.Errorf("invalid format (%s too long)", part)
+			}
+			if part == "width" && i < len(format) && format[i] == '.' {
+				i++
+			} else {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // checkPattern refuses patterns that gopher-lua parses by recursion too deep

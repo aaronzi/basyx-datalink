@@ -204,8 +204,8 @@ Patch versions such as 2.0.1 share it.
   the registries, so the filter runs in DataLink. Submodel descriptors are
   deduplicated by submodel ID, since a submodel can be registered on its own
   and referenced by several shells.
-* With one repository, DataLink calls `GetAllSubmodels` with the semantic ID
-  filter. This is the setup of the spike and of small installations.
+* With one repository, DataLink calls `GetAllSubmodelsReference` with the
+  semantic ID filter and `GetSubmodelByID` for each result. This is the setup of the spike and of small installations.
 
 Endpoints from descriptors are content. DataLink calls them only if their
 origin is in `aas.origins`, and its AAS credentials go only to those origins.
@@ -221,7 +221,10 @@ repository refuses (403, 404, a body that does not deserialize) is an error
 of the mappings that reference it. Only a failed connection, a server error,
 a 401 or 407 for DataLink's own identity, a 408 or a 429 fail the whole
 discovery, which leaves running plans as they are and is retried with backoff
-from one second up to `events.resync`.
+from one second up to `events.resync`. So does a discovery that takes longer
+than `events.resync`, such as a listing whose pages do not end. Submodels are
+always read with `extent=withBlobValue`, since an AIMC can also be referenced
+by another one.
 
 ### Parsing
 
@@ -259,7 +262,9 @@ For a device source, the compiler takes from the AID:
   Modbus or OPC UA; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
-  endpoint's, as in WoT. The `base` of HTTP must be `http` or `https`, and of
+  endpoint's, as in WoT, if it refers to a scheme; the AID template has an
+  entry without a reference in each form. Security that refers to no scheme,
+  or to one that is not in `securityDefinitions`, gives an invalid mapping. The `base` of HTTP must be `http` or `https`, and of
   MQTT `mqtt` or `tcp`, with a host; MQTT over TLS or WebSocket is not
   supported yet,
 * the property's `type`, `unit` and `observable`, and its `forms` with
@@ -274,8 +279,10 @@ a property definition, such as its `title`, is an AAS source.
 The form must read the property: an HTTP form with `htv_methodName` other
 than `GET`, or an MQTT form with `mqv_controlPacket` other than `subscribe`,
 gives an invalid mapping. An HTTP `href` is resolved against `base` and must
-keep its origin. An MQTT `href` is the topic name, and an absolute one must
-name the broker of `base`. Topic filters with `+` or `#` give an invalid
+keep its origin; origins are compared without default ports. An MQTT `href`
+is the topic name without one leading `/`, as in Studio, so `/a/b` and
+`mqtt://broker/a/b` both mean `a/b`. An absolute one must name the broker of
+`base`. Topic filters with `+` or `#` give an invalid
 mapping, since values are delivered by topic name.
 
 ### Plans and Fingerprints
@@ -380,6 +387,8 @@ the one of the response or MQTT message, else JSON:
   key.
 * `text/plain`: the payload is parsed according to `type` (`number`,
   `integer`, `boolean`, `string`).
+* Numbers are float64, so an `integer` beyond 2^53 - 1 is an error rather
+  than a rounded value, as in the AAS client.
 * Modbus: registers are decoded by `modv_type` and the byte and word order
   terms.
 * OPC UA: the variant is converted to the closest of the above.
@@ -414,8 +423,10 @@ The sandbox:
   stack.
 * The context is checked between Lua instructions, not inside the Go
   functions of the libraries. The string functions that can run long in one
-  call are wrapped. `string.rep` and `string.gsub` create at most 1 MiB; for
-  a table or function replacement, gsub counts what each match adds.
+  call are wrapped. `string.rep` and `string.gsub` create at most 1 MiB.
+  DataLink has its own `gsub` with Lua 5.1's replacement rules, since
+  gopher-lua's copies the whole string for every match. `string.format`
+  refuses widths and precisions of more than two digits, as Lua 5.1 does.
   `find`, `match`, `gmatch` and `gsub` refuse patterns longer than 4 KiB or
   with more than 32 captures (gopher-lua parses captures by recursion), and
   patterns whose backtracking over the subject could take more than 10^8
@@ -442,7 +453,8 @@ evaluation is written, whatever the order of the sinks.
 
 A pushed source whose subscription fails, such as before a secret file is
 mounted, is subscribed again with backoff from one second to 30 seconds. A
-topic the broker refuses is tried again after 30 seconds.
+topic the broker refuses is tried again after 30 seconds, with at most one
+pending retry per topic, also across reconnections.
 
 ## Writing Values
 
@@ -706,7 +718,6 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/runtime` | supervisor, runners, scheduler, last values |
 | `internal/endpoint` | the pool, circuit breakers, decoding |
 | `internal/endpoint/http`, `…/mqtt`, `…/modbus`, `…/opcua`, `…/aas` | one per binding |
-
 | `internal/luasandbox` | compiling and running `aimc_main` |
 | `internal/writer` | writes to the AAS with coalescing and rate limits |
 | `internal/events` | event sources and deduplication |
@@ -773,7 +784,7 @@ brokers. HTTP uses `net/http`.
 The milestones of #1, with what each one delivers in terms of this design.
 
 1. **Spike.** One binary against one BaSyx Go, in the single-repository setup
-   with the AIMC found by `GetAllSubmodels` and its semantic ID. HTTP and MQTT
+   with the AIMC found by `GetAllSubmodelsReference` and its semantic ID. HTTP and MQTT
    device sources, AAS sources, Lua, value writes, the allowlist, and
    credentials from environment variables and files (the demo's HTTP
    interface uses `basic_sc`). No event source yet; `events.resync` picks up

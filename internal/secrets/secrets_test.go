@@ -35,11 +35,11 @@ func TestDefaultPorts(t *testing.T) {
 		"mqtt://broker":    "mqtt://broker:1883",
 		"http://[::1]:80/": "http://[::1]",
 	} {
-		if origin(a) != origin(b) {
-			t.Errorf("%s and %s differ: %s, %s", a, b, origin(a), origin(b))
+		if Origin(a) != Origin(b) {
+			t.Errorf("%s and %s differ: %s, %s", a, b, Origin(a), Origin(b))
 		}
 	}
-	if origin("http://h:8080") == origin("http://h") {
+	if Origin("http://h:8080") == Origin("http://h") {
 		t.Error("another port matches")
 	}
 	for _, bad := range []string{"pm-200.local:8080", "http://h/api", "ftp://h", "http://u:p@h"} {

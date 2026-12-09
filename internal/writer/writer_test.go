@@ -24,14 +24,23 @@ type recorder struct {
 	mu       sync.Mutex
 	writes   []string
 	attempts int
+	times    []time.Time
 	fail     int
 	failWith error
+	gate     chan struct{} // if set, each write waits for it after counting
 }
 
 func (r *recorder) patch(_ context.Context, s plan.Sink, p types.IProperty) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.attempts++
+	r.times = append(r.times, time.Now())
+	gate := r.gate
+	r.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.fail > 0 {
 		r.fail--
 		return r.failWith
@@ -78,8 +87,9 @@ func TestWholeEvaluationOrNothing(t *testing.T) {
 }
 
 var (
-	sink = plan.Sink{ID: "power", Submodel: "urn:sm", Path: "Power.Total", IDShort: "Total", ValueType: types.DataTypeDefXSDDouble}
-	p    = &plan.Plan{ID: "urn:aimc#0", Fingerprint: "fp"}
+	sink  = plan.Sink{ID: "power", Submodel: "urn:sm", Path: "Power.Total", IDShort: "Total", ValueType: types.DataTypeDefXSDDouble}
+	other = plan.Sink{ID: "other", Submodel: "urn:other", Path: "Other", IDShort: "Other", ValueType: types.DataTypeDefXSDDouble}
+	p     = &plan.Plan{ID: "urn:aimc#0", Fingerprint: "fp"}
 )
 
 func eventually(t *testing.T, r *recorder, want ...string) {
@@ -113,9 +123,63 @@ func TestCoalesceAndSkipUnchanged(t *testing.T) {
 	go w.Run(ctx)
 	eventually(t, r, "3")
 
-	_ = write(w, p, sink, 3.0) // unchanged
+	_ = write(w, p, sink, 3.0)           // unchanged
+	_ = write(w, p, other, 9.0)          // queued after it, so written after it
+	eventually(t, r, "3", "urn:other=9") // not "3", "3", …
 	_ = write(w, p, sink, 4.5)
-	eventually(t, r, "3", "4.5")
+	eventually(t, r, "3", "urn:other=9", "4.5")
+}
+
+func TestNewValueDuringWrite(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	run(t, w)
+	_ = write(w, p, sink, 1.0)
+	eventually(t, r, "1")
+	r.mu.Lock()
+	r.gate = make(chan struct{})
+	r.mu.Unlock()
+	_ = write(w, p, sink, 2.0)
+	waitAttempts(t, r, 2) // 2 is being written
+	_ = write(w, p, sink, 1.0)
+	close(r.gate)
+	eventually(t, r, "1", "2", "1")
+}
+
+func TestFailedSinkIsHeld(t *testing.T) {
+	r := &recorder{fail: 1, failWith: errors.New("server down")}
+	w := newWriter(r)
+	w.backoff = 150 * time.Millisecond
+	run(t, w)
+	_ = write(w, p, sink, 7.0)
+	waitAttempts(t, r, 1)
+	_ = write(w, p, sink, 8.0) // newer, but the sink is held back
+	eventually(t, r, "8")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d := r.times[1].Sub(r.times[0]); d < w.backoff {
+		t.Fatalf("written again after %v", d)
+	}
+}
+
+func TestForgetDuringWrite(t *testing.T) {
+	r := &recorder{fail: 1, failWith: errors.New("server down"), gate: make(chan struct{})}
+	w := newWriter(r)
+	run(t, w)
+	_ = write(w, p, sink, 1.0)
+	waitAttempts(t, r, 1)
+	w.Forget(p)
+	r.mu.Lock()
+	gate := r.gate
+	r.gate = nil
+	r.mu.Unlock()
+	close(gate)
+	_ = write(w, &plan.Plan{ID: "urn:aimc#1", Fingerprint: "other"}, other, 2.0)
+	eventually(t, r, "urn:other=2") // the failed 1 is not retried
+	time.Sleep(3 * w.backoff)
+	if got := r.got(); len(got) != 1 {
+		t.Fatalf("got %v", got)
+	}
 }
 
 func run(t *testing.T, w *Writer) {
@@ -138,15 +202,17 @@ func TestPermanentErrorIsNotRetried(t *testing.T) {
 	run(t, w)
 	_ = write(w, p, sink, 7.0)
 	waitAttempts(t, r, 1)
-	_ = write(w, p, sink, 7.0) // the same value is not sent again
-	_ = write(w, p, sink, 8.0) // a new one is, after the backoff
-	eventually(t, r, "8")
-	waitAttempts(t, r, 2)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.attempts != 2 {
-		t.Fatalf("%d attempts, want 2", r.attempts)
+	_ = write(w, p, sink, 7.0)  // the same value is not sent again
+	_ = write(w, p, other, 1.0) // the writer has handled the 7s once this is written
+	eventually(t, r, "urn:other=1")
+	w.mu.Lock()
+	_, queued := w.pending[key{p.Fingerprint, sink.ID}]
+	w.mu.Unlock()
+	if queued {
+		t.Fatal("7 is queued again")
 	}
+	_ = write(w, p, sink, 8.0) // a new one is, after the backoff
+	eventually(t, r, "urn:other=1", "8")
 }
 
 func waitAttempts(t *testing.T, r *recorder, n int) {
@@ -179,8 +245,6 @@ func TestPlansWithTheSameIDAreSeparate(t *testing.T) {
 	r := &recorder{}
 	w := newWriter(r)
 	old, added := &plan.Plan{ID: "urn:aimc#1", Fingerprint: "a"}, &plan.Plan{ID: "urn:aimc#1", Fingerprint: "b"}
-	other := sink
-	other.Submodel = "urn:other"
 	_ = write(w, old, sink, 1.0)
 	_ = write(w, added, other, 2.0)
 	w.Forget(added)

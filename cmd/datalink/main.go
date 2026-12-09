@@ -85,7 +85,10 @@ func run(path string, log *slog.Logger) error {
 	retry := min(time.Second, cfg.Events.Resync)
 	for {
 		wait := cfg.Events.Resync
-		plans, err := discovery.Plans(ctx, aas, options)
+		// A server that pages without end must not stop the resyncs.
+		dctx, cancel := context.WithTimeout(ctx, cfg.Events.Resync)
+		plans, err := discovery.Plans(dctx, aas, options)
+		cancel()
 		switch {
 		case ctx.Err() != nil:
 			return nil

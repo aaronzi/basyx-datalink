@@ -6,6 +6,7 @@ package luasandbox
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -126,6 +127,53 @@ func TestGsubReplacements(t *testing.T) {
   return { t = t, f = f }
 end`, map[string]any{"text": "a bc"})
 	if err != nil || result["t"] != "A bc" || result["f"] != "A BC" {
+		t.Fatalf("got %v, %v", result, err)
+	}
+}
+
+func TestGsubLikeLua(t *testing.T) {
+	result, err := run(t, `function aimc_main(s)
+  local a, n = ("hello world"):gsub("o", "0", 1)
+  local b = ("x = 1, y = 2"):gsub("(%w+) = (%w+)", "%2 = %1")
+  local c = ("abc"):gsub("%w", "%0%0")
+  local d = ("50%"):gsub("%%", "%% of")
+  local e = ("a.b"):gsub("%.", { ["."] = false })
+  local f = ("()"):gsub("()", "%1")
+  local g = ("hi"):gsub("", "-")
+  return { a = a, n = n, b = b, c = c, d = d, e = e, f = f, g = g }
+end`, nil)
+	want := map[string]any{"a": "hell0 world", "n": 1.0, "b": "1 = x, 2 = y", "c": "aabbcc",
+		"d": "50% of", "e": "a.b", "f": "1(2)3", "g": "-h-i-"}
+	if err != nil || fmt.Sprint(result) != fmt.Sprint(want) {
+		t.Fatalf("got %v, %v", result, err)
+	}
+	for _, src := range []string{`("a"):gsub("a", { a = {} })`, `("a"):gsub("a", "%2")`} {
+		if _, err := run(t, "function aimc_main(s) local x = "+src+" return {} end", nil); err == nil {
+			t.Errorf("%s: no error", src)
+		}
+	}
+}
+
+func TestStringWorkIsBounded(t *testing.T) {
+	for name, src := range map[string]string{
+		"gsub, many matches": `string.gsub(string.rep("a", 1048576), "a", "")`,
+		"gsub, limit -1":     `string.gsub(string.rep("a", 1000), "", string.rep("b", 1000000), -1)`,
+		"gsub, limit NaN":    `string.gsub(string.rep("a", 1000), "", string.rep("b", 1000000), 0/0)`,
+		"gsub, limit 1e300":  `string.gsub(string.rep("a", 1000), "", string.rep("b", 1000000), 1e300)`,
+		"gsub, function":     `string.gsub(string.rep("a", 1000), "a", function() return string.rep("b", 2000) end)`,
+		"format, width":      `string.format("%999999d", 1)`,
+		"format, precision":  `string.format("%.100f", 1)`,
+	} {
+		start := time.Now()
+		_, err := run(t, "function aimc_main(s) local x = "+src+" return {} end", nil)
+		if err == nil && name != "gsub, many matches" {
+			t.Errorf("%s: no error", name)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+	}
+	if result, err := run(t, `function aimc_main(s) return { x = string.format("%5.2f|%-3d|%%", 1.5, 7) } end`, nil); err != nil || result["x"] != " 1.50|7  |%" {
 		t.Fatalf("got %v, %v", result, err)
 	}
 }

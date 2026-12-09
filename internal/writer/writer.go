@@ -174,6 +174,9 @@ func (w *Writer) next() (key, *item) {
 		case next == nil && !now.Before(w.held[k]):
 			found, next = k, it
 			delete(w.pending, k)
+			// Until the write returns, the AAS may hold either value, so
+			// any new value is queued, even one equal to the last written.
+			delete(w.last, k)
 		default:
 			kept = append(kept, k)
 		}

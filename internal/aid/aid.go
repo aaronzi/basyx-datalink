@@ -14,6 +14,7 @@ import (
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasutil"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
 const (
@@ -136,9 +137,11 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		ContentType:   aasutil.PropertyValue(form, "", "contentType"),
 		Type:          aasutil.PropertyValue(aasutil.Children(element), "", "type"),
 		Keys:          keys,
-		Security:      securityOf(em, form),
 		Endpoint:      endpoint,
 		Definition:    top,
+	}
+	if p.Security, err = securityOf(em, form); err != nil {
+		return nil, true, err
 	}
 	if p.ContentType == "" {
 		p.ContentType = aasutil.PropertyValue(em, "", "contentType")
@@ -180,7 +183,7 @@ func (p *Property) resolveHTTP() error {
 		return fmt.Errorf("href %q: %w", p.Href, err)
 	}
 	resolved := base.ResolveReference(href)
-	if !strings.EqualFold(resolved.Scheme, base.Scheme) || !strings.EqualFold(resolved.Host, base.Host) {
+	if secrets.Origin(resolved.String()) != secrets.Origin(base.String()) {
 		return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
 	}
 	p.Href = resolved.String()
@@ -198,11 +201,16 @@ func (p *Property) resolveMQTT(controlPacket string) error {
 		return err
 	}
 	if t, err := url.Parse(p.Href); err == nil && t.IsAbs() {
-		if !strings.EqualFold(t.Host, base.Host) {
+		// mqtt and tcp both mean MQTT on port 1883 by default.
+		broker := func(u url.URL) string { u.Scheme = "mqtt"; return secrets.Origin(u.String()) }
+		if t.Scheme != "mqtt" && t.Scheme != "tcp" || broker(*t) != broker(*base) {
 			return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
 		}
-		p.Href = strings.TrimPrefix(t.Path, "/")
+		p.Href = t.Path
 	}
+	// The href is a path under the base, which for MQTT is the topic: a
+	// relative "/a/b" and an absolute "mqtt://broker/a/b" both mean "a/b".
+	p.Href = strings.TrimPrefix(p.Href, "/")
 	if p.Href == "" || strings.ContainsAny(p.Href, "+#\x00") {
 		return fmt.Errorf("topic %q must be a topic name without wildcards", p.Href)
 	}
@@ -262,24 +270,35 @@ func bindingOf(itf types.ISubmodelElement) string {
 }
 
 // securityOf gives the schemes that the form's security refers to, or if
-// it has none EndpointMetadata/security, by name, with their scheme from the
-// endpoint's securityDefinitions. In WoT, a form's security replaces the
-// endpoint's.
-func securityOf(endpoint, form []types.ISubmodelElement) map[string]string {
+// it refers to none EndpointMetadata/security, by name, with their scheme
+// from the endpoint's securityDefinitions. In WoT, a form's security
+// replaces the endpoint's, and security is required.
+func securityOf(endpoint, form []types.ISubmodelElement) (map[string]string, error) {
 	defs := aasutil.Children(aasutil.Child(endpoint, "", "securityDefinitions"))
-	refs := aasutil.Children(aasutil.Child(form, "", "security"))
+	names := func(list []types.ISubmodelElement) (names []string) {
+		for _, e := range list {
+			if ref, ok := e.(types.IReferenceElement); ok && ref.Value() != nil && len(ref.Value().Keys()) > 0 {
+				keys := ref.Value().Keys()
+				names = append(names, keys[len(keys)-1].Value())
+			}
+		}
+		return names
+	}
+	// The AID template has a security entry without a reference in each form.
+	refs := names(aasutil.Children(aasutil.Child(form, "", "security")))
 	if len(refs) == 0 {
-		refs = aasutil.Children(aasutil.Child(endpoint, "", "security"))
+		refs = names(aasutil.Children(aasutil.Child(endpoint, "", "security")))
+	}
+	if len(refs) == 0 {
+		return nil, fmt.Errorf("security refers to no security scheme")
 	}
 	result := map[string]string{}
-	for _, e := range refs {
-		ref, ok := e.(types.IReferenceElement)
-		if !ok || ref.Value() == nil || len(ref.Value().Keys()) == 0 {
-			continue
+	for _, name := range refs {
+		def := aasutil.Child(defs, "", name)
+		if def == nil {
+			return nil, fmt.Errorf("security scheme %s is not in securityDefinitions", name)
 		}
-		keys := ref.Value().Keys()
-		name := keys[len(keys)-1].Value()
-		result[name] = aasutil.PropertyValue(aasutil.Children(aasutil.Child(defs, "", name)), "", "scheme")
+		result[name] = aasutil.PropertyValue(aasutil.Children(def), "", "scheme")
 	}
-	return result
+	return result, nil
 }

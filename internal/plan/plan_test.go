@@ -130,6 +130,17 @@ func TestFingerprints(t *testing.T) {
 	if href[0].Fingerprint != base[0].Fingerprint {
 		t.Error("a changed href of another mapping changed the fingerprint")
 	}
+	for name, change := range map[string]func(env map[string]any){
+		"endpoint": func(env map[string]any) { set(endpoint(env, "InterfaceHTTP"), "modv_timeout", "5") },
+		"sink valueType": func(env map[string]any) {
+			average := dig(env, "submodels", 3, "submodelElements", "Voltage", "value", "Average").(map[string]any)
+			average["valueType"] = "xs:float"
+		},
+	} {
+		if edited(t, change)[1].Fingerprint == base[1].Fingerprint {
+			t.Errorf("a changed %s kept the fingerprint", name)
+		}
+	}
 }
 
 // edited compiles the demo after changing its JSON.
@@ -191,6 +202,32 @@ func TestFormSecurityReplacesTheEndpoints(t *testing.T) {
 	if len(plans[1].Findings) != 0 || len(d.Security) != 1 || d.Security["nosec_sc"] != "nosec" {
 		t.Fatalf("security %v, findings %v", d.Security, plans[1].Findings)
 	}
+	// The AID template's placeholder: an entry without a reference.
+	plans = edited(t, func(env map[string]any) {
+		form := forms(env, "InterfaceHTTP", "voltage_l1").(map[string]any)
+		form["value"] = append(form["value"].([]any), map[string]any{"idShort": "security", "modelType": "SubmodelElementList",
+			"typeValueListElement": "ReferenceElement", "value": []any{map[string]any{"modelType": "ReferenceElement"}}})
+	})
+	if d := plans[1].Sources[0].Device; d.Security["basic_sc"] != "basic" {
+		t.Fatalf("security %v, findings %v", d.Security, plans[1].Findings)
+	}
+}
+
+func TestTopicSpellings(t *testing.T) {
+	for _, href := range []string{"pm200/000417/power", "/pm200/000417/power",
+		"mqtt://broker.local:1883/pm200/000417/power", "mqtt://BROKER.local/pm200/000417/power"} {
+		plans := edited(t, func(env map[string]any) { set(forms(env, "InterfaceMQTT", "power_total"), "href", href) })
+		if d := plans[0].Sources[0].Device; len(plans[0].Findings) != 0 || d.Href != "pm200/000417/power" {
+			t.Errorf("%s: topic %q, findings %v", href, d.Href, plans[0].Findings)
+		}
+	}
+	plans := edited(t, func(env map[string]any) {
+		set(forms(env, "InterfaceHTTP", "voltage_l1"), "href", "http://pm-200.local:80/api/measurements/voltage/l1")
+		set(endpoint(env, "InterfaceHTTP"), "base", "http://pm-200.local/api/")
+	})
+	if len(plans[1].Findings) != 0 { // the default port is the same origin
+		t.Fatal(plans[1].Findings)
+	}
 }
 
 func mapping(env map[string]any, index int) any {
@@ -244,9 +281,12 @@ func TestFindings(t *testing.T) {
 		{"MQTT over TLS", 0, func(env map[string]any) {
 			set(endpoint(env, "InterfaceMQTT"), "base", "mqtts://broker.local:8883")
 		}, "not supported yet"},
-		{"form security with an unsupported scheme", 1, func(env map[string]any) {
+		{"form security with an undefined scheme", 1, func(env map[string]any) {
 			formSecurity(env, "bearer_sc")
-		}, "not supported yet"},
+		}, "bearer_sc is not in securityDefinitions"},
+		{"no security", 1, func(env map[string]any) {
+			dig(endpoint(env, "InterfaceHTTP"), "value", "security").(map[string]any)["value"] = []any{}
+		}, "refers to no security scheme"},
 		{"AID 1.0", 0, func(env map[string]any) {
 			key := dig(env, "submodels", 0, "semanticId", "keys", 0).(map[string]any)
 			key["value"] = "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/Submodel"
