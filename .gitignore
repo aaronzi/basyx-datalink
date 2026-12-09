@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+#
+# SPDX-License-Identifier: MIT
+
+# IDEs and editors
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Claude Code local settings and worktrees
+.claude/
+
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Coverage profiles
+*.out
+cover.txt
+covprofile
+coverage.html
+
+# Go workspace file
+go.work
+go.work.sum
+
+# The binary of DataLink
+/datalink

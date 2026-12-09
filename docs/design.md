@@ -1,0 +1,749 @@
+<!--
+SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+
+SPDX-License-Identifier: MIT
+-->
+
+# Design
+
+This document describes how BaSyx DataLink runs the mappings of IDTA 02027
+*Asset Interfaces Mapping Configuration* (AIMC) 2.0 against assets described
+by IDTA 02017 *Asset Interfaces Description* (AID) 1.2: how it finds and
+reads the two submodels, how a mapping configuration becomes running code,
+where the boundaries of trust are, and in which order we build it.
+
+The scope, the milestones and the acceptance criteria are in
+[#1][issue]. This document turns them into the decisions the code relies on.
+[Changes to the Plan in #1](#changes-to-the-plan-in-1) lists the places
+where it deviates from the issue.
+
+## Contents
+
+* [Goals and Non-goals](#goals-and-non-goals)
+* [Terms](#terms)
+* [Overview](#overview)
+* [Configuration](#configuration)
+* [From Submodels to Mappings](#from-submodels-to-mappings)
+* [Runtime](#runtime)
+* [Transformations](#transformations)
+* [Writing Values](#writing-values)
+* [Reconfiguration](#reconfiguration)
+* [Errors and Status](#errors-and-status)
+* [Security](#security)
+* [Scaling](#scaling)
+* [Admin API](#admin-api)
+* [Observability](#observability)
+* [Packages](#packages)
+* [Dependencies](#dependencies)
+* [Testing](#testing)
+* [Milestones](#milestones)
+* [Changes to the Plan in #1](#changes-to-the-plan-in-1)
+* [Open Questions](#open-questions)
+
+## Goals and Non-goals
+
+Goals:
+
+* The two standard submodels are the whole configuration of the mappings.
+  Whatever BaSyx Studio's asset interfaces app writes, DataLink runs, and
+  nothing about a mapping is configured anywhere else. DataLink's own
+  configuration covers only where the AAS servers are, how to reach them,
+  which networks it may connect to and where the device credentials come
+  from.
+* One mapping fails alone. An unreachable endpoint, a Lua error or an
+  invalid reference stops only the mapping it belongs to, and the admin API
+  and the metrics show it.
+* Content does not choose where DataLink connects without an operator's
+  consent. Device addresses come from AAS content, so every outbound
+  connection is checked against an allowlist from DataLink's configuration
+  (see [Security](#security)).
+* Changes to an AIMC, or to an AID it uses, take effect without a restart,
+  and only the affected mappings restart.
+* One static binary, stateless replicas, no database of its own.
+
+Non-goals (in line with #1):
+
+* Writing from the AAS back to the asset (AID actions).
+* Stateful transformations, and buffering for high load.
+* AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
+* A UI. BaSyx Studio is the UI.
+* Protocols beyond HTTP, MQTT, Modbus TCP and OPC UA.
+
+## Terms
+
+* **Mapping configuration**, or **mapping**: one `MappingConfiguration` of an
+  AIMC submodel. It has N sources, an optional transformation and M sinks.
+* **Source**: a `ReferenceElement` in `Sources` pointing to any submodel
+  element, usually an AID property definition, with a `SourceId` and an
+  optional `PollingInterval`.
+* **Sink**: a `ReferenceElement` in `Sinks` pointing to the submodel element
+  that receives the value, with a `SinkId`.
+* **Device source**: a source that points to an AID property definition.
+  DataLink reads it from the asset.
+* **AAS source**: a source that points to any other element. DataLink reads
+  its value from the AAS server.
+* **Plan**: the compiled, immutable form of one mapping, with every reference
+  resolved (see [From Submodels to Mappings](#from-submodels-to-mappings)).
+* **Fingerprint**: a hash over everything a plan was compiled from.
+* **Endpoint**: what DataLink connects to for a device source: the binding,
+  the address and the credential, such as an MQTT broker with one user or an
+  HTTP origin with one basic credential.
+
+## Overview
+
+```
+              AAS registry, submodel registry, repositories
+                 │ discovery and reads          ▲ PATCH …/$value
+                 ▼                              │
+   ┌─────────────────────────────────────────────────────────────┐
+   │ DataLink                                                    │
+   │                                                             │
+   │  discovery ──► compiler ──► plans ──► supervisor            │
+   │      ▲          (AIMC, AID,            │ one runner per plan│
+   │      │           references)           ▼                    │
+   │  event source                   ┌─────────────┐             │
+   │  (feed, MQTT,                   │ runner      │──► writer ──┼──►
+   │   AMQP, Kafka)                  │ last values │             │
+   │                                 │ Lua         │             │
+   │                                 └─────▲───────┘             │
+   │                                       │ values              │
+   │                      endpoint pool (HTTP, MQTT, Modbus,     │
+   │                      OPC UA, AAS) through the allowlist     │
+   └───────────────────────────────────────┼─────────────────────┘
+                                           ▼
+                                        assets
+```
+
+At startup DataLink discovers the AIMC submodels, compiles each mapping into
+a plan and starts one runner per plan. A runner keeps the last value of each
+source. Whenever a source delivers a value, it evaluates the mapping and hands
+the results to the writer. The endpoint pool owns the connections to the
+assets and shares them between runners. The event source reports changes to
+submodels, and the supervisor recompiles and restarts the plans they affect.
+
+## Configuration
+
+DataLink reads one YAML file, like the BaSyx Go components. Each scalar
+setting can be overridden by an environment variable with the prefix
+`DATALINK_` (for example `DATALINK_POLLING_DEFAULT=5s`). Lists such as the
+allowlist and the credential bindings live only in the file.
+
+```yaml
+aas:
+  # Where the AIMC submodels are found (see Discovery). Either registries or
+  # one repository.
+  aasRegistry: https://aas.example.com/aas-registry
+  submodelRegistry: https://aas.example.com/sm-registry
+  # submodelRepository: https://aas.example.com/submodels
+  # Origins DataLink may send its AAS credentials to. Endpoints from
+  # descriptors outside these origins are refused.
+  origins:
+    - https://aas.example.com
+  auth:
+    oidc:
+      tokenUrl: https://login.example.com/realms/basyx/protocol/openid-connect/token
+      clientId: datalink
+      clientSecretFile: /run/secrets/datalink-client-secret
+  writes:
+    maxPerSecond: 50
+
+polling:
+  default: 10s     # when neither the source nor the mapping sets one
+  minimum: 100ms   # lower intervals from content are raised to this
+
+allowlist:          # outbound connections to assets; empty denies all
+  - 10.20.0.0/16
+  - host: broker.plant.example.com
+    ports: [8883]
+
+credentials:
+  - aid: urn:example:sm:pm-200:aid
+    interface: InterfaceHTTP
+    scheme: basic_sc
+    origin: http://pm-200.plant.example.com:8080
+    username: { env: PM200_USER }
+    password: { file: /run/secrets/pm200-password }
+
+events:
+  source: feed      # feed | mqtt | amqp | kafka | none
+  feed:
+    url: https://aas.example.com   # API base of the BaSyx Go service
+    interval: 2s
+  resync: 10m       # full rediscovery as a safety net
+
+lua:
+  timeout: 100ms
+  callStackSize: 256
+  registryMaxSize: 65536
+
+admin:
+  listen: :8090
+```
+
+The file is read at startup and on `POST /reload` of the admin API. The
+milestone that adds a setting also adds it to this example.
+
+## From Submodels to Mappings
+
+### Discovery
+
+DataLink finds the AIMC submodels by their semantic ID
+`https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/Submodel`.
+Patch versions such as 2.0.1 share it.
+
+* With registries, DataLink lists the shell descriptors and the submodel
+  descriptors, keeps those with the AIMC semantic ID, and reads each submodel
+  from the descriptor's `SUBMODEL-3.2` endpoint with the package `submodel`
+  of [aas-client3.2-golang][aas-client]. Part 2 has no semantic ID filter on
+  the registries, so the filter runs in DataLink. Submodel descriptors are
+  deduplicated by submodel ID, since a submodel can be registered on its own
+  and referenced by several shells.
+* With one repository, DataLink calls `GetAllSubmodels` with the semantic ID
+  filter. This is the setup of the spike and of small installations.
+
+Endpoints from descriptors are content. DataLink calls them only if their
+origin is in `aas.origins`, and its AAS credentials go only to those origins.
+
+AIMC submodels with the semantic ID of 1.0 are reported in the status as
+unsupported and not run.
+
+### Parsing
+
+The AIMC submodel is parsed into a model of its mapping configurations:
+`DefaultPollingInterval`, `Transformation` (a Blob with `text/plain` Lua),
+and the lists `Sources` and `Sinks`. Elements are found by semantic ID first
+and idShort second, as Studio's model library does. Unknown elements are
+ignored.
+
+A mapping is invalid, and reported with all its findings, if:
+
+* a source or sink has no reference, or an empty `SourceId` or `SinkId`,
+* two sources share a `SourceId`, or two sinks share a `SinkId`,
+* without a transformation, the IDs of sources and sinks do not pair one to
+  one,
+* a reference does not resolve, or a sink is not of a kind DataLink can write
+  (see [Writing Values](#writing-values)).
+
+### Resolving References
+
+A source or sink is a `ModelReference`. Its first key is the submodel (an
+optional leading AAS key is skipped), the remaining keys are the path to the
+element. DataLink turns the keys into an idShort path, using `[n]` for the
+elements of a SubmodelElementList, and finds the submodel's endpoint through
+the submodel registry, or the repository in the single-repository setup.
+
+A source is a device source if the element it points to is an AID property
+definition: a SubmodelElementCollection inside `InteractionMetadata/properties`
+of an interface, in a submodel with an AID 1.2 semantic ID. Every other
+element is an AAS source.
+
+For a device source, the compiler takes from the AID:
+
+* the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
+  Modbus or OPC UA; any other gives an invalid mapping),
+* `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
+  entries of `securityDefinitions`,
+* the property's `type`, `unit` and `observable`, and its `forms` with
+  `href`, `contentType` and the binding's terms (`htv_*`, `mqv_*`, `modv_*`,
+  and the OPC UA node ID form).
+
+A nested property (one under `properties` of an object property) has no
+forms of its own. DataLink reads the top-level property with its form and
+takes the nested value out of the result by its keys.
+
+### Plans and Fingerprints
+
+The compiler produces one plan per valid mapping. A plan holds everything the
+runner needs: the device requests, the AAS sources and sinks with their
+endpoints and paths, the polling intervals, the compiled Lua, and the sinks'
+value types. It does not reach back into the submodels.
+
+The fingerprint is a SHA-256 over a canonical form of the plan's inputs: the
+mapping configuration as JSON, and for each source the AID interface's
+`EndpointMetadata` and the property definition. Values of AAS elements are
+not part of it. Two plans with the same fingerprint behave the same, which is
+what [Reconfiguration](#reconfiguration) relies on.
+
+A plan's ID is the AIMC submodel ID and the index of the mapping in
+`MappingConfigurations`, such as `urn:example:sm:pm-200:aimc#1`. The index is
+positional and shifts when a mapping is deleted. The supervisor matches
+running plans by fingerprint, not by ID, so a shift alone restarts nothing.
+
+## Runtime
+
+### Runners
+
+Each plan has one runner, a goroutine that owns the plan's state:
+
+* the last value of each source, with its timestamp (the last-value cache),
+* the last value written to each sink,
+* the status (see [Errors and Status](#errors-and-status)).
+
+Sources deliver values to the runner over a channel. The runner evaluates the
+mapping when a value arrives and every source has a value, as AIMC 2.0
+re-evaluates the whole configuration on any change. Evaluations of one plan
+never overlap. Values that arrive during an evaluation are folded into one
+next evaluation with the newest value of each source, so a fast source can
+not build up a queue.
+
+Without a transformation, each source's value goes to the sink with the same
+ID. With one, the runner calls `aimc_main` (see
+[Transformations](#transformations)).
+
+### Polling and Push
+
+How a device source is read depends on the binding:
+
+| Binding | Read | Push |
+|---|---|---|
+| HTTP | polled | none in the MVP |
+| MQTT | none | subscribe (`mqv_controlPacket: subscribe`) |
+| Modbus TCP | polled | none |
+| OPC UA | polled if not `observable` | subscription if `observable` |
+| AAS source | polled with `GET …/$value` | none in the MVP |
+
+The interval of a polled source is its `PollingInterval`, else the mapping's
+`DefaultPollingInterval`, else `polling.default` from DataLink's
+configuration. Intervals below `polling.minimum` are raised to it, so that
+content can not make DataLink poll a device in a tight loop. The demo AIMC of
+Studio has Modbus mappings without any interval, which is why the last
+fallback exists.
+
+One scheduler serves all polled sources. Polls of the same request (the same
+endpoint, form and credential) that fall due in the same tick are sent once
+and fanned out to every runner that asked for them. This matters when many
+mappings read the same HTTP resource or Modbus registers.
+
+### Endpoint Pool
+
+Connections belong to the endpoint pool, not to runners. The pool keys them by
+binding, address and credential, and counts the plans that use them:
+
+* HTTP: one `*http.Client` per credential, with keep-alive.
+* MQTT: one client per broker and credential. Subscriptions of all plans are
+  multiplexed on it, and a topic is unsubscribed when its last plan stops.
+* Modbus TCP: one connection per host, port and unit. Requests on it are
+  serialized, as most devices handle one request at a time.
+* OPC UA: one session per endpoint and credential, with one subscription that
+  carries the monitored items of all plans.
+* AAS sources and sinks: the `client.Server` of the AAS side.
+
+A connection is closed when its last plan stops. Reconnects use exponential
+backoff with jitter. Each endpoint has a circuit breaker: after consecutive
+failures it fails fast for the backoff period instead of letting every poll
+wait for a timeout, and the plans that use it report the endpoint's error.
+
+### Decoding Values
+
+A device value is decoded by the form's `contentType` (or the endpoint's) and
+the property's `type`:
+
+* `application/json`: the payload is parsed as JSON. A property of type
+  `object` or `array` becomes a Lua table; nested properties are taken out by
+  key.
+* `text/plain`: the payload is parsed according to `type` (`number`,
+  `integer`, `boolean`, `string`).
+* Modbus: registers are decoded by `modv_type` and the byte and word order
+  terms.
+* OPC UA: the variant is converted to the closest of the above.
+
+A value that does not decode is an error of the source, not a value.
+
+## Transformations
+
+DataLink runs Lua with [gopher-lua][gopher-lua], which implements Lua 5.1.
+Studio's block editor generates Lua in a subset that runs alike on 5.1 and
+5.4, and warns about hand-written Lua that uses 5.3+ features (Studio
+ADR 0055). Such code fails to compile in DataLink and is reported as a
+mapping error.
+
+The `Transformation` Blob is compiled once per plan into a function prototype.
+Each evaluation runs it in a new `LState`, so that no global can carry state
+from one evaluation to the next. AIMC requires transformations to be
+stateless, and a fresh state makes that true rather than a convention. A new
+state with the compiled prototype costs tens of microseconds, small against
+any polling interval.
+
+The sandbox:
+
+* Only `base`, `string`, `table` and `math` are opened. From `base`,
+  `dofile`, `loadfile`, `load`, `loadstring`, `require`, `module`,
+  `collectgarbage` and `print` are removed. This is the list Studio removes
+  in its test worker, plus the 5.1-only functions.
+* `io`, `os`, `package`, `debug` and `coroutine` are not opened.
+* Each call runs with a context that has `lua.timeout`
+  (`LState.SetContext`), so an endless loop ends with an error.
+* `callStackSize` and `registryMaxSize` bound the call depth and the value
+  stack.
+
+gopher-lua has no limit on the memory of tables and strings that a script
+allocates. The timeout bounds how much it can allocate, but not tightly. See
+[Open Questions](#open-questions).
+
+The runner calls `aimc_main(sources)` with a table keyed by `SourceId` and
+expects a table keyed by `SinkId`. A missing key means the sink is not
+written in this evaluation. A key that is not a `SinkId`, a result that is not
+a table, NaN or an infinite number is an error of the mapping.
+
+## Writing Values
+
+DataLink writes a value with `PatchSubmodelElementByPathValueOnly`
+(`PATCH /submodels/{id}/submodel-elements/{path}/$value`) of the client.
+In the MVP a sink is a `Property`. The value is converted to the sink's
+`valueType`: an `xs:double` sink takes any number, an `xs:int` sink only an
+integral one, and a value that does not fit is an error of the mapping.
+Other kinds of sinks, such as `Range` or `MultiLanguageProperty`, give an
+invalid mapping until there is a need for them.
+
+The writer:
+
+* skips a write if the value equals the last value written to that sink by
+  this plan, so a slowly changing value does not cause a stream of identical
+  PATCH requests and events,
+* keeps at most one pending value per sink. When the AAS server is slower
+  than the sources, older pending values are replaced by newer ones instead
+  of queueing up,
+* limits the writes per AAS server to `aas.writes.maxPerSecond`,
+* retries a failed write with backoff, and drops it in favour of a newer
+  value if one arrives.
+
+PATCH of a value is idempotent, so a retry after an unclear failure does no
+harm. #1 asks for batched writes. Part 2 has no operation that writes values
+of several elements by path in one request. `PATCH /submodels/{id}/$value`
+takes the value of a whole submodel, and whether servers treat a partial
+value as a partial update is not settled. The writer therefore coalesces
+rather than batches, and we revisit this once BaSyx Go's behaviour for
+partial submodel values is checked.
+
+## Reconfiguration
+
+### Event Sources
+
+DataLink follows the CloudEvents that BaSyx Go publishes when a shell or a
+submodel is created, updated or deleted. The event source is one of:
+
+* `feed`: the event feed of BaSyx Go (`GET /events`), polled at
+  `events.feed.interval`, filtered with
+  `rsql:event.type=in=(io.admin-shell.submodel.created.v1,…)`, following the
+  `cursor` of each page and resuming with `lastEventId`.
+* `mqtt`, `amqp`, `kafka`: subscriptions to BaSyx Go's topics, such as
+  `basyx/submodelrepository/submodel/+` with the configured prefix.
+* `none`: only the periodic resync.
+
+All four deliver the event's ID, type, subject (the submodel or shell ID) and
+the submodel's semantic ID. Events are deduplicated by ID, since every
+transport can deliver an event twice.
+
+At startup, DataLink first starts following events, then runs a full
+discovery. An event that arrives during discovery is applied after it. This
+leaves no gap between the two, so DataLink does not need a stored
+checkpoint: a restarted replica rebuilds its state from the AAS anyway. For
+the feed, it starts with `since` set to its start time minus one minute, as
+late commits can carry an older timestamp, and deduplicates.
+
+A full rediscovery runs every `events.resync` as a safety net against lost
+events, retention gaps and registries that publish no events.
+
+### Applying an Event
+
+The supervisor keeps an index from submodel IDs to the plans that depend on
+them: the AIMC submodel itself and every submodel that a source or sink of
+the plan points into.
+
+* An event for a submodel with the AIMC semantic ID recompiles that AIMC.
+  A deleted AIMC stops its plans.
+* An event for a submodel in the index recompiles the AIMCs whose plans
+  depend on it.
+* An event for a shell rediscovers that shell's submodels (an AIMC can be
+  added to a shell by reference).
+* Any other event is dropped without a read.
+
+Events for the same submodel are debounced for 500 ms, since one save in
+Studio can produce several.
+
+After recompiling, the supervisor compares fingerprints. Plans whose
+fingerprint is unchanged keep running. Plans with a new fingerprint start,
+plans whose fingerprint is gone stop. The pool closes connections that no
+plan uses any more.
+
+### DataLink's Own Writes
+
+DataLink's value writes produce `submodel.updated` events for the sink
+submodels. Most sink submodels are neither AIMC nor AID, are only in the
+index as sinks, and recompiling them yields the same fingerprints, because
+values are not part of a fingerprint. So own writes never restart a plan,
+without DataLink having to recognise its own events. To avoid the needless
+recompile, a sink-only dependency does not trigger one: only AIMC submodels
+and submodels that sources point into do.
+
+An AAS source in a sink submodel of another plan is the one case where an
+own write matters: the value changed, and the reading plan should see it.
+It does, through polling of the AAS source.
+
+## Errors and Status
+
+Each plan has a status:
+
+* `state`: `starting`, `running`, `degraded` (running, but a source or the
+  last write failed), `failed` (cannot run, such as a compile error or a Lua
+  error on every evaluation) or `invalid` (the AIMC content is wrong),
+* the findings of an invalid mapping, with the path of the element,
+* the last value of each source and each sink, with timestamps,
+* the last error, with its time and the source, sink or endpoint it belongs
+  to.
+
+A failing source keeps its last value in the cache, marked stale, and the
+plan is `degraded`. The runner does not evaluate with a stale value; it
+evaluates again when the source recovers. A Lua error fails one evaluation;
+the next value tries again. None of this affects other plans.
+
+The status is served by the admin API and summarised in metrics. Whether it is
+also written to the AAS is an open question of #1.
+
+## Security
+
+### Who Controls What
+
+Anyone who can write an AIMC or an AID that DataLink reads decides:
+
+* which hosts DataLink connects to and what it sends them,
+* which Lua DataLink runs,
+* which AAS elements DataLink writes.
+
+The operator of DataLink decides which networks it may reach, which device
+credentials exist and for which AID interfaces they are used, and with which
+identity DataLink writes to the AAS. The design keeps every decision that
+reaches beyond the AAS content on the operator's side.
+
+### Outbound Connections
+
+Every connection to an asset goes through one dialer that checks the
+allowlist. The check runs on the resolved IP address in the dialer's
+`Control` function, right before the socket connects, so DNS rebinding and
+redirects can not lead around it. Allowlist entries are CIDR ranges, or host
+names with optional ports, which are resolved and pinned for the connection.
+An empty allowlist denies all connections.
+
+HTTP and MQTT get a `net.Conn` from this dialer directly (paho takes a
+connection that we dial). For the Modbus and OPC UA libraries, plugging in
+the dialer is checked when their milestone adds them. A library that can
+only dial on its own gets an IP literal that DataLink resolved and checked
+before.
+
+The allowlist covers mappings, dry runs, one-off reads and browsing alike,
+since all of them go through the pool.
+
+AAS endpoints from descriptors are a second path for content to choose a
+host. They are restricted to `aas.origins`, and the AAS credentials are
+attached only for those origins (the client's `BearerTransport` adds a token
+only for its own origin).
+
+### Credentials
+
+Device credentials never come from the AID. AID security definitions say
+which scheme an interface uses, such as `basic_sc`, and DataLink looks up the
+credential by the AID submodel ID, the interface and the scheme name. The
+binding also names the origin the credential is for. If the AID's `base`
+points elsewhere, DataLink refuses to send the credential and the plan fails.
+Without the origin, whoever can edit the AID could point the interface at an
+allowlisted host of their own and receive the password.
+
+Secrets come from environment variables or files in the MVP, and from
+Kubernetes secrets and Vault in milestone 4. They are read when needed, held
+only in the endpoint pool, and never logged, written to the AAS or returned
+by the admin API.
+
+### AAS Side
+
+DataLink authenticates to the AAS servers with OIDC client credentials
+(`golang.org/x/oauth2/clientcredentials` as the token source of the client's
+`BearerTransport`) or with mutual TLS. Its identity needs read access to the
+AIMC, AID and source submodels and write access to the sink elements. With
+ABAC on BaSyx Go, the operator can restrict writes to exactly the sinks.
+DataLink can not do more than its identity allows, whatever an AIMC says.
+
+## Scaling
+
+DataLink replicas are stateless and run the same configuration. Milestone 4
+spreads the plans over them:
+
+* Each replica registers itself with a lease (a Kubernetes Lease, or a
+  Postgres advisory lock for installations without Kubernetes) and renews it.
+* The live replicas are the members of a rendezvous hash. The unit of
+  ownership is the AIMC submodel: all plans of one AIMC run on the same
+  replica. Its ID is stable, unlike the positional plan IDs, and one owner
+  per AIMC makes an AIMC's plans restart together.
+* When a lease expires, the remaining replicas recompute the hash and start
+  the AIMCs they now own. With a lease duration of 15 s and a renewal every
+  5 s, a killed replica's mappings move within the 30 s of #1.
+* Each replica discovers all AIMCs and follows all events, but compiles and
+  runs only the AIMCs it owns.
+
+The single-replica case is the same code with one member.
+
+## Admin API
+
+The admin API is an HTTP API with an OpenAPI description, added in
+milestone 3. A sketch:
+
+| Request | Purpose | Role |
+|---|---|---|
+| `GET /mappings` | status of all plans on this replica | `viewer` |
+| `GET /mappings/{id}` | status of one plan | `viewer` |
+| `POST /reload` | rediscover and reread the configuration | `operator` |
+| `POST /dry-run` | evaluate an AIMC mapping given in the body once, without writing | `device` |
+| `POST /read` | read one AID property once | `device` |
+| `POST /browse` | list OPC UA nodes or MQTT topics of an AID interface | `device` |
+| `GET /healthz`, `GET /readyz` | probes | none |
+| `GET /metrics` | Prometheus | none, on a separate port |
+
+Every call except the probes and metrics needs a bearer token from the
+configured OIDC issuer, with the roles in a configurable claim. Dry runs,
+reads and browsing reach devices with the bound credentials, so they need
+the `device` role, not just `viewer`. They go through the same allowlist and
+credential bindings as the plans: a dry run can not reach anything a stored
+AIMC could not.
+
+Studio calls this API from its AIMC view and its editor, through an HTTP
+connection bound to the app. That integration needs an ADR in Studio, since
+Studio's ADR 0055 keeps live device access out of Studio.
+
+## Observability
+
+* Logs: `log/slog` with JSON output, one record per plan state change and per
+  error, with the plan ID. Payloads are logged only at debug level.
+* Metrics (milestone 4, Prometheus and OpenTelemetry): plans by state,
+  evaluations and their duration, Lua errors, reads and writes by endpoint
+  and result, open connections, event lag.
+* Traces (milestone 4): one span per evaluation with its reads and writes.
+* `readyz` is ready once the first discovery has finished; `healthz` reports
+  the process alive.
+
+## Packages
+
+DataLink is a service, not a library. All packages are `internal`:
+
+| Package | Purpose |
+|---|---|
+| `cmd/datalink` | the binary: configuration, wiring, signals |
+| `internal/config` | DataLink's configuration file and environment |
+| `internal/aimc` | AIMC 2.0 submodel → mapping model |
+| `internal/aid` | AID 1.2 interfaces and property definitions |
+| `internal/discovery` | finding AIMC submodels in registries or a repository |
+| `internal/plan` | compiling a mapping into a plan, fingerprints |
+| `internal/runtime` | supervisor, runners, scheduler, last values |
+| `internal/endpoint` | the pool, circuit breakers, decoding |
+| `internal/endpoint/http`, `…/mqtt`, `…/modbus`, `…/opcua`, `…/aas` | one per binding |
+| `internal/luasandbox` | compiling and running `aimc_main` |
+| `internal/writer` | writes to the AAS with coalescing and rate limits |
+| `internal/events` | event sources and deduplication |
+| `internal/netguard` | the allowlist dialer |
+| `internal/secrets` | credential bindings and secret providers |
+| `internal/admin` | the admin API (milestone 3) |
+
+The model packages (`aimc`, `aid`, `plan`) work on the types of
+[aas-core3.2-golang][aas-core] and do no I/O, so they are tested with
+submodels from files.
+
+## Dependencies
+
+Each dependency is added to NOTICE.md and cleared with the Eclipse
+Foundation in the change that first uses it.
+
+| Area | Module | License | Milestone |
+|---|---|---|---|
+| AAS API | `github.com/eclipse-aascw/aas-client3.2-golang` | MIT | 1 |
+| AAS types | `github.com/eclipse-aascw/aas-core3.2-golang` | MIT | 1 |
+| Lua | `github.com/yuin/gopher-lua` | MIT | 1 |
+| MQTT | `github.com/eclipse/paho.golang` | EPL-2.0 or EDL-1.0 | 1 |
+| Configuration | `go.yaml.in/yaml/v3` | MIT and Apache-2.0 | 1 |
+| Modbus | `github.com/simonvetter/modbus` | MIT | 2 |
+| OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
+| AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
+| Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
+| OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
+| Leases | `k8s.io/client-go` | Apache-2.0 | 4 |
+| Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
+| Tests | `github.com/testcontainers/testcontainers-go` | MIT | 1 |
+
+paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
+brokers. HTTP uses `net/http`.
+
+## Testing
+
+* Unit tests for the model packages run on submodels from files. The PM-200
+  demo shell of Studio (`test-setup/fixtures/open/studio-asset-interfaces.json`
+  in BaSyx Studio) is copied into `testdata/` and kept in sync, so that what
+  Studio writes is what DataLink is tested with.
+* The Lua sandbox is tested with the scripts Studio's block editor generates,
+  and with scripts that try to escape it (file access, `load`, endless loops,
+  deep recursion, huge tables).
+* Runners, the scheduler and the writer are tested with fake endpoints and a
+  fake clock.
+* Integration tests use testcontainers: BaSyx Go with the event feed enabled,
+  Mosquitto, an HTTP mock, and from milestone 2 a Modbus simulator and an OPC
+  UA demo server. They check the acceptance criteria of #1, such as values
+  arriving within one polling interval and reconfiguration without restart.
+* CI runs `gofmt`, `go vet`, golangci-lint, `go test -race` and the REUSE
+  check. The Go checks come with the first code, since `go vet` and
+  `go test` fail on a module without packages.
+
+## Milestones
+
+The milestones of #1, with what each one delivers in terms of this design.
+
+1. **Spike.** One binary against one BaSyx Go, in the single-repository setup
+   with the AIMC found by `GetAllSubmodels` and its semantic ID. HTTP and MQTT
+   device sources, AAS sources, Lua, value writes, the allowlist, and
+   credentials from environment variables and files (the demo's HTTP
+   interface uses `basic_sc`). No event source yet; `events.resync` picks up
+   changes. A Docker Compose file runs BaSyx Go, Mosquitto and an HTTP mock
+   with the PM-200 demo: its MQTT mapping and its Lua mapping over HTTP run,
+   and its Modbus and OPC UA mappings report their bindings as not yet
+   supported. The demo's AID uses the hosts `pm-200.local` and
+   `broker.local`, which the Compose network provides as aliases.
+2. **Protocols and reconfiguration.** Modbus TCP, OPC UA with subscriptions,
+   registry discovery, the four event sources and fingerprint-based
+   restarts.
+3. **Admin API and security.** The admin API and its roles, OIDC and mTLS
+   toward the AAS, the origin check for AAS endpoints, the Studio
+   integration.
+4. **Scale and delivery.** Leases and rendezvous hashing, Kubernetes secrets
+   and Vault, OpenTelemetry, a signed multi-arch image with an SBOM, a Helm
+   chart and an entry in the BaSyx starter kit.
+
+The allowlist and the credential bindings come in milestone 1 rather than 3,
+because from the first run DataLink connects to addresses taken from AAS
+content.
+
+## Changes to the Plan in #1
+
+* No stored checkpoint for the event feed. DataLink starts following events
+  before its full discovery at startup, so it never needs to resume (see
+  [Event Sources](#event-sources)).
+* Writes are coalesced and rate-limited, not batched, since Part 2 has no
+  operation to write several element values by path in one request (see
+  [Writing Values](#writing-values)).
+* The allowlist and environment/file secrets move from milestone 3 to 1.
+* Credential bindings name the origin they are for, in addition to the AID
+  submodel, interface and scheme.
+* The unit of ownership across replicas is the AIMC submodel, not the single
+  mapping.
+
+## Open Questions
+
+* Should DataLink also write its status to the AAS, such as a status
+  submodel per AIMC? (from #1)
+* Should OPC UA security policies and certificates be in the MVP? (from #1)
+* gopher-lua can not limit the memory a script allocates. Is the timeout
+  enough, given that only those who can write AIMC submodels can supply Lua?
+  The alternative is running Lua in a separate process with a memory limit,
+  at the cost of latency per evaluation.
+* Sinks other than `Property`: which kinds are needed first?
+* AAS sources are polled. Should they follow the event source instead, which
+  would make AAS-to-AAS mappings react immediately but needs a read per event?
+
+[issue]: https://github.com/eclipse-basyx/basyx-datalink/issues/1
+[aas-client]: https://github.com/eclipse-aascw/aas-client3.2-golang
+[aas-core]: https://github.com/eclipse-aascw/aas-core3.2-golang
+[gopher-lua]: https://github.com/yuin/gopher-lua
