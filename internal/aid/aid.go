@@ -62,8 +62,9 @@ type Property struct {
 	Type string   // the JSON schema type: number, integer, boolean, string, object, array
 	Keys []string // keys of a nested property inside the value of its top-level property
 
-	// Security gives the names of the endpoint's security schemes and their
-	// scheme (nosec, basic, bearer, …).
+	// Security gives the names of the security schemes that apply, the
+	// form's if it names any, else the endpoint's, with their scheme (nosec,
+	// basic, bearer, …).
 	Security map[string]string
 
 	// Endpoint and Definition are the parts of the AID the property was read
@@ -135,7 +136,7 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		ContentType:   aasutil.PropertyValue(form, "", "contentType"),
 		Type:          aasutil.PropertyValue(aasutil.Children(element), "", "type"),
 		Keys:          keys,
-		Security:      securityOf(em),
+		Security:      securityOf(em, form),
 		Endpoint:      endpoint,
 		Definition:    top,
 	}
@@ -170,9 +171,9 @@ func (p *Property) resolveHTTP() error {
 	if p.Method != "GET" {
 		return fmt.Errorf("htv_methodName %s: a property is read with GET", p.Method)
 	}
-	base, err := url.Parse(p.Base)
+	base, err := baseURL(p.Base, "http", "https")
 	if err != nil {
-		return fmt.Errorf("base %q: %w", p.Base, err)
+		return err
 	}
 	href, err := url.Parse(p.Href)
 	if err != nil {
@@ -192,9 +193,12 @@ func (p *Property) resolveMQTT(controlPacket string) error {
 	if controlPacket != "" && controlPacket != "subscribe" {
 		return fmt.Errorf("mqv_controlPacket %s: a property is read with subscribe", controlPacket)
 	}
+	base, err := baseURL(p.Base, "mqtt", "tcp")
+	if err != nil {
+		return err
+	}
 	if t, err := url.Parse(p.Href); err == nil && t.IsAbs() {
-		base, err := url.Parse(p.Base)
-		if err != nil || !strings.EqualFold(t.Host, base.Host) {
+		if !strings.EqualFold(t.Host, base.Host) {
 			return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
 		}
 		p.Href = strings.TrimPrefix(t.Path, "/")
@@ -203,6 +207,24 @@ func (p *Property) resolveMQTT(controlPacket string) error {
 		return fmt.Errorf("topic %q must be a topic name without wildcards", p.Href)
 	}
 	return nil
+}
+
+// baseURL parses the endpoint's base, which must have one of the schemes
+// and a host.
+func baseURL(base string, schemes ...string) (*url.URL, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, fmt.Errorf("base %q: %w", base, err)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("base %q has no host", base)
+	}
+	for _, s := range schemes {
+		if strings.EqualFold(u.Scheme, s) {
+			return u, nil
+		}
+	}
+	return nil, fmt.Errorf("base %q: the scheme %s is not supported yet for this binding", base, u.Scheme)
 }
 
 func isNamed(e types.ISubmodelElement, semanticID, idShort string) bool {
@@ -239,12 +261,18 @@ func bindingOf(itf types.ISubmodelElement) string {
 	return ""
 }
 
-// securityOf gives the schemes that EndpointMetadata/security refers to,
-// by name, with their scheme.
-func securityOf(endpoint []types.ISubmodelElement) map[string]string {
+// securityOf gives the schemes that the form's security refers to, or if
+// it has none EndpointMetadata/security, by name, with their scheme from the
+// endpoint's securityDefinitions. In WoT, a form's security replaces the
+// endpoint's.
+func securityOf(endpoint, form []types.ISubmodelElement) map[string]string {
 	defs := aasutil.Children(aasutil.Child(endpoint, "", "securityDefinitions"))
+	refs := aasutil.Children(aasutil.Child(form, "", "security"))
+	if len(refs) == 0 {
+		refs = aasutil.Children(aasutil.Child(endpoint, "", "security"))
+	}
 	result := map[string]string{}
-	for _, e := range aasutil.Children(aasutil.Child(endpoint, "", "security")) {
+	for _, e := range refs {
 		ref, ok := e.(types.IReferenceElement)
 		if !ok || ref.Value() == nil || len(ref.Value().Keys()) == 0 {
 			continue

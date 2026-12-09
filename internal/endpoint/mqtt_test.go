@@ -114,6 +114,8 @@ type delivery struct {
 }
 
 func TestSubscribeMQTT(t *testing.T) {
+	subscribeRetry = 20 * time.Millisecond
+	t.Cleanup(func() { subscribeRetry = 30 * time.Second })
 	b := newBroker(t, "pm200/refused")
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, client.Server{}, quiet)
@@ -146,6 +148,10 @@ func TestSubscribeMQTT(t *testing.T) {
 	// A refused subscription reaches its own plan only.
 	if d := receive(t, refused); d.err == nil || !strings.Contains(d.err.Error(), "pm200/refused") {
 		t.Fatalf("got %v, %v", d.value, d.err)
+	}
+	await(t, b.subscribed, "pm200/refused") // tried again
+	if d := receive(t, refused); d.err == nil {
+		t.Fatalf("got %v", d.value)
 	}
 	b.publish("pm200/power", "1831")
 	if d := receive(t, power); d.err != nil || d.value != 1831.0 {

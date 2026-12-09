@@ -27,3 +27,24 @@ func TestBasic(t *testing.T) {
 		t.Error("the credential was given to another AID")
 	}
 }
+
+func TestDefaultPorts(t *testing.T) {
+	for a, b := range map[string]string{
+		"http://h":         "http://h:80/api",
+		"https://H:443":    "https://h/",
+		"mqtt://broker":    "mqtt://broker:1883",
+		"http://[::1]:80/": "http://[::1]",
+	} {
+		if origin(a) != origin(b) {
+			t.Errorf("%s and %s differ: %s, %s", a, b, origin(a), origin(b))
+		}
+	}
+	if origin("http://h:8080") == origin("http://h") {
+		t.Error("another port matches")
+	}
+	for _, bad := range []string{"pm-200.local:8080", "http://h/api", "ftp://h", "http://u:p@h"} {
+		if CheckOrigin(bad) == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

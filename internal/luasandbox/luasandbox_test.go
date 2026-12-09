@@ -73,28 +73,77 @@ end`, map[string]any{"date": "2026-12-09", "text": "a  b c"})
 }
 
 func TestOverrunBlocksNextRun(t *testing.T) {
-	// The bound on patterns is what normally stops this; a Run that does not
-	// return in time must still give up and keep the next one from starting.
-	script, err := Compile(`function aimc_main(s) return {} end`, Limits{Timeout: time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536})
+	// The bounds on library functions normally prevent this; an evaluation
+	// that does not return in time must still be given up, and must keep the
+	// next one from starting until it ends.
+	script, err := Compile(`function aimc_main(s) return {} end`, Limits{Timeout: 10 * time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536})
 	if err != nil {
 		t.Fatal(err)
 	}
-	script.busy <- struct{}{} // as if an earlier evaluation still ran
+	release := make(chan struct{})
+	run := script.eval
+	script.eval = func(ctx context.Context, s map[string]any) (map[string]any, error) {
+		<-release // a library function the time limit can not interrupt
+		return run(ctx, s)
+	}
+	start := time.Now()
+	if _, err := script.Run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "past the time limit") {
+		t.Fatalf("got %v", err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("gave up after %v", d)
+	}
 	if _, err := script.Run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Fatalf("got %v", err)
 	}
-	<-script.busy
-	if _, err := script.Run(context.Background(), nil); err != nil {
-		t.Fatal(err)
+	close(release)
+	for {
+		_, err := script.Run(context.Background(), nil)
+		if err == nil {
+			return
+		}
+		if !strings.Contains(err.Error(), "still running") {
+			t.Fatal(err)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("still blocked after the evaluation ended")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestNullsKeepTheirIndex(t *testing.T) {
+	result, err := run(t, `function aimc_main(s) return { third = s.x[3] } end`, map[string]any{"x": []any{1.0, nil, 3.0}})
+	if err != nil || result["third"] != 3.0 {
+		t.Fatalf("got %v, %v", result, err)
+	}
+}
+
+func TestGsubReplacements(t *testing.T) {
+	result, err := run(t, `function aimc_main(s)
+  local t = s.text:gsub("%a+", { a = "A" })
+  local f = s.text:gsub("(%a+)", function(w) return w:upper() end)
+  return { t = t, f = f }
+end`, map[string]any{"text": "a bc"})
+	if err != nil || result["t"] != "A bc" || result["f"] != "A BC" {
+		t.Fatalf("got %v, %v", result, err)
+	}
+}
+
+func TestLongTransformation(t *testing.T) {
+	source := "local x = " + strings.Repeat("{", maxSource) + strings.Repeat("}", maxSource)
+	if _, err := Compile(source, limits); err == nil {
+		t.Fatal("compiled")
 	}
 }
 
 func TestMatchSteps(t *testing.T) {
 	for pattern, repetitions := range map[string]int{
-		"abc": 1, "%d+": 2, "(%d+)-(%d+)": 3, "[%]-]*x": 2, "a-b": 2, "%b()": 2, "%f[%w]%w+": 2, "a?b": 1,
+		"abc": 1, "%d+": 2, "(%d+)-(%d+)": 3, "[%]-]*x": 2, "a-b": 2, "%b()": 2, "%f[%w]%w+": 2, "a?b": 2,
+		"(.-)%1": 3,
 	} {
-		if got, want := matchSteps(pattern, 9), math.Pow(10, float64(repetitions)); got != want {
-			t.Errorf("%s: got %v, want %v", pattern, got, want)
+		if got, _ := matchSteps(pattern, 9); got != math.Pow(10, float64(repetitions)) {
+			t.Errorf("%s: got %v, want %v", pattern, got, math.Pow(10, float64(repetitions)))
 		}
 	}
 }
@@ -139,6 +188,12 @@ func TestSandbox(t *testing.T) {
 		"backtracking":        `function aimc_main(s) local x = string.rep("a", 30); return { x = x:find(string.rep("a*", 30) .. "b") } end`,
 		"backtracking method": `function aimc_main(s) local x = string.rep("a", 5000); return { x = x:match("a*a*a*b") } end`,
 		"gsub":                `function aimc_main(s) local x = string.rep("x", 2^20); return { x = x:gsub(".", x) } end`,
+		"gsub table":          `function aimc_main(s) return { x = string.gsub(string.rep("a", 2^20), "a", { a = string.rep("b", 1024) }) } end`,
+		"gsub function":       `function aimc_main(s) local b = string.rep("b", 2^20); return { x = string.gsub(string.rep("a", 1000), "a", function() return b end) } end`,
+		"optional chain":      `function aimc_main(s) return { x = string.find(string.rep("a", 40), string.rep("a?", 40) .. "b") } end`,
+		"back-references":     `function aimc_main(s) return { x = string.rep("a", 9999):find("(.-)%1%1%1x") } end`,
+		"nested captures":     `function aimc_main(s) local p = string.rep("(", 1048576); for i = 1, 5 do p = p .. p end; string.find("", p); return {} end`,
+		"many captures":       `function aimc_main(s) return { x = string.find("a", string.rep("(a)", 33)) } end`,
 	}
 	for name, source := range cases {
 		t.Run(name, func(t *testing.T) {

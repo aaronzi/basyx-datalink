@@ -49,7 +49,32 @@ func (r *recorder) got() []string {
 func newWriter(r *recorder) *Writer {
 	w := New(client.Server{}, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w.patch = r.patch
+	w.backoff = 10 * time.Millisecond
 	return w
+}
+
+// write writes one value of the plan, as a plan with that one sink.
+func write(w *Writer, p *plan.Plan, sink plan.Sink, value any) error {
+	one := *p
+	one.Sinks = []plan.Sink{sink}
+	return w.Write(&one, map[string]any{sink.ID: value})
+}
+
+func TestWholeEvaluationOrNothing(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	whole := &plan.Plan{ID: "urn:aimc#0", Fingerprint: "fp", Sinks: []plan.Sink{
+		{ID: "count", Submodel: "urn:sm", Path: "Count", IDShort: "Count", ValueType: types.DataTypeDefXSDByte},
+		sink,
+	}}
+	if err := w.Write(whole, map[string]any{"count": 300.0, "power": 1.0}); err == nil {
+		t.Fatal("300 fits xs:byte")
+	}
+	if err := w.Write(whole, map[string]any{"count": 3.0, "power": 2.0}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, w)
+	eventually(t, r, "3", "2")
 }
 
 var (
@@ -79,7 +104,7 @@ func TestCoalesceAndSkipUnchanged(t *testing.T) {
 	w := newWriter(r)
 	// Queued before Run: the newest value replaces the pending one.
 	for _, v := range []float64{1, 2, 3} {
-		if err := w.Write(p, sink, v); err != nil {
+		if err := write(w, p, sink, v); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,8 +113,8 @@ func TestCoalesceAndSkipUnchanged(t *testing.T) {
 	go w.Run(ctx)
 	eventually(t, r, "3")
 
-	_ = w.Write(p, sink, 3.0) // unchanged
-	_ = w.Write(p, sink, 4.5)
+	_ = write(w, p, sink, 3.0) // unchanged
+	_ = write(w, p, sink, 4.5)
 	eventually(t, r, "3", "4.5")
 }
 
@@ -103,7 +128,7 @@ func TestRetry(t *testing.T) {
 	r := &recorder{fail: 1, failWith: errors.New("server down")}
 	w := newWriter(r)
 	run(t, w)
-	_ = w.Write(p, sink, 7.0)
+	_ = write(w, p, sink, 7.0)
 	eventually(t, r, "7")
 }
 
@@ -111,10 +136,10 @@ func TestPermanentErrorIsNotRetried(t *testing.T) {
 	r := &recorder{fail: 1, failWith: fmt.Errorf("patch: %w", client.ErrForbidden)}
 	w := newWriter(r)
 	run(t, w)
-	_ = w.Write(p, sink, 7.0)
+	_ = write(w, p, sink, 7.0)
 	waitAttempts(t, r, 1)
-	_ = w.Write(p, sink, 7.0) // the same value is not sent again
-	_ = w.Write(p, sink, 8.0) // a new one is, after the backoff
+	_ = write(w, p, sink, 7.0) // the same value is not sent again
+	_ = write(w, p, sink, 8.0) // a new one is, after the backoff
 	eventually(t, r, "8")
 	waitAttempts(t, r, 2)
 	r.mu.Lock()
@@ -145,7 +170,7 @@ func TestEmptyStringIsWritten(t *testing.T) {
 	r := &recorder{}
 	w := newWriter(r)
 	run(t, w)
-	_ = w.Write(p, plan.Sink{ID: "s", Submodel: "urn:sm", Path: "S", IDShort: "S", ValueType: types.DataTypeDefXSDString}, "")
+	_ = write(w, p, plan.Sink{ID: "s", Submodel: "urn:sm", Path: "S", IDShort: "S", ValueType: types.DataTypeDefXSDString}, "")
 	eventually(t, r, "")
 }
 
@@ -156,8 +181,8 @@ func TestPlansWithTheSameIDAreSeparate(t *testing.T) {
 	old, added := &plan.Plan{ID: "urn:aimc#1", Fingerprint: "a"}, &plan.Plan{ID: "urn:aimc#1", Fingerprint: "b"}
 	other := sink
 	other.Submodel = "urn:other"
-	_ = w.Write(old, sink, 1.0)
-	_ = w.Write(added, other, 2.0)
+	_ = write(w, old, sink, 1.0)
+	_ = write(w, added, other, 2.0)
 	w.Forget(added)
 	run(t, w)
 	eventually(t, r, "urn:sm=1")
@@ -184,6 +209,10 @@ func TestLexical(t *testing.T) {
 		{true, types.DataTypeDefXSDBoolean, "true", true},
 		{1.0, types.DataTypeDefXSDBoolean, "", false},
 		{"running", types.DataTypeDefXSDString, "running", true},
+		{1e6, types.DataTypeDefXSDString, "1000000", true},
+		{0.5, types.DataTypeDefXSDString, "0.5", true},
+		{1e21, types.DataTypeDefXSDDecimal, "", false},
+		{1e15 + 0.5, types.DataTypeDefXSDDecimal, "1000000000000000.5", true},
 		{0.1, types.DataTypeDefXSDDecimal, "0.1", true},
 		{map[string]any{}, types.DataTypeDefXSDString, "", false},
 	}

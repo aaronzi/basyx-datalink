@@ -61,9 +61,15 @@ Goals:
   and only the affected mappings restart.
 * One static binary, stateless replicas, no database of its own.
 
+Goals after the MVP:
+
+* Writing from the AAS back to the asset: AAS to HTTP, MQTT and the other
+  bindings, with AID properties and actions as sinks. #1 lists this as a
+  non-goal. It needs its own design for which values may be written, by
+  whom, and how a write that the device refuses is reported.
+
 Non-goals (in line with #1):
 
-* Writing from the AAS back to the asset (AID actions).
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
@@ -208,11 +214,14 @@ AIMC submodels with the semantic ID of 1.0 are reported in the status as
 unsupported and not run. Until the status exists, DataLink logs each of them
 once, the same way as an invalid mapping.
 
-A referenced submodel that the repository refuses (403, 404, a body that does
-not deserialize) is an error of the mappings that reference it. Only a failed
-connection, a server error or a 401 for DataLink's own identity fail the
-whole discovery, which leaves running plans as they are and is retried with
-backoff from one second up to `events.resync`.
+DataLink lists the AIMC submodels as references (`GetAllSubmodelsReference`)
+and reads each one with `GetSubmodelByID`, so that one submodel that does not
+deserialize fails only its own mappings, not the listing. A submodel that the
+repository refuses (403, 404, a body that does not deserialize) is an error
+of the mappings that reference it. Only a failed connection, a server error,
+a 401 or 407 for DataLink's own identity, a 408 or a 429 fail the whole
+discovery, which leaves running plans as they are and is retried with backoff
+from one second up to `events.resync`.
 
 ### Parsing
 
@@ -249,7 +258,10 @@ For a device source, the compiler takes from the AID:
 * the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
   Modbus or OPC UA; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
-  entries of `securityDefinitions`,
+  entries of `securityDefinitions`. A form's own `security` replaces the
+  endpoint's, as in WoT. The `base` of HTTP must be `http` or `https`, and of
+  MQTT `mqtt` or `tcp`, with a host; MQTT over TLS or WebSocket is not
+  supported yet,
 * the property's `type`, `unit` and `observable`, and its `forms` with
   `href`, `contentType` and the binding's terms (`htv_*`, `mqv_*`, `modv_*`,
   and the OPC UA node ID form).
@@ -402,10 +414,15 @@ The sandbox:
   stack.
 * The context is checked between Lua instructions, not inside the Go
   functions of the libraries. The string functions that can run long in one
-  call are wrapped: `string.rep` and `string.gsub` with a string replacement
-  create at most 1 MiB, and `find`, `match`, `gmatch` and `gsub` refuse a
-  pattern whose backtracking over the subject could take more than 10^8
-  steps (each `*`, `+`, `-` or `%b` multiplies by the subject's length).
+  call are wrapped. `string.rep` and `string.gsub` create at most 1 MiB; for
+  a table or function replacement, gsub counts what each match adds.
+  `find`, `match`, `gmatch` and `gsub` refuse patterns longer than 4 KiB or
+  with more than 32 captures (gopher-lua parses captures by recursion), and
+  patterns whose backtracking over the subject could take more than 10^8
+  steps: each `*`, `+`, `-` or `?` after a character class, each `%b` and
+  each back-reference `%1` to `%9` multiplies by the subject's length.
+* A transformation longer than 64 KiB is an error of the mapping, since
+  gopher-lua's parser and compiler recurse once per nesting level.
 * If an evaluation still has not returned after twice `lua.timeout`, the
   runner stops waiting for it. The plan is failing, and its next evaluation
   fails until the earlier one has returned, so a plan holds at most one such
@@ -420,7 +437,12 @@ expects a table keyed by `SinkId`, whose values are numbers, booleans or
 strings, since sinks are Properties. A missing key means the sink is not
 written in this evaluation. A key that is not a `SinkId`, a result that is not
 a table, a table as a value, NaN or an infinite number is an error of the
-mapping.
+mapping. So is a value that does not fit its sink, and then no sink of the
+evaluation is written, whatever the order of the sinks.
+
+A pushed source whose subscription fails, such as before a secret file is
+mounted, is subscribed again with backoff from one second to 30 seconds. A
+topic the broker refuses is tried again after 30 seconds.
 
 ## Writing Values
 
@@ -588,13 +610,13 @@ only for its own origin).
 Device credentials never come from the AID. AID security definitions say
 which scheme an interface uses, such as `basic_sc`, and DataLink looks up the
 credential by the AID submodel ID, the interface and the scheme name. The
-binding also names the origin the credential is for. If the AID's `base`
-points elsewhere, DataLink refuses to send the credential and the plan fails.
-The check runs on the URL of each request, which has the origin of `base`
-(see [Resolving References](#resolving-references)), and HTTP redirects are
-not followed: Go keeps the `Authorization` header on a redirect to another
-port of the same host.
-Without the origin, whoever can edit the AID could point the interface at an
+binding also names the origin the credential is for, as
+`scheme://host[:port]`. Origins are compared without the default ports 80,
+443 and 1883. If the AID's `base` points elsewhere, DataLink refuses to send
+the credential and the plan fails. The check runs on the URL of each request,
+which has the origin of `base` (see [Resolving References](#resolving-references)),
+and HTTP redirects are not followed: Go keeps the `Authorization` header on a
+redirect to another port of the same host. Without the origin, whoever can edit the AID could point the interface at an
 allowlisted host of their own and receive the password.
 
 Secrets come from environment variables or files in the MVP, and from
@@ -685,14 +707,15 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/endpoint` | the pool, circuit breakers, decoding |
 | `internal/endpoint/http`, `…/mqtt`, `…/modbus`, `…/opcua`, `…/aas` | one per binding |
 
-In the spike `internal/endpoint` holds HTTP, MQTT and AAS reads in one
-package. It is split per binding when Modbus and OPC UA are added.
 | `internal/luasandbox` | compiling and running `aimc_main` |
 | `internal/writer` | writes to the AAS with coalescing and rate limits |
 | `internal/events` | event sources and deduplication |
 | `internal/netguard` | the allowlist dialer |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API (milestone 3) |
+
+In the spike `internal/endpoint` holds HTTP, MQTT and AAS reads in one
+package. It is split per binding when Modbus and OPC UA are added.
 
 The model packages (`aimc`, `aid`, `plan`) work on the types of
 [aas-core3.2-golang][aas-core] and do no I/O, so they are tested with
@@ -717,7 +740,7 @@ Foundation in the change that first uses it.
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
 | Leases | `k8s.io/client-go` | Apache-2.0 | 4 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
-| Tests | `github.com/testcontainers/testcontainers-go` | MIT | 1 |
+| Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
 brokers. HTTP uses `net/http`.
@@ -732,11 +755,15 @@ brokers. HTTP uses `net/http`.
   and with scripts that try to escape it (file access, `load`, endless loops,
   deep recursion, huge tables).
 * Runners, the scheduler and the writer are tested with fake endpoints and a
-  fake clock.
+  fake clock. In the spike they use fake endpoints and short real delays,
+  set for the tests, and wait for events rather than sleeping.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
   Mosquitto, an HTTP mock, and from milestone 2 a Modbus simulator and an OPC
   UA demo server. They check the acceptance criteria of #1, such as values
   arriving within one polling interval and reconfiguration without restart.
+  They come in milestone 2. In the spike the Docker Compose demo is the
+  end-to-end check, and the MQTT client is tested against a minimal broker
+  in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race` and the REUSE
   check. The Go checks come with the first code, since `go vet` and
   `go test` fail on a module without packages.
@@ -778,6 +805,8 @@ content.
   operation to write several element values by path in one request (see
   [Writing Values](#writing-values)).
 * The allowlist and environment/file secrets move from milestone 3 to 1.
+* Writing from the AAS back to the asset is a goal after the MVP rather than
+  a non-goal.
 * Credential bindings name the origin they are for, in addition to the AID
   submodel, interface and scheme.
 * The unit of ownership across replicas is the AIMC submodel, not the single

@@ -46,6 +46,10 @@ const (
 	maxPacket  = maxPayload + 1<<16
 )
 
+// subscribeRetry is the delay before a topic the broker refused is tried
+// again. A variable for tests.
+var subscribeRetry = 30 * time.Second
+
 // Pool reads sources.
 type Pool struct {
 	guard   *netguard.Guard
@@ -207,8 +211,9 @@ type handler struct {
 // broker is one MQTT connection, shared by every plan that uses the broker
 // with the same user.
 type broker struct {
-	cm  *autopaho.ConnectionManager
-	log *slog.Logger
+	cm    *autopaho.ConnectionManager
+	log   *slog.Logger
+	retry time.Duration
 
 	mu     sync.Mutex
 	topics map[string]map[*handler]bool
@@ -218,7 +223,7 @@ type broker struct {
 func (p *Pool) connect(host, user, password string) (*broker, error) {
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
-	b := &broker{log: p.log.With("broker", host), topics: map[string]map[*handler]bool{}, qos: map[string]byte{}}
+	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}}
 	server := &url.URL{Scheme: "mqtt", Host: host}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{server},
@@ -300,9 +305,22 @@ func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, 
 		// resubscribe covers it once the connection is up.
 		b.log.Debug("MQTT subscribe deferred", "topic", topic)
 	default:
-		b.log.Warn("MQTT subscribe failed", "topic", topic, "error", err)
+		b.log.Warn("MQTT subscribe failed", "topic", topic, "error", err, "retry", b.retry.String())
 		b.fail(topic, fmt.Errorf("subscribing to %s: %w", topic, err))
+		// The broker may allow it later, such as after an ACL change.
+		time.AfterFunc(b.retry, func() {
+			if b.has(topic) {
+				b.subscribe(context.Background(), cm, topic, qos)
+			}
+		})
 	}
+}
+
+// has tells whether a plan still uses the topic.
+func (b *broker) has(topic string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.topics[topic]) > 0
 }
 
 func (b *broker) unsubscribe(topic string) {

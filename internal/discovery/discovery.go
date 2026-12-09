@@ -25,16 +25,15 @@ import (
 // fails, rather than giving plans with findings, if the repository can not
 // be read, so that an outage of the AAS server does not stop running plans.
 // A submodel that can be read but not used gives findings to the mappings
-// that reference it.
+// that reference it, or to all mappings of an AIMC that can not be used.
 func Plans(ctx context.Context, server client.Server, options plan.Options) ([]plan.Plan, error) {
-	// The transformation is a Blob, whose value servers leave out unless
-	// asked for it.
-	withBlobs := types.ExtentWithBlobValue
-	aimcs, err := list(ctx, server, aimc.SemanticID, &withBlobs)
+	// References only, so that one submodel that does not deserialize does
+	// not fail the whole listing.
+	ids, err := list(ctx, server, aimc.SemanticID)
 	if err != nil {
 		return nil, err
 	}
-	old, err := list(ctx, server, aimc.SemanticID10, nil)
+	old, err := list(ctx, server, aimc.SemanticID10)
 	if err != nil {
 		return nil, err
 	}
@@ -42,14 +41,17 @@ func Plans(ctx context.Context, server client.Server, options plan.Options) ([]p
 	cache := map[string]types.ISubmodel{}
 	failed := map[string]error{}
 	var down error
-	get := func(id string) (types.ISubmodel, error) {
+	// The transformation is a Blob, whose value servers leave out unless
+	// asked for it.
+	withBlobs := &submodelrepository.GetSubmodelByIDOptions{Extent: new(types.ExtentWithBlobValue)}
+	read := func(id string, options *submodelrepository.GetSubmodelByIDOptions) (types.ISubmodel, error) {
 		if sm, ok := cache[id]; ok {
 			return sm, nil
 		}
 		if err, ok := failed[id]; ok {
 			return nil, err
 		}
-		sm, err := submodelrepository.GetSubmodelByID(ctx, server, id, nil)
+		sm, err := submodelrepository.GetSubmodelByID(ctx, server, id, options)
 		if err != nil {
 			if unavailable(err) {
 				down = err
@@ -60,56 +62,65 @@ func Plans(ctx context.Context, server client.Server, options plan.Options) ([]p
 		cache[id] = sm
 		return sm, nil
 	}
-	for _, sm := range aimcs {
-		cache[sm.ID()] = sm
-	}
+	get := func(id string) (types.ISubmodel, error) { return read(id, nil) }
 
 	var plans []plan.Plan
-	for _, sm := range aimcs {
-		compiled, err := plan.Compile(sm, get, options)
-		if err != nil {
-			plans = append(plans, plan.Plan{ID: sm.ID(), Fingerprint: "invalid:" + sm.ID(), Findings: []string{err.Error()}})
-			continue
+	for _, id := range ids {
+		sm, err := read(id, withBlobs)
+		if err == nil {
+			var compiled []plan.Plan
+			if compiled, err = plan.Compile(sm, get, options); err == nil {
+				plans = append(plans, compiled...)
+				continue
+			}
 		}
-		plans = append(plans, compiled...)
+		plans = append(plans, plan.Plan{ID: id, Fingerprint: "invalid:" + id, Findings: []string{err.Error()}})
 	}
 	if down != nil {
 		return nil, fmt.Errorf("reading submodels: %w", down)
 	}
 	// Reported once by the supervisor, like any invalid plan.
-	for _, sm := range old {
-		plans = append(plans, plan.Plan{ID: sm.ID(), Fingerprint: "aimc-1.0:" + sm.ID(),
+	for _, id := range old {
+		plans = append(plans, plan.Plan{ID: id, Fingerprint: "aimc-1.0:" + id,
 			Findings: []string{"AIMC 1.0 is not supported; DataLink runs AIMC 2.0"}})
 	}
 	return plans, nil
 }
 
-func list(ctx context.Context, server client.Server, semanticID string, extent *types.Extent) ([]types.ISubmodel, error) {
+// list gives the IDs of the submodels with the semantic ID.
+func list(ctx context.Context, server client.Server, semanticID string) ([]string, error) {
 	ref := types.NewReference(types.ReferenceTypesExternalReference, []types.IKey{
 		types.NewKey(types.KeyTypesGlobalReference, semanticID),
 	})
-	var result []types.ISubmodel
-	pages := client.All(func(cursor *string) (types.IGetSubmodelsResult, error) {
-		return submodelrepository.GetAllSubmodels(ctx, server, &submodelrepository.GetAllSubmodelsOptions{
-			SemanticID: ref, Cursor: cursor, Extent: extent,
+	var ids []string
+	pages := client.All(func(cursor *string) (types.IGetReferencesResult, error) {
+		return submodelrepository.GetAllSubmodelsReference(ctx, server, &submodelrepository.GetAllSubmodelsReferenceOptions{
+			SemanticID: ref, Cursor: cursor,
 		})
 	})
-	for sm, err := range pages {
+	for ref, err := range pages {
 		if err != nil {
 			return nil, fmt.Errorf("listing submodels with semantic ID %s: %w", semanticID, err)
 		}
-		result = append(result, sm)
+		if keys := ref.Keys(); len(keys) > 0 {
+			ids = append(ids, keys[len(keys)-1].Value())
+		}
 	}
-	return result, nil
+	return ids, nil
 }
 
 // unavailable tells whether an error means that the repository can not be
-// read now (no connection, a server error, DataLink's own identity refused),
-// rather than that one submodel can not be used.
+// read now (no connection, a server error, rate limits and timeouts of a
+// gateway, DataLink's own identity refused), rather than that one submodel
+// can not be used.
 func unavailable(err error) bool {
 	var status *client.HTTPError
 	if errors.As(err, &status) {
-		return status.StatusCode >= 500 || status.StatusCode == http.StatusUnauthorized
+		switch status.StatusCode {
+		case http.StatusUnauthorized, http.StatusProxyAuthRequired, http.StatusRequestTimeout, http.StatusTooManyRequests:
+			return true
+		}
+		return status.StatusCode >= 500
 	}
 	var unexpected *client.UnexpectedResponseError
 	if errors.As(err, &unexpected) {

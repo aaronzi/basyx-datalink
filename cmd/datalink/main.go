@@ -54,8 +54,12 @@ func run(path string, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Runners poll AAS sources and the writer patches sinks on one server,
+	// more than the default transport's two idle connections per host.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 32
 	aas := client.Server{
-		HTTPClient: &http.Client{Timeout: 30 * time.Second},
+		HTTPClient: &http.Client{Timeout: 30 * time.Second, Transport: transport},
 		BaseURL:    cfg.AAS.SubmodelRepository,
 	}
 	if len(cfg.Allowlist) == 0 {

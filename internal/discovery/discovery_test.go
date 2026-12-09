@@ -32,6 +32,11 @@ var options = plan.Options{
 // repository serves the submodels of Studio's PM-200 demo. status gives a
 // status code to answer instead for a submodel ID.
 func repository(t *testing.T, status map[string]int) client.Server {
+	return edited(t, status, nil)
+}
+
+// edited is repository with the demo's submodels changed first, by ID.
+func edited(t *testing.T, status map[string]int, change map[string]func(map[string]any)) client.Server {
 	t.Helper()
 	b, err := os.ReadFile("../../testdata/pm-200.json")
 	if err != nil {
@@ -44,6 +49,9 @@ func repository(t *testing.T, status map[string]int) client.Server {
 	byID := map[string]map[string]any{}
 	for _, sm := range env.Submodels {
 		byID[sm["id"].(string)] = sm
+		if f := change[sm["id"].(string)]; f != nil {
+			f(sm)
+		}
 	}
 	decode := func(s string) string {
 		d, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
@@ -54,12 +62,13 @@ func repository(t *testing.T, status map[string]int) client.Server {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/submodels" {
+		if r.URL.Path == "/submodels/$reference" {
 			semanticID := decode(r.URL.Query().Get("semanticId"))
 			result := []any{}
 			for _, sm := range env.Submodels {
 				if strings.Contains(semanticID, dig(sm, "semanticId", "keys", 0, "value")) {
-					result = append(result, sm)
+					result = append(result, map[string]any{"type": "ModelReference",
+						"keys": []any{map[string]any{"type": "Submodel", "value": sm["id"]}}})
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"result": result, "paging_metadata": map[string]any{}})
@@ -127,5 +136,28 @@ func TestUnavailableRepositoryFails(t *testing.T) {
 		if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: code}), options); err == nil {
 			t.Errorf("status %d: no error", code)
 		}
+	}
+}
+
+func TestBrokenAIMCFailsAlone(t *testing.T) {
+	broken := func(sm map[string]any) { sm["kind"] = "Type" } // not a valid ModellingKind
+	server := edited(t, nil, map[string]func(map[string]any){
+		"urn:studio:test:sm:asset-interfaces:aimc-1-0": broken,
+	})
+	if plans, err := Plans(context.Background(), server, options); err != nil || len(plans) != 5 {
+		t.Fatalf("a broken AIMC 1.0: %d plans, %v", len(plans), err)
+	}
+	server = edited(t, nil, map[string]func(map[string]any){
+		"urn:studio:test:sm:asset-interfaces:aimc": broken,
+	})
+	plans, err := Plans(context.Background(), server, options)
+	if err != nil || len(plans) != 2 || plans[0].Fingerprint != "invalid:urn:studio:test:sm:asset-interfaces:aimc" {
+		t.Fatalf("a broken AIMC 2.0: %+v, %v", plans, err)
+	}
+}
+
+func TestRateLimitIsAnOutage(t *testing.T) {
+	if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusTooManyRequests}), options); err == nil {
+		t.Fatal("no error")
 	}
 }

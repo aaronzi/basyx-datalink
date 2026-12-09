@@ -39,6 +39,7 @@ type item struct {
 type Writer struct {
 	server   client.Server
 	interval time.Duration
+	backoff  time.Duration // the first delay after a failure; doubles up to 30s
 	log      *slog.Logger
 	patch    func(ctx context.Context, sink plan.Sink, p types.IProperty) error
 
@@ -57,6 +58,7 @@ func New(server client.Server, maxPerSecond float64, log *slog.Logger) *Writer {
 	w := &Writer{
 		server:   server,
 		interval: time.Duration(float64(time.Second) / maxPerSecond),
+		backoff:  time.Second,
 		log:      log,
 		pending:  map[key]*item{},
 		live:     map[key]bool{},
@@ -71,25 +73,41 @@ func New(server client.Server, maxPerSecond float64, log *slog.Logger) *Writer {
 	return w
 }
 
-// Write queues the value for the sink of the plan, replacing a value still
-// pending for it. It returns an error if the value does not fit the sink.
-func (w *Writer) Write(p *plan.Plan, sink plan.Sink, value any) error {
-	lexical, err := Lexical(value, sink.ValueType)
-	if err != nil {
-		return fmt.Errorf("sink %s: %w", sink.ID, err)
+// Write queues the values of the plan's sinks, keyed by SinkId, replacing
+// values still pending for them. If a value does not fit its sink, it queues
+// none and returns an error, so an evaluation is written whole or not at all.
+func (w *Writer) Write(p *plan.Plan, values map[string]any) error {
+	var items []*item
+	var errs []error
+	for _, sink := range p.Sinks {
+		value, ok := values[sink.ID]
+		if !ok {
+			continue
+		}
+		lexical, err := Lexical(value, sink.ValueType)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("sink %s: %w", sink.ID, err))
+			continue
+		}
+		items = append(items, &item{planID: p.ID, sink: sink, lexical: lexical})
 	}
-	k := key{p.Fingerprint, sink.ID}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_, pending := w.pending[k]
-	if last, ok := w.last[k]; ok && !pending && last == lexical {
-		return nil
+	for _, it := range items {
+		k := key{p.Fingerprint, it.sink.ID}
+		_, pending := w.pending[k]
+		if last, ok := w.last[k]; ok && !pending && last == it.lexical {
+			continue
+		}
+		if !pending {
+			w.order = append(w.order, k)
+		}
+		w.live[k] = true
+		w.pending[k] = it
 	}
-	if !pending {
-		w.order = append(w.order, k)
-	}
-	w.live[k] = true
-	w.pending[k] = &item{planID: p.ID, sink: sink, lexical: lexical}
 	w.signal()
 	return nil
 }
@@ -187,7 +205,7 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	}
 	// Back off per sink, so newer values do not undo it.
 	w.failures[k]++
-	delay := min(30*time.Second, time.Second<<min(w.failures[k]-1, 5))
+	delay := min(30*time.Second, w.backoff<<min(w.failures[k]-1, 5))
 	w.held[k] = time.Now().Add(delay)
 	time.AfterFunc(delay, w.signal)
 	if permanent(err) {
@@ -232,7 +250,8 @@ func lexicalOf(value any, valueType types.DataTypeDefXSD) (string, bool) {
 			return strconv.FormatFloat(f, 'g', -1, 64), true
 		}
 	case types.DataTypeDefXSDDecimal:
-		if f, ok := value.(float64); ok {
+		// The client refuses integral values beyond what a float64 holds exactly.
+		if f, ok := value.(float64); ok && (f != math.Trunc(f) || math.Abs(f) < 1<<53) {
 			return strconv.FormatFloat(f, 'f', -1, 64), true
 		}
 	case types.DataTypeDefXSDInteger, types.DataTypeDefXSDLong, types.DataTypeDefXSDInt,
@@ -252,6 +271,9 @@ func lexicalOf(value any, valueType types.DataTypeDefXSD) (string, bool) {
 		case string:
 			return v, true
 		case float64:
+			if v == math.Trunc(v) && math.Abs(v) < 1e21 {
+				return strconv.FormatFloat(v, 'f', -1, 64), true // 1000000, not 1e+06
+			}
 			return strconv.FormatFloat(v, 'g', -1, 64), true
 		case bool:
 			return strconv.FormatBool(v), true

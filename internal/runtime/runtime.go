@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -26,9 +27,14 @@ type Sources interface {
 
 // Sinks writes the results of plans (the writer).
 type Sinks interface {
-	Write(p *plan.Plan, sink plan.Sink, value any) error
+	// Write queues the values, keyed by SinkId, all or none of them.
+	Write(p *plan.Plan, values map[string]any) error
 	Forget(p *plan.Plan)
 }
+
+// subscribeRetry is the first delay before a failed subscription is tried
+// again; it doubles up to a maximum of 30 seconds.
+var subscribeRetry = time.Second
 
 type update struct {
 	source string
@@ -92,16 +98,9 @@ func (r *Runner) run(ctx context.Context) {
 	for _, src := range r.plan.Sources {
 		if src.Interval > 0 {
 			wg.Go(func() { r.poll(ctx, src) })
-			continue
+		} else {
+			wg.Go(func() { r.subscribe(ctx, src) })
 		}
-		stop, err := r.sources.Subscribe(ctx, src, func(v any, err error) {
-			r.send(update{source: src.ID, value: v, err: err})
-		})
-		if err != nil {
-			r.send(update{source: src.ID, err: err})
-			continue
-		}
-		defer stop()
 	}
 
 	r.log.Info("plan started", "sources", len(r.plan.Sources), "sinks", len(r.plan.Sinks))
@@ -156,7 +155,37 @@ func apply(u update, values map[string]any, stale map[string]error) {
 	values[u.source] = u.value
 }
 
+// subscribe subscribes the source until the context ends, and tries again
+// with backoff while subscribing fails, such as before a secret is mounted.
+func (r *Runner) subscribe(ctx context.Context, src plan.Source) {
+	delay := subscribeRetry
+	for {
+		stop, err := r.sources.Subscribe(ctx, src, func(v any, err error) {
+			r.send(update{source: src.ID, value: v, err: err})
+		})
+		if err == nil {
+			<-ctx.Done()
+			stop()
+			return
+		}
+		r.send(update{source: src.ID, err: err})
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, 30*time.Second)
+	}
+}
+
 func (r *Runner) poll(ctx context.Context, src plan.Source) {
+	// Plans start together; a random offset keeps their polls of one server
+	// from arriving in the same instant, until the shared scheduler exists.
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(rand.N(min(src.Interval, time.Second))):
+	}
 	ticker := time.NewTicker(src.Interval)
 	defer ticker.Stop()
 	for {
@@ -187,16 +216,14 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 			}
 		}
 	}
+	// A sink without a result is not written in this evaluation.
+	writes := map[string]any{}
 	for _, sink := range r.plan.Sinks {
-		v, ok := results[sink.ID]
-		if !ok {
-			continue // not written in this evaluation
-		}
-		if err := r.sinks.Write(&r.plan, sink, v); err != nil {
-			return err
+		if v, ok := results[sink.ID]; ok {
+			writes[sink.ID] = v
 		}
 	}
-	return nil
+	return r.sinks.Write(&r.plan, writes)
 }
 
 func (r *Runner) hasSink(id string) bool {

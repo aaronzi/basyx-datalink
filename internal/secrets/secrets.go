@@ -74,11 +74,32 @@ func (s Store) Basic(aid, itf, scheme, base string) (username, password string, 
 	return "", "", fmt.Errorf("no credential is bound to %s of interface %s in %s", scheme, itf, aid)
 }
 
-// origin gives scheme://host[:port] in lower case, or "".
+// defaultPorts are left out of origins, so http://h and http://h:80 match.
+var defaultPorts = map[string]string{"http": "80", "https": "443", "mqtt": "1883", "tcp": "1883"}
+
+// origin gives scheme://host[:port] in lower case without a default port,
+// or "".
 func origin(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
 	}
-	return strings.ToLower(u.Scheme + "://" + u.Host)
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	if port := u.Port(); port != "" && port == defaultPorts[scheme] {
+		host = strings.TrimSuffix(host, ":"+port)
+	}
+	return scheme + "://" + host
+}
+
+// CheckOrigin tells whether the origin of a binding is scheme://host[:port]
+// with a scheme DataLink sends credentials over.
+func CheckOrigin(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || origin(raw) == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("origin %q must be scheme://host[:port]", raw)
+	}
+	if _, ok := defaultPorts[strings.ToLower(u.Scheme)]; !ok {
+		return fmt.Errorf("origin %q: the scheme %s is not supported", raw, u.Scheme)
+	}
+	return nil
 }

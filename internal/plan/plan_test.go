@@ -169,6 +169,30 @@ func forms(env map[string]any, itf, property string) any {
 		"properties", "value", property, "value", "forms")
 }
 
+func endpoint(env map[string]any, itf string) any {
+	return dig(env, "submodels", 0, "submodelElements", itf, "value", "EndpointMetadata")
+}
+
+// formSecurity gives voltage_l1's form a security list with the scheme name,
+// built like the endpoint's.
+func formSecurity(env map[string]any, name string) {
+	var security map[string]any
+	b, _ := json.Marshal(dig(endpoint(env, "InterfaceHTTP"), "value", "security"))
+	_ = json.Unmarshal(b, &security)
+	keys := dig(security, "value", 0, "value", "keys").([]any)
+	keys[len(keys)-1].(map[string]any)["value"] = name
+	form := forms(env, "InterfaceHTTP", "voltage_l1").(map[string]any)
+	form["value"] = append(form["value"].([]any), security)
+}
+
+func TestFormSecurityReplacesTheEndpoints(t *testing.T) {
+	plans := edited(t, func(env map[string]any) { formSecurity(env, "nosec_sc") })
+	d := plans[1].Sources[0].Device
+	if len(plans[1].Findings) != 0 || len(d.Security) != 1 || d.Security["nosec_sc"] != "nosec" {
+		t.Fatalf("security %v, findings %v", d.Security, plans[1].Findings)
+	}
+}
+
 func mapping(env map[string]any, index int) any {
 	return dig(env, "submodels", 1, "submodelElements", 0, "value", index)
 }
@@ -214,6 +238,15 @@ func TestFindings(t *testing.T) {
 		{"MQTT publish", 0, func(env map[string]any) {
 			set(forms(env, "InterfaceMQTT", "power_total"), "mqv_controlPacket", "publish")
 		}, "read with subscribe"},
+		{"no base", 1, func(env map[string]any) {
+			set(endpoint(env, "InterfaceHTTP"), "base", "")
+		}, "has no host"},
+		{"MQTT over TLS", 0, func(env map[string]any) {
+			set(endpoint(env, "InterfaceMQTT"), "base", "mqtts://broker.local:8883")
+		}, "not supported yet"},
+		{"form security with an unsupported scheme", 1, func(env map[string]any) {
+			formSecurity(env, "bearer_sc")
+		}, "not supported yet"},
 		{"AID 1.0", 0, func(env map[string]any) {
 			key := dig(env, "submodels", 0, "semanticId", "keys", 0).(map[string]any)
 			key["value"] = "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/Submodel"

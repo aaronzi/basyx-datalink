@@ -102,8 +102,11 @@ func (c *Config) check() error {
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
 	}
 	for i, b := range c.Credentials {
-		if b.AID == "" || b.Interface == "" || b.Scheme == "" || b.Origin == "" {
+		if b.AID == "" || b.Interface == "" || b.Scheme == "" {
 			problems = append(problems, fmt.Sprintf("credentials[%d] needs aid, interface, scheme and origin", i))
+		}
+		if err := secrets.CheckOrigin(b.Origin); err != nil {
+			problems = append(problems, fmt.Sprintf("credentials[%d]: %v", i, err))
 		}
 		for _, s := range []struct {
 			name   string

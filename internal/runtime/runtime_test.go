@@ -25,6 +25,7 @@ type fakeSources struct {
 	value        float64
 	err          error
 	subscribeErr error
+	subscribes   int
 	reads        int
 	deliver      func(any, error)
 	stopped      bool
@@ -40,6 +41,7 @@ func (f *fakeSources) Read(context.Context, plan.Source) (any, error) {
 func (f *fakeSources) Subscribe(_ context.Context, _ plan.Source, deliver func(any, error)) (func(), error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.subscribes++
 	if f.subscribeErr != nil {
 		return nil, f.subscribeErr
 	}
@@ -81,17 +83,19 @@ type fakeSinks struct {
 
 func newSinks() *fakeSinks { return &fakeSinks{written: map[string]any{}} }
 
-func (f *fakeSinks) Write(_ *plan.Plan, sink plan.Sink, value any) error {
+func (f *fakeSinks) Write(_ *plan.Plan, values map[string]any) error {
 	if f.gate != nil {
 		<-f.gate
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if sink.ID == f.failFor {
-		return errors.New("does not fit")
+	if _, ok := values[f.failFor]; ok {
+		return errors.New("does not fit") // the writer queues none of them
 	}
-	f.written[sink.ID] = value
-	f.history = append(f.history, value)
+	for id, v := range values {
+		f.written[id] = v
+		f.history = append(f.history, v)
+	}
 	return nil
 }
 
@@ -203,10 +207,12 @@ func TestRunnerRecoversFromFailures(t *testing.T) {
 		Script: compile(t, `function aimc_main(s)
   if s.x < 0 then error("negative") end
   if s.x == 1 then return { nope = 1 } end
-  return { out = s.x, broken = s.x }
+  if s.x == 2 then return { broken = 2, out = 2 } end
+  return { out = s.x }
 end`),
 		Sources: []plan.Source{{ID: "x"}},
-		Sinks:   []plan.Sink{{ID: "out"}, {ID: "broken"}},
+		// The failing sink comes first: no later sink may depend on the order.
+		Sinks: []plan.Sink{{ID: "broken"}, {ID: "out"}},
 	}
 	sources := &fakeSources{}
 	sinks := newSinks()
@@ -218,27 +224,33 @@ end`),
 
 	sources.push(-1.0) // a Lua error
 	sources.push(1.0)  // a result that is no SinkId
-	sources.push(2.0)  // out is written, broken fails
-	waitFor(t, "out 2", func() bool { return sinks.get("out") == 2.0 })
-	sources.push(3.0) // the failed write does not stop the plan
+	sources.push(2.0)  // a value that does not fit: nothing is written
+	sources.push(3.0)
 	waitFor(t, "out 3", func() bool { return sinks.get("out") == 3.0 })
-	if sinks.wrote(1.0) || sinks.wrote(-1.0) {
+	if sinks.wrote(1.0) || sinks.wrote(-1.0) || sinks.wrote(2.0) {
 		t.Fatal("a failed evaluation was written")
 	}
 }
 
-func TestSubscribeErrorDoesNotRun(t *testing.T) {
-	sources := &fakeSources{subscribeErr: errors.New("refused")}
+func TestSubscribeIsRetried(t *testing.T) {
+	subscribeRetry = 5 * time.Millisecond
+	t.Cleanup(func() { subscribeRetry = time.Second })
+	// Such as a secret file that is not mounted yet.
+	sources := &fakeSources{subscribeErr: errors.New("secret missing")}
 	sinks := newSinks()
 	s := NewSupervisor(sources, sinks, quiet)
+	defer s.StopAll()
 	s.Apply(context.Background(), []plan.Plan{{
 		ID: "aimc#0", Fingerprint: "fp",
 		Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}},
 	}})
-	s.StopAll()
-	if len(sinks.history) != 0 {
-		t.Fatal("a plan without its source wrote")
-	}
+	waitFor(t, "a second attempt", func() bool { sources.mu.Lock(); defer sources.mu.Unlock(); return sources.subscribes >= 2 })
+	sources.mu.Lock()
+	sources.subscribeErr = nil
+	sources.mu.Unlock()
+	waitFor(t, "subscription", sources.subscribed)
+	sources.push(4.0)
+	waitFor(t, "x 4", func() bool { return sinks.get("x") == 4.0 })
 }
 
 func TestSlowPlanDoesNotBlockDelivery(t *testing.T) {
