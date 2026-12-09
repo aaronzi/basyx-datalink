@@ -26,8 +26,8 @@ type Sources interface {
 
 // Sinks writes the results of plans (the writer).
 type Sinks interface {
-	Write(planID string, sink plan.Sink, value any) error
-	Forget(planID string)
+	Write(p *plan.Plan, sink plan.Sink, value any) error
+	Forget(p *plan.Plan)
 }
 
 type update struct {
@@ -42,9 +42,14 @@ type Runner struct {
 	sources Sources
 	sinks   Sinks
 	log     *slog.Logger
-	updates chan update
 	cancel  context.CancelFunc
 	done    chan struct{}
+
+	// Sources deliver into latest without blocking, so a slow plan does not
+	// hold up an MQTT connection that other plans share.
+	mu     sync.Mutex
+	latest map[string]update
+	wake   chan struct{}
 }
 
 // Start starts a runner for the plan.
@@ -52,10 +57,11 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 	ctx, cancel := context.WithCancel(parent)
 	r := &Runner{
 		plan: p, sources: sources, sinks: sinks,
-		log:     log.With("plan", p.ID),
-		updates: make(chan update, 64),
-		cancel:  cancel,
-		done:    make(chan struct{}),
+		log:    log.With("plan", p.ID),
+		cancel: cancel,
+		done:   make(chan struct{}),
+		latest: map[string]update{},
+		wake:   make(chan struct{}, 1),
 	}
 	go r.run(ctx)
 	return r
@@ -65,13 +71,17 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 func (r *Runner) Stop() {
 	r.cancel()
 	<-r.done
-	r.sinks.Forget(r.plan.ID)
+	r.sinks.Forget(&r.plan)
 }
 
-func (r *Runner) send(ctx context.Context, u update) {
+// send keeps the newest update per source and wakes the runner.
+func (r *Runner) send(u update) {
+	r.mu.Lock()
+	r.latest[u.source] = u
+	r.mu.Unlock()
 	select {
-	case r.updates <- u:
-	case <-ctx.Done():
+	case r.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -85,10 +95,10 @@ func (r *Runner) run(ctx context.Context) {
 			continue
 		}
 		stop, err := r.sources.Subscribe(ctx, src, func(v any, err error) {
-			r.send(ctx, update{source: src.ID, value: v, err: err})
+			r.send(update{source: src.ID, value: v, err: err})
 		})
 		if err != nil {
-			r.send(ctx, update{source: src.ID, err: err})
+			r.send(update{source: src.ID, err: err})
 			continue
 		}
 		defer stop()
@@ -109,17 +119,15 @@ func (r *Runner) run(ctx context.Context) {
 		case <-ctx.Done():
 			r.log.Info("plan stopped")
 			return
-		case u := <-r.updates:
-			apply(u, values, stale)
+		case <-r.wake:
 		}
-		// Fold values that arrived meanwhile into one evaluation.
-		for drained := false; !drained; {
-			select {
-			case u := <-r.updates:
-				apply(u, values, stale)
-			default:
-				drained = true
-			}
+		// Values that arrived meanwhile fold into one evaluation.
+		r.mu.Lock()
+		batch := r.latest
+		r.latest = map[string]update{}
+		r.mu.Unlock()
+		for _, u := range batch {
+			apply(u, values, stale)
 		}
 		if len(stale) > 0 {
 			for id, err := range stale {
@@ -156,7 +164,7 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 		if ctx.Err() != nil {
 			return
 		}
-		r.send(ctx, update{source: src.ID, value: v, err: err})
+		r.send(update{source: src.ID, value: v, err: err})
 		select {
 		case <-ctx.Done():
 			return
@@ -184,7 +192,7 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 		if !ok {
 			continue // not written in this evaluation
 		}
-		if err := r.sinks.Write(r.plan.ID, sink, v); err != nil {
+		if err := r.sinks.Write(&r.plan, sink, v); err != nil {
 			return err
 		}
 	}

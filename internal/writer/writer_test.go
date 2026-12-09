@@ -7,6 +7,7 @@ package writer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -20,19 +21,22 @@ import (
 )
 
 type recorder struct {
-	mu     sync.Mutex
-	writes []string
-	fail   int
+	mu       sync.Mutex
+	writes   []string
+	attempts int
+	fail     int
+	failWith error
 }
 
-func (r *recorder) patch(_ context.Context, _ plan.Sink, p types.IProperty) error {
+func (r *recorder) patch(_ context.Context, s plan.Sink, p types.IProperty) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.attempts++
 	if r.fail > 0 {
 		r.fail--
-		return errors.New("server down")
+		return r.failWith
 	}
-	r.writes = append(r.writes, *p.Value())
+	r.writes = append(r.writes, s.Submodel+"="+*p.Value())
 	return nil
 }
 
@@ -48,7 +52,10 @@ func newWriter(r *recorder) *Writer {
 	return w
 }
 
-var sink = plan.Sink{ID: "power", Submodel: "urn:sm", Path: "Power.Total", IDShort: "Total", ValueType: types.DataTypeDefXSDDouble}
+var (
+	sink = plan.Sink{ID: "power", Submodel: "urn:sm", Path: "Power.Total", IDShort: "Total", ValueType: types.DataTypeDefXSDDouble}
+	p    = &plan.Plan{ID: "urn:aimc#0", Fingerprint: "fp"}
+)
 
 func eventually(t *testing.T, r *recorder, want ...string) {
 	t.Helper()
@@ -56,7 +63,7 @@ func eventually(t *testing.T, r *recorder, want ...string) {
 	for time.Now().Before(deadline) {
 		if got := r.got(); len(got) == len(want) {
 			for i := range got {
-				if got[i] != want[i] {
+				if got[i] != "urn:sm="+want[i] && got[i] != want[i] {
 					t.Fatalf("got %v, want %v", got, want)
 				}
 			}
@@ -72,7 +79,7 @@ func TestCoalesceAndSkipUnchanged(t *testing.T) {
 	w := newWriter(r)
 	// Queued before Run: the newest value replaces the pending one.
 	for _, v := range []float64{1, 2, 3} {
-		if err := w.Write("p", sink, v); err != nil {
+		if err := w.Write(p, sink, v); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -81,19 +88,79 @@ func TestCoalesceAndSkipUnchanged(t *testing.T) {
 	go w.Run(ctx)
 	eventually(t, r, "3")
 
-	_ = w.Write("p", sink, 3.0) // unchanged
-	_ = w.Write("p", sink, 4.5)
+	_ = w.Write(p, sink, 3.0) // unchanged
+	_ = w.Write(p, sink, 4.5)
 	eventually(t, r, "3", "4.5")
 }
 
-func TestRetry(t *testing.T) {
-	r := &recorder{fail: 1}
-	w := newWriter(r)
+func run(t *testing.T, w *Writer) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	go w.Run(ctx)
-	_ = w.Write("p", sink, 7.0)
+}
+
+func TestRetry(t *testing.T) {
+	r := &recorder{fail: 1, failWith: errors.New("server down")}
+	w := newWriter(r)
+	run(t, w)
+	_ = w.Write(p, sink, 7.0)
 	eventually(t, r, "7")
+}
+
+func TestPermanentErrorIsNotRetried(t *testing.T) {
+	r := &recorder{fail: 1, failWith: fmt.Errorf("patch: %w", client.ErrForbidden)}
+	w := newWriter(r)
+	run(t, w)
+	_ = w.Write(p, sink, 7.0)
+	waitAttempts(t, r, 1)
+	_ = w.Write(p, sink, 7.0) // the same value is not sent again
+	_ = w.Write(p, sink, 8.0) // a new one is, after the backoff
+	eventually(t, r, "8")
+	waitAttempts(t, r, 2)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.attempts != 2 {
+		t.Fatalf("%d attempts, want 2", r.attempts)
+	}
+}
+
+func waitAttempts(t *testing.T, r *recorder, n int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r.mu.Lock()
+		got := r.attempts
+		r.mu.Unlock()
+		if got >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d attempts, want %d", got, n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestEmptyStringIsWritten(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	run(t, w)
+	_ = w.Write(p, plan.Sink{ID: "s", Submodel: "urn:sm", Path: "S", IDShort: "S", ValueType: types.DataTypeDefXSDString}, "")
+	eventually(t, r, "")
+}
+
+func TestPlansWithTheSameIDAreSeparate(t *testing.T) {
+	// After a mapping is removed, a new plan can get the ID of one that runs.
+	r := &recorder{}
+	w := newWriter(r)
+	old, added := &plan.Plan{ID: "urn:aimc#1", Fingerprint: "a"}, &plan.Plan{ID: "urn:aimc#1", Fingerprint: "b"}
+	other := sink
+	other.Submodel = "urn:other"
+	_ = w.Write(old, sink, 1.0)
+	_ = w.Write(added, other, 2.0)
+	w.Forget(added)
+	run(t, w)
+	eventually(t, r, "urn:sm=1")
 }
 
 func TestLexical(t *testing.T) {
@@ -107,6 +174,13 @@ func TestLexical(t *testing.T) {
 		{1e21, types.DataTypeDefXSDDouble, "1e+21", true},
 		{5.0, types.DataTypeDefXSDInt, "5", true},
 		{5.5, types.DataTypeDefXSDInt, "", false},
+		{300.0, types.DataTypeDefXSDByte, "", false},
+		{-1.0, types.DataTypeDefXSDUnsignedInt, "", false},
+		{0.0, types.DataTypeDefXSDPositiveInteger, "", false},
+		{1 << 53, types.DataTypeDefXSDLong, "", false},
+		{1e300, types.DataTypeDefXSDFloat, "", false},
+		{"not a date", types.DataTypeDefXSDDateTime, "", false},
+		{"2026-12-09T10:00:00Z", types.DataTypeDefXSDDateTime, "2026-12-09T10:00:00Z", true},
 		{true, types.DataTypeDefXSDBoolean, "true", true},
 		{1.0, types.DataTypeDefXSDBoolean, "", false},
 		{"running", types.DataTypeDefXSDString, "running", true},

@@ -52,8 +52,8 @@ type Property struct {
 	// Base is the endpoint's base URL, such as http://pm-200.local:8080/api/
 	// or mqtt://broker.local:1883.
 	Base string
-	// Href is the form's target. For HTTP it is resolved against Base; for
-	// MQTT it is the topic.
+	// Href is the form's target. For HTTP it is resolved against Base and has
+	// Base's origin; for MQTT it is the topic, without wildcards.
 	Href        string
 	Method      string // htv_methodName, for HTTP
 	ContentType string // of the form, else of the endpoint
@@ -84,9 +84,14 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		return nil, false, err
 	}
 	// Interface / InteractionMetadata / properties / property (/ properties / nested)*
-	if len(ancestors) < 3 || aasutil.SemanticID(ancestors[0]) != interfaceID ||
+	if len(ancestors) < 3 || len(ancestors)%2 == 0 || aasutil.SemanticID(ancestors[0]) != interfaceID ||
 		!isNamed(ancestors[1], interactionID, "InteractionMetadata") || aasutil.IDShort(ancestors[2]) != "properties" {
 		return nil, false, nil
+	}
+	for i := 4; i < len(ancestors); i += 2 {
+		if aasutil.IDShort(ancestors[i]) != "properties" {
+			return nil, false, nil
+		}
 	}
 	if aasutil.SemanticID(submodel) != semanticID12 {
 		return nil, true, fmt.Errorf("AID %s is not of version 1.2", submodel.ID())
@@ -146,18 +151,58 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 	case "2":
 		p.QoS = 2
 	}
-	if p.Binding == BindingHTTP {
-		base, err := url.Parse(p.Base)
-		if err != nil {
-			return nil, true, fmt.Errorf("base %q: %w", p.Base, err)
-		}
-		href, err := url.Parse(p.Href)
-		if err != nil {
-			return nil, true, fmt.Errorf("href %q: %w", p.Href, err)
-		}
-		p.Href = base.ResolveReference(href).String()
+	switch p.Binding {
+	case BindingHTTP:
+		err = p.resolveHTTP()
+	case BindingMQTT:
+		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"))
+	}
+	if err != nil {
+		return nil, true, err
 	}
 	return p, true, nil
+}
+
+// resolveHTTP resolves the href against the base. The href must stay at the
+// base's origin, since the endpoint's credential is bound to that origin, and
+// reading a property is a GET.
+func (p *Property) resolveHTTP() error {
+	if p.Method != "GET" {
+		return fmt.Errorf("htv_methodName %s: a property is read with GET", p.Method)
+	}
+	base, err := url.Parse(p.Base)
+	if err != nil {
+		return fmt.Errorf("base %q: %w", p.Base, err)
+	}
+	href, err := url.Parse(p.Href)
+	if err != nil {
+		return fmt.Errorf("href %q: %w", p.Href, err)
+	}
+	resolved := base.ResolveReference(href)
+	if !strings.EqualFold(resolved.Scheme, base.Scheme) || !strings.EqualFold(resolved.Host, base.Host) {
+		return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
+	}
+	p.Href = resolved.String()
+	return nil
+}
+
+// resolveMQTT reads the topic from the href. An absolute href must name the
+// base's broker. Wildcards are refused: values are delivered by exact topic.
+func (p *Property) resolveMQTT(controlPacket string) error {
+	if controlPacket != "" && controlPacket != "subscribe" {
+		return fmt.Errorf("mqv_controlPacket %s: a property is read with subscribe", controlPacket)
+	}
+	if t, err := url.Parse(p.Href); err == nil && t.IsAbs() {
+		base, err := url.Parse(p.Base)
+		if err != nil || !strings.EqualFold(t.Host, base.Host) {
+			return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
+		}
+		p.Href = strings.TrimPrefix(t.Path, "/")
+	}
+	if p.Href == "" || strings.ContainsAny(p.Href, "+#\x00") {
+		return fmt.Errorf("topic %q must be a topic name without wildcards", p.Href)
+	}
+	return nil
 }
 
 func isNamed(e types.ISubmodelElement, semanticID, idShort string) bool {

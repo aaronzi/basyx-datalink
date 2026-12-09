@@ -95,9 +95,24 @@ func (c *Config) check() error {
 	if c.Polling.Minimum <= 0 || c.Polling.Default < c.Polling.Minimum {
 		problems = append(problems, "polling.minimum must be positive and not above polling.default")
 	}
-	if c.Events.Resync <= 0 || c.AAS.Writes.MaxPerSecond <= 0 || c.Lua.Timeout <= 0 ||
-		c.Lua.CallStackSize <= 0 || c.Lua.RegistryMaxSize <= 0 {
-		problems = append(problems, "events.resync, aas.writes.maxPerSecond and the lua limits must be positive")
+	if c.Events.Resync <= 0 || c.Lua.Timeout <= 0 || c.Lua.CallStackSize <= 0 || c.Lua.RegistryMaxSize <= 0 {
+		problems = append(problems, "events.resync and the lua limits must be positive")
+	}
+	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
+		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	for i, b := range c.Credentials {
+		if b.AID == "" || b.Interface == "" || b.Scheme == "" || b.Origin == "" {
+			problems = append(problems, fmt.Sprintf("credentials[%d] needs aid, interface, scheme and origin", i))
+		}
+		for _, s := range []struct {
+			name   string
+			secret secrets.Secret
+		}{{"username", b.Username}, {"password", b.Password}} {
+			if (s.secret.Env == "") == (s.secret.File == "") {
+				problems = append(problems, fmt.Sprintf("credentials[%d].%s needs either env or file", i, s.name))
+			}
+		}
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))

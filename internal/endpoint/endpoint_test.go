@@ -57,6 +57,48 @@ func TestReadHTTP(t *testing.T) {
 	}
 }
 
+func TestCredentialStaysAtItsOrigin(t *testing.T) {
+	var leaked []string
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); ok {
+			leaked = append(leaked, r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `1`)
+	}))
+	defer other.Close()
+	device := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Another port of the same host keeps the Authorization header in
+		// Go's redirect rules.
+		http.Redirect(w, r, other.URL+"/redirected", http.StatusFound)
+	}))
+	defer device.Close()
+	t.Setenv("PM_USER", "meter")
+	t.Setenv("PM_PASSWORD", "secret")
+	store := secrets.Store{{
+		AID: "urn:aid", Interface: "InterfaceHTTP", Scheme: "basic_sc", Origin: device.URL,
+		Username: secrets.Secret{Env: "PM_USER"}, Password: secrets.Secret{Env: "PM_PASSWORD"},
+	}}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{}, quiet)
+	read := func(href string) error {
+		_, err := pool.Read(context.Background(), plan.Source{ID: "x", Device: &aid.Property{
+			AIDSubmodelID: "urn:aid", Interface: "InterfaceHTTP", Binding: aid.BindingHTTP,
+			Base: device.URL + "/api/", Href: href, Method: "GET", Type: "number",
+			Security: map[string]string{"basic_sc": "basic"},
+		}})
+		return err
+	}
+	if err := read(device.URL + "/api/x"); err == nil {
+		t.Error("a redirect was followed")
+	}
+	if err := read(other.URL + "/api/x"); err == nil {
+		t.Error("a request to another origin got the credential")
+	}
+	if len(leaked) != 0 {
+		t.Fatalf("the credential reached %v", leaked)
+	}
+}
+
 func TestDecode(t *testing.T) {
 	cases := []struct {
 		contentType, typ, payload string

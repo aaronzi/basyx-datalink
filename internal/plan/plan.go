@@ -33,7 +33,6 @@ type Options struct {
 // Plan is one compiled mapping configuration.
 type Plan struct {
 	ID          string // AIMC submodel ID and index, such as urn:…:aimc#1
-	AIMC        string
 	Fingerprint string
 	Sources     []Source
 	Sinks       []Sink
@@ -86,7 +85,7 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 }
 
 func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, []any) {
-	p := Plan{ID: fmt.Sprintf("%s#%d", aimcID, m.Index), AIMC: aimcID, Findings: m.Findings}
+	p := Plan{ID: fmt.Sprintf("%s#%d", aimcID, m.Index), Findings: m.Findings}
 	inputs := []any{jsonable(m.Element)}
 	fail := func(format string, args ...any) {
 		p.Findings = append(p.Findings, fmt.Sprintf(format, args...))
@@ -136,7 +135,7 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 				fail("source %q: %v", s.ID, err)
 				continue
 			}
-			inputs = append(inputs, jsonable(device.Endpoint), jsonable(device.Definition))
+			inputs = append(inputs, device.Binding, jsonable(device.Endpoint), jsonable(device.Definition))
 		}
 		p.Sources = append(p.Sources, src)
 	}

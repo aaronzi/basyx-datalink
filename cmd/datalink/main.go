@@ -77,22 +77,26 @@ func run(path string, log *slog.Logger) error {
 		},
 	}
 	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository, "resync", cfg.Events.Resync.String())
-	ticker := time.NewTicker(cfg.Events.Resync)
-	defer ticker.Stop()
+	// After a failure, retry sooner than the resync, from 1s doubling up to it.
+	retry := min(time.Second, cfg.Events.Resync)
 	for {
+		wait := cfg.Events.Resync
 		plans, err := discovery.Plans(ctx, aas, options)
 		switch {
 		case ctx.Err() != nil:
 			return nil
 		case err != nil:
-			log.Warn("discovery failed; running plans continue", "error", err)
+			wait = retry
+			retry = min(2*retry, cfg.Events.Resync)
+			log.Warn("discovery failed; running plans continue", "error", err, "retry", wait.String())
 		default:
+			retry = min(time.Second, cfg.Events.Resync)
 			supervisor.Apply(ctx, plans)
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
+		case <-time.After(wait):
 		}
 	}
 }

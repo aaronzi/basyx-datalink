@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -20,22 +21,28 @@ import (
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 type fakeSources struct {
-	mu      sync.Mutex
-	value   float64
-	err     error
-	deliver func(any, error)
-	stopped bool
+	mu           sync.Mutex
+	value        float64
+	err          error
+	subscribeErr error
+	reads        int
+	deliver      func(any, error)
+	stopped      bool
 }
 
 func (f *fakeSources) Read(context.Context, plan.Source) (any, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reads++
 	return f.value, f.err
 }
 
 func (f *fakeSources) Subscribe(_ context.Context, _ plan.Source, deliver func(any, error)) (func(), error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.subscribeErr != nil {
+		return nil, f.subscribeErr
+	}
 	f.deliver = deliver
 	return func() {
 		f.mu.Lock()
@@ -51,24 +58,68 @@ func (f *fakeSources) push(v any) {
 	deliver(v, nil)
 }
 
-type fakeSinks struct {
-	mu      sync.Mutex
-	written map[string]any
-}
-
-func (f *fakeSinks) Write(_ string, sink plan.Sink, value any) error {
+func (f *fakeSources) subscribed() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.deliver != nil
+}
+
+func (f *fakeSources) readCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+type fakeSinks struct {
+	mu        sync.Mutex
+	written   map[string]any
+	history   []any
+	failFor   string        // a sink whose writes fail
+	gate      chan struct{} // if set, each write waits for it
+	forgotten []string
+}
+
+func newSinks() *fakeSinks { return &fakeSinks{written: map[string]any{}} }
+
+func (f *fakeSinks) Write(_ *plan.Plan, sink plan.Sink, value any) error {
+	if f.gate != nil {
+		<-f.gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if sink.ID == f.failFor {
+		return errors.New("does not fit")
+	}
 	f.written[sink.ID] = value
+	f.history = append(f.history, value)
 	return nil
 }
 
-func (f *fakeSinks) Forget(string) {}
+func (f *fakeSinks) Forget(p *plan.Plan) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgotten = append(f.forgotten, p.Fingerprint)
+}
 
 func (f *fakeSinks) get(id string) any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.written[id]
+}
+
+func (f *fakeSinks) wrote(v any) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.history, v)
+}
+
+func compile(t *testing.T, source string) *luasandbox.Script {
+	t.Helper()
+	script, err := luasandbox.Compile(source, luasandbox.Limits{Timeout: time.Second, CallStackSize: 64, RegistryMaxSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return script
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {
@@ -83,22 +134,17 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 }
 
 func TestRunnerWithTransformation(t *testing.T) {
-	script, err := luasandbox.Compile(`function aimc_main(s) return { sum = s.polled + s.pushed } end`,
-		luasandbox.Limits{Timeout: time.Second, CallStackSize: 64, RegistryMaxSize: 4096})
-	if err != nil {
-		t.Fatal(err)
-	}
 	p := plan.Plan{
-		ID: "aimc#0", Fingerprint: "fp", Script: script,
+		ID: "aimc#0", Fingerprint: "fp", Script: compile(t, `function aimc_main(s) return { sum = s.polled + s.pushed } end`),
 		Sources: []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}},
 		Sinks:   []plan.Sink{{ID: "sum"}},
 	}
 	sources := &fakeSources{value: 1}
-	sinks := &fakeSinks{written: map[string]any{}}
+	sinks := newSinks()
 	s := NewSupervisor(sources, sinks, quiet)
 	s.Apply(context.Background(), []plan.Plan{p})
 
-	waitFor(t, "subscription", func() bool { sources.mu.Lock(); defer sources.mu.Unlock(); return sources.deliver != nil })
+	waitFor(t, "subscription", sources.subscribed)
 	if sinks.get("sum") != nil {
 		t.Fatal("evaluated before every source had a value")
 	}
@@ -107,20 +153,21 @@ func TestRunnerWithTransformation(t *testing.T) {
 	sources.push(5.0)
 	waitFor(t, "sum 6", func() bool { return sinks.get("sum") == 6.0 })
 
-	// A failing source stops evaluations until it recovers.
+	// A failing source stops evaluations until it recovers: with the stale
+	// polled value 1 the sum would be 11.
 	sources.mu.Lock()
 	sources.err = errors.New("unreachable")
+	reads := sources.reads
 	sources.mu.Unlock()
-	time.Sleep(50 * time.Millisecond)
+	waitFor(t, "a failed read", func() bool { return sources.readCount() >= reads+2 })
 	sources.push(10.0)
-	time.Sleep(50 * time.Millisecond)
-	if sinks.get("sum") != 6.0 {
-		t.Fatalf("evaluated with a stale source: %v", sinks.get("sum"))
-	}
 	sources.mu.Lock()
-	sources.err = nil
+	sources.err, sources.value = nil, 100
 	sources.mu.Unlock()
-	waitFor(t, "sum 11", func() bool { return sinks.get("sum") == 11.0 })
+	waitFor(t, "sum 110", func() bool { return sinks.get("sum") == 110.0 })
+	if sinks.wrote(11.0) {
+		t.Fatal("evaluated with a stale source")
+	}
 
 	// The same fingerprint keeps the runner; an empty set stops it.
 	r := s.runners["fp"]
@@ -129,7 +176,7 @@ func TestRunnerWithTransformation(t *testing.T) {
 		t.Fatal("an unchanged plan was restarted")
 	}
 	s.StopAll()
-	if !sources.stopped || len(s.runners) != 0 {
+	if !sources.stopped || len(s.runners) != 0 || !slices.Equal(sinks.forgotten, []string{"fp"}) {
 		t.Fatal("the runner did not stop")
 	}
 }
@@ -141,17 +188,95 @@ func TestRunnerPairsByID(t *testing.T) {
 		Sinks:   []plan.Sink{{ID: "power"}},
 	}
 	sources := &fakeSources{}
-	sinks := &fakeSinks{written: map[string]any{}}
+	sinks := newSinks()
 	s := NewSupervisor(sources, sinks, quiet)
 	defer s.StopAll()
 	s.Apply(context.Background(), []plan.Plan{p})
-	waitFor(t, "subscription", func() bool { sources.mu.Lock(); defer sources.mu.Unlock(); return sources.deliver != nil })
+	waitFor(t, "subscription", sources.subscribed)
 	sources.push(1830.5)
 	waitFor(t, "power", func() bool { return sinks.get("power") == 1830.5 })
 }
 
+func TestRunnerRecoversFromFailures(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp",
+		Script: compile(t, `function aimc_main(s)
+  if s.x < 0 then error("negative") end
+  if s.x == 1 then return { nope = 1 } end
+  return { out = s.x, broken = s.x }
+end`),
+		Sources: []plan.Source{{ID: "x"}},
+		Sinks:   []plan.Sink{{ID: "out"}, {ID: "broken"}},
+	}
+	sources := &fakeSources{}
+	sinks := newSinks()
+	sinks.failFor = "broken"
+	s := NewSupervisor(sources, sinks, quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "subscription", sources.subscribed)
+
+	sources.push(-1.0) // a Lua error
+	sources.push(1.0)  // a result that is no SinkId
+	sources.push(2.0)  // out is written, broken fails
+	waitFor(t, "out 2", func() bool { return sinks.get("out") == 2.0 })
+	sources.push(3.0) // the failed write does not stop the plan
+	waitFor(t, "out 3", func() bool { return sinks.get("out") == 3.0 })
+	if sinks.wrote(1.0) || sinks.wrote(-1.0) {
+		t.Fatal("a failed evaluation was written")
+	}
+}
+
+func TestSubscribeErrorDoesNotRun(t *testing.T) {
+	sources := &fakeSources{subscribeErr: errors.New("refused")}
+	sinks := newSinks()
+	s := NewSupervisor(sources, sinks, quiet)
+	s.Apply(context.Background(), []plan.Plan{{
+		ID: "aimc#0", Fingerprint: "fp",
+		Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}},
+	}})
+	s.StopAll()
+	if len(sinks.history) != 0 {
+		t.Fatal("a plan without its source wrote")
+	}
+}
+
+func TestSlowPlanDoesNotBlockDelivery(t *testing.T) {
+	// MQTT delivers from one goroutine per broker, so delivery must not wait
+	// for a plan that is busy.
+	p := plan.Plan{ID: "aimc#0", Fingerprint: "fp", Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}}}
+	sources := &fakeSources{}
+	sinks := newSinks()
+	sinks.gate = make(chan struct{})
+	s := NewSupervisor(sources, sinks, quiet)
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "subscription", sources.subscribed)
+
+	sources.push(0.0) // the runner now waits in Write
+	for i := range 1000 {
+		sources.push(float64(i + 1))
+	}
+	close(sinks.gate)
+	waitFor(t, "the newest value", func() bool { return sinks.get("x") == 1000.0 })
+	s.StopAll()
+}
+
+func TestChangedPlanRestarts(t *testing.T) {
+	a := plan.Plan{ID: "aimc#0", Fingerprint: "a", Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}}}
+	b := a
+	b.Fingerprint = "b"
+	sinks := newSinks()
+	s := NewSupervisor(&fakeSources{}, sinks, quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{a})
+	s.Apply(context.Background(), []plan.Plan{b})
+	if _, ok := s.runners["b"]; !ok || len(s.runners) != 1 || !slices.Equal(sinks.forgotten, []string{"a"}) {
+		t.Fatalf("runners %v, forgotten %v", s.runners, sinks.forgotten)
+	}
+}
+
 func TestInvalidPlansDoNotRun(t *testing.T) {
-	s := NewSupervisor(&fakeSources{}, &fakeSinks{written: map[string]any{}}, quiet)
+	s := NewSupervisor(&fakeSources{}, newSinks(), quiet)
 	s.Apply(context.Background(), []plan.Plan{{ID: "aimc#2", Fingerprint: "bad", Findings: []string{"broken"}}})
 	if len(s.runners) != 0 {
 		t.Fatal("an invalid plan runs")

@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package discovery
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/eclipse-aascw/aas-client3.2-golang/client"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+const sinkSubmodel = "urn:studio:test:sm:asset-interfaces:operational-data"
+
+var options = plan.Options{
+	DefaultPolling: 10 * time.Second,
+	MinimumPolling: 100 * time.Millisecond,
+	Lua:            luasandbox.Limits{Timeout: time.Second, CallStackSize: 256, RegistryMaxSize: 65536},
+}
+
+// repository serves the submodels of Studio's PM-200 demo. status gives a
+// status code to answer instead for a submodel ID.
+func repository(t *testing.T, status map[string]int) client.Server {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/pm-200.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct{ Submodels []map[string]any }
+	if err := json.Unmarshal(b, &env); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for _, sm := range env.Submodels {
+		byID[sm["id"].(string)] = sm
+	}
+	decode := func(s string) string {
+		d, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+		if err != nil {
+			t.Errorf("decoding %q: %v", s, err)
+		}
+		return string(d)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/submodels" {
+			semanticID := decode(r.URL.Query().Get("semanticId"))
+			result := []any{}
+			for _, sm := range env.Submodels {
+				if strings.Contains(semanticID, dig(sm, "semanticId", "keys", 0, "value")) {
+					result = append(result, sm)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": result, "paging_metadata": map[string]any{}})
+			return
+		}
+		id := decode(strings.TrimPrefix(r.URL.Path, "/submodels/"))
+		if code := status[id]; code != 0 {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(`{"messages":[]}`))
+			return
+		}
+		if sm, ok := byID[id]; ok {
+			_ = json.NewEncoder(w).Encode(sm)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	return client.Server{HTTPClient: srv.Client(), BaseURL: srv.URL}
+}
+
+func dig(m map[string]any, path ...any) string {
+	var v any = m
+	for _, p := range path {
+		switch p := p.(type) {
+		case int:
+			v = v.([]any)[p]
+		case string:
+			v = v.(map[string]any)[p]
+		}
+	}
+	return v.(string)
+}
+
+func TestPlans(t *testing.T) {
+	plans, err := Plans(context.Background(), repository(t, nil), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plans) != 5 {
+		t.Fatalf("got %d plans, want 4 of the AIMC 2.0 and 1 for the AIMC 1.0", len(plans))
+	}
+	if len(plans[0].Findings) != 0 || len(plans[1].Findings) != 0 {
+		t.Fatalf("findings %v, %v", plans[0].Findings, plans[1].Findings)
+	}
+	if old := plans[4]; !strings.Contains(strings.Join(old.Findings, ""), "AIMC 1.0") {
+		t.Fatalf("AIMC 1.0 submodel: %+v", old)
+	}
+}
+
+func TestUnusableSubmodelFailsOnlyItsMappings(t *testing.T) {
+	plans, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusForbidden}), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range plans[:2] {
+		if !strings.Contains(strings.Join(p.Findings, ""), "403") {
+			t.Errorf("%s: findings %v, want the refused sink submodel", p.ID, p.Findings)
+		}
+	}
+}
+
+func TestUnavailableRepositoryFails(t *testing.T) {
+	for _, code := range []int{http.StatusInternalServerError, http.StatusUnauthorized} {
+		if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: code}), options); err == nil {
+			t.Errorf("status %d: no error", code)
+		}
+	}
+}

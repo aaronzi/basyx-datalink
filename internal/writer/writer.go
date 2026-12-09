@@ -4,11 +4,12 @@
 
 // Package writer writes the values of sinks to the AAS: one PATCH …/$value
 // per sink, at most one pending value per sink, unchanged values skipped,
-// rate-limited, and retried with backoff unless a newer value arrives.
+// rate-limited, and held back per sink with backoff after a failure.
 package writer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -19,18 +20,19 @@ import (
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse-aascw/aas-client3.2-golang/submodelrepository"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+	"github.com/eclipse-aascw/aas-core3.2-golang/verification"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
+// key is a sink of a running plan. Plans are keyed by fingerprint, which,
+// unlike the plan ID, no two runners share.
 type key struct{ plan, sink string }
 
 type item struct {
-	planID  string
+	planID  string // for logs
 	sink    plan.Sink
 	lexical string
-	seq     uint64
-	attempt int
 }
 
 // Writer writes sink values. Run must be running for writes to happen.
@@ -40,12 +42,14 @@ type Writer struct {
 	log      *slog.Logger
 	patch    func(ctx context.Context, sink plan.Sink, p types.IProperty) error
 
-	mu      sync.Mutex
-	pending map[key]*item
-	order   []key
-	seq     map[key]uint64
-	last    map[key]string // last lexical value written successfully
-	wake    chan struct{}
+	mu       sync.Mutex
+	pending  map[key]*item
+	order    []key
+	live     map[key]bool
+	last     map[key]string    // last lexical value written, or refused for good
+	failures map[key]int       // failed writes since the last success
+	held     map[key]time.Time // no write before this time, after a failure
+	wake     chan struct{}
 }
 
 // New creates a writer that sends at most maxPerSecond writes per second.
@@ -55,8 +59,10 @@ func New(server client.Server, maxPerSecond float64, log *slog.Logger) *Writer {
 		interval: time.Duration(float64(time.Second) / maxPerSecond),
 		log:      log,
 		pending:  map[key]*item{},
-		seq:      map[key]uint64{},
+		live:     map[key]bool{},
 		last:     map[key]string{},
+		failures: map[key]int{},
+		held:     map[key]time.Time{},
 		wake:     make(chan struct{}, 1),
 	}
 	w.patch = func(ctx context.Context, sink plan.Sink, p types.IProperty) error {
@@ -67,35 +73,38 @@ func New(server client.Server, maxPerSecond float64, log *slog.Logger) *Writer {
 
 // Write queues the value for the sink of the plan, replacing a value still
 // pending for it. It returns an error if the value does not fit the sink.
-func (w *Writer) Write(planID string, sink plan.Sink, value any) error {
+func (w *Writer) Write(p *plan.Plan, sink plan.Sink, value any) error {
 	lexical, err := Lexical(value, sink.ValueType)
 	if err != nil {
 		return fmt.Errorf("sink %s: %w", sink.ID, err)
 	}
-	k := key{planID, sink.ID}
+	k := key{p.Fingerprint, sink.ID}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, pending := w.pending[k]; !pending && w.last[k] == lexical {
+	_, pending := w.pending[k]
+	if last, ok := w.last[k]; ok && !pending && last == lexical {
 		return nil
 	}
-	if _, pending := w.pending[k]; !pending {
+	if !pending {
 		w.order = append(w.order, k)
 	}
-	w.seq[k]++
-	w.pending[k] = &item{planID: planID, sink: sink, lexical: lexical, seq: w.seq[k]}
+	w.live[k] = true
+	w.pending[k] = &item{planID: p.ID, sink: sink, lexical: lexical}
 	w.signal()
 	return nil
 }
 
 // Forget drops what the writer holds for a stopped plan.
-func (w *Writer) Forget(planID string) {
+func (w *Writer) Forget(p *plan.Plan) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for k := range w.seq {
-		if k.plan == planID {
+	for k := range w.live {
+		if k.plan == p.Fingerprint {
+			delete(w.live, k)
 			delete(w.pending, k)
-			delete(w.seq, k)
 			delete(w.last, k)
+			delete(w.failures, k)
+			delete(w.held, k)
 		}
 	}
 }
@@ -132,18 +141,27 @@ func (w *Writer) Run(ctx context.Context) {
 	}
 }
 
+// next takes the first pending value whose sink is not held back.
 func (w *Writer) next() (key, *item) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for len(w.order) > 0 {
-		k := w.order[0]
-		w.order = w.order[1:]
-		if it, ok := w.pending[k]; ok {
+	now := time.Now()
+	var found key
+	var next *item
+	kept := w.order[:0]
+	for _, k := range w.order {
+		it, ok := w.pending[k]
+		switch {
+		case !ok: // forgotten
+		case next == nil && !now.Before(w.held[k]):
+			found, next = k, it
 			delete(w.pending, k)
-			return k, it
+		default:
+			kept = append(kept, k)
 		}
 	}
-	return key{}, nil
+	w.order = kept
+	return found, next
 }
 
 func (w *Writer) send(ctx context.Context, k key, it *item) {
@@ -157,66 +175,91 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if !w.live[k] {
+		return
+	}
 	if err == nil {
-		if _, live := w.seq[k]; live {
-			w.last[k] = it.lexical
-		}
+		w.last[k] = it.lexical
+		delete(w.failures, k)
+		delete(w.held, k)
 		w.log.Debug("wrote value", "plan", it.planID, "sink", it.sink.ID, "value", it.lexical)
 		return
 	}
-	w.log.Warn("writing a value failed", "plan", it.planID, "sink", it.sink.ID, "path", it.sink.Path, "error", err)
+	// Back off per sink, so newer values do not undo it.
+	w.failures[k]++
+	delay := min(30*time.Second, time.Second<<min(w.failures[k]-1, 5))
+	w.held[k] = time.Now().Add(delay)
+	time.AfterFunc(delay, w.signal)
+	if permanent(err) {
+		// Retrying the same value would fail again; a new value is tried.
+		w.last[k] = it.lexical
+		w.log.Warn("the repository refused a value", "plan", it.planID, "sink", it.sink.ID, "path", it.sink.Path, "error", err)
+		return
+	}
+	w.log.Warn("writing a value failed; retrying", "plan", it.planID, "sink", it.sink.ID, "path", it.sink.Path, "in", delay.String(), "error", err)
 	delete(w.last, k)
-	it.attempt++
-	delay := time.Duration(math.Min(30, math.Pow(2, float64(it.attempt-1)))) * time.Second
-	time.AfterFunc(delay, func() {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		// Retry only if no newer value arrived and the plan still runs.
-		if w.seq[k] != it.seq || w.pending[k] != nil {
-			return
-		}
+	if _, newer := w.pending[k]; !newer {
 		w.pending[k] = it
 		w.order = append(w.order, k)
-		w.signal()
-	})
+	}
 }
 
-// Lexical gives the value as the lexical form of the value type.
+// permanent tells whether the error would come again for the same value.
+func permanent(err error) bool {
+	for _, e := range []error{client.ErrInvalidArgument, client.ErrBadRequest, client.ErrForbidden,
+		client.ErrNotFound, client.ErrMethodNotAllowed, client.ErrConflict, client.ErrNotImplementedByServer} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// Lexical gives the value as the lexical form of the value type, and an error
+// if the value does not fit it, such as 300 for xs:byte.
 func Lexical(value any, valueType types.DataTypeDefXSD) (string, error) {
+	lexical, ok := lexicalOf(value, valueType)
+	if !ok || !verification.ValueConsistentWithXSDType(lexical, valueType) {
+		return "", fmt.Errorf("%v (%T) does not fit the value type", value, value)
+	}
+	return lexical, nil
+}
+
+func lexicalOf(value any, valueType types.DataTypeDefXSD) (string, bool) {
 	switch valueType {
 	case types.DataTypeDefXSDDouble, types.DataTypeDefXSDFloat:
 		if f, ok := value.(float64); ok {
-			return strconv.FormatFloat(f, 'g', -1, 64), nil
+			return strconv.FormatFloat(f, 'g', -1, 64), true
 		}
 	case types.DataTypeDefXSDDecimal:
 		if f, ok := value.(float64); ok {
-			return strconv.FormatFloat(f, 'f', -1, 64), nil
+			return strconv.FormatFloat(f, 'f', -1, 64), true
 		}
 	case types.DataTypeDefXSDInteger, types.DataTypeDefXSDLong, types.DataTypeDefXSDInt,
 		types.DataTypeDefXSDShort, types.DataTypeDefXSDByte, types.DataTypeDefXSDNonNegativeInteger,
 		types.DataTypeDefXSDPositiveInteger, types.DataTypeDefXSDUnsignedLong, types.DataTypeDefXSDUnsignedInt,
 		types.DataTypeDefXSDUnsignedShort, types.DataTypeDefXSDUnsignedByte, types.DataTypeDefXSDNonPositiveInteger,
 		types.DataTypeDefXSDNegativeInteger:
-		if f, ok := value.(float64); ok && f == math.Trunc(f) && math.Abs(f) <= 1<<53 {
-			return strconv.FormatInt(int64(f), 10), nil
+		if f, ok := value.(float64); ok && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+			return strconv.FormatInt(int64(f), 10), true
 		}
 	case types.DataTypeDefXSDBoolean:
 		if b, ok := value.(bool); ok {
-			return strconv.FormatBool(b), nil
+			return strconv.FormatBool(b), true
 		}
 	case types.DataTypeDefXSDString:
 		switch v := value.(type) {
 		case string:
-			return v, nil
+			return v, true
 		case float64:
-			return strconv.FormatFloat(v, 'g', -1, 64), nil
+			return strconv.FormatFloat(v, 'g', -1, 64), true
 		case bool:
-			return strconv.FormatBool(v), nil
+			return strconv.FormatBool(v), true
 		}
 	default:
 		if s, ok := value.(string); ok {
-			return s, nil
+			return s, true
 		}
 	}
-	return "", fmt.Errorf("%v (%T) does not fit the value type", value, value)
+	return "", false
 }

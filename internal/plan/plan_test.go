@@ -132,13 +132,123 @@ func TestFingerprints(t *testing.T) {
 	}
 }
 
-func TestInvalidMapping(t *testing.T) {
-	plans := compile(t, func(s string) string {
-		// Without a transformation, sinks must pair with sources by ID.
-		return strings.Replace(s, `"value": "energy_total"`, `"value": "energy"`, 1)
+// edited compiles the demo after changing its JSON.
+func edited(t *testing.T, change func(env map[string]any)) []plan.Plan {
+	t.Helper()
+	return compile(t, func(s string) string {
+		var env map[string]any
+		if err := json.Unmarshal([]byte(s), &env); err != nil {
+			t.Fatal(err)
+		}
+		change(env)
+		b, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	})
-	if len(plans[0].Findings) == 0 {
-		t.Fatal("a source without a matching sink gave no finding")
+}
+
+// set sets the value of the child with the idShort, adding a Property if
+// there is none.
+func set(list any, idShort, value string) {
+	children := list.(map[string]any)
+	for _, e := range children["value"].([]any) {
+		if e := e.(map[string]any); e["idShort"] == idShort {
+			e["value"] = value
+			return
+		}
+	}
+	children["value"] = append(children["value"].([]any), map[string]any{
+		"idShort": idShort, "modelType": "Property", "valueType": "xs:string", "value": value,
+	})
+}
+
+func forms(env map[string]any, itf, property string) any {
+	return dig(env, "submodels", 0, "submodelElements", itf, "value", "InteractionMetadata", "value",
+		"properties", "value", property, "value", "forms")
+}
+
+func mapping(env map[string]any, index int) any {
+	return dig(env, "submodels", 1, "submodelElements", 0, "value", index)
+}
+
+func TestFindings(t *testing.T) {
+	cases := []struct {
+		name    string
+		mapping int
+		change  func(env map[string]any)
+		want    string
+	}{
+		{"source without sink", 0, func(env map[string]any) {
+			set(dig(mapping(env, 0), "value", "Sources", "value", 1), "SourceId", "energy")
+		}, "needs a sink"},
+		{"duplicate SourceId", 0, func(env map[string]any) {
+			set(dig(mapping(env, 0), "value", "Sources", "value", 1), "SourceId", "power_total")
+		}, "used twice"},
+		{"no reference", 0, func(env map[string]any) {
+			sink := dig(mapping(env, 0), "value", "Sinks", "value", 0).(map[string]any)
+			sink["value"] = sink["value"].([]any)[1:]
+		}, "has no reference"},
+		{"NaN polling interval", 1, func(env map[string]any) {
+			set(dig(mapping(env, 1), "value", "Sources", "value", 0), "PollingInterval", "NaN")
+		}, "PollingInterval"},
+		{"empty transformation", 1, func(env map[string]any) {
+			delete(dig(mapping(env, 1), "value", "Transformation").(map[string]any), "value")
+		}, "Transformation has no value"},
+		{"absolute href to another host", 1, func(env map[string]any) {
+			set(forms(env, "InterfaceHTTP", "voltage_l1"), "href", "http://10.20.5.5:8080/x")
+		}, "leaves the endpoint's base"},
+		{"protocol-relative href", 1, func(env map[string]any) {
+			set(forms(env, "InterfaceHTTP", "voltage_l1"), "href", "//other.local/x")
+		}, "leaves the endpoint's base"},
+		{"method other than GET", 1, func(env map[string]any) {
+			set(forms(env, "InterfaceHTTP", "voltage_l1"), "htv_methodName", "DELETE")
+		}, "read with GET"},
+		{"MQTT wildcard", 0, func(env map[string]any) {
+			set(forms(env, "InterfaceMQTT", "power_total"), "href", "pm200/+/power")
+		}, "without wildcards"},
+		{"MQTT href to another broker", 0, func(env map[string]any) {
+			set(forms(env, "InterfaceMQTT", "power_total"), "href", "mqtt://other.local:1883/pm200/000417/power")
+		}, "leaves the endpoint's base"},
+		{"MQTT publish", 0, func(env map[string]any) {
+			set(forms(env, "InterfaceMQTT", "power_total"), "mqv_controlPacket", "publish")
+		}, "read with subscribe"},
+		{"AID 1.0", 0, func(env map[string]any) {
+			key := dig(env, "submodels", 0, "semanticId", "keys", 0).(map[string]any)
+			key["value"] = "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/Submodel"
+		}, "not of version 1.2"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			findings := edited(t, c.change)[c.mapping].Findings
+			if !strings.Contains(strings.Join(findings, "\n"), c.want) {
+				t.Fatalf("findings %v, want %q", findings, c.want)
+			}
+		})
+	}
+}
+
+func TestChildOfPropertyIsAnAASSource(t *testing.T) {
+	plans := edited(t, func(env map[string]any) {
+		ref := dig(mapping(env, 1), "value", "Sources", "value", 0, "value", "Source", "value").(map[string]any)
+		ref["keys"] = append(ref["keys"].([]any), map[string]any{"type": "Property", "value": "title"})
+	})
+	src := plans[1].Sources[0]
+	if len(plans[1].Findings) != 0 || src.Device != nil ||
+		src.Path != "InterfaceHTTP.InteractionMetadata.properties.voltage_l1.title" {
+		t.Fatalf("source %+v, findings %v", src, plans[1].Findings)
+	}
+}
+
+func TestBindingIsFingerprinted(t *testing.T) {
+	base := compile(t, nil)
+	changed := edited(t, func(env map[string]any) {
+		key := dig(env, "submodels", 0, "submodelElements", "InterfaceHTTP", "supplementalSemanticIds", 0, "keys", 0).(map[string]any)
+		key["value"] = "http://www.w3.org/2011/mqtt"
+	})
+	if changed[1].Fingerprint == base[1].Fingerprint {
+		t.Fatal("a changed binding kept the fingerprint")
 	}
 }
 

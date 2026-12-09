@@ -25,9 +25,17 @@ type Limits struct {
 	RegistryMaxSize int
 }
 
-// maxRep bounds string.rep, which would otherwise allocate any size in one
-// call that the time limit can not interrupt.
-const maxRep = 1 << 20
+// The time limit is checked between Lua instructions, not inside the Go
+// functions of the string library. maxRep bounds what string.rep and
+// string.gsub with a string replacement create in one call; maxMatchSteps
+// bounds the backtracking of a pattern function.
+//
+// shortcut: memory is not bounded in-process (a loop of s = s .. s still
+// grows), until transformations run in a separate process with limits.
+const (
+	maxRep        = 1 << 20
+	maxMatchSteps = 1e8
+)
 
 // removed are the functions of the base library that reach outside the
 // sandbox or are not needed: the list of Studio's test worker plus the 5.1
@@ -41,6 +49,9 @@ var removed = []string{
 type Script struct {
 	proto  *lua.FunctionProto
 	limits Limits
+	// busy holds a token while an evaluation runs, so that one which overran
+	// its time limit inside a Go function blocks the next.
+	busy chan struct{}
 }
 
 // Compile parses and compiles the Lua source once.
@@ -53,13 +64,44 @@ func Compile(source string, limits Limits) (*Script, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lua: %w", err)
 	}
-	return &Script{proto: proto, limits: limits}, nil
+	return &Script{proto: proto, limits: limits, busy: make(chan struct{}, 1)}, nil
+}
+
+type result struct {
+	values map[string]any
+	err    error
 }
 
 // Run calls aimc_main with the sources, keyed by SourceId, in a fresh state
-// and gives its result, keyed by SinkId. Values are float64, bool, string,
-// []any and map[string]any.
+// and gives its result, keyed by SinkId. Sources are float64, bool, string,
+// []any and map[string]any; results are float64, bool and string. Run returns
+// at the latest twice the time limit after it was called, even if the
+// evaluation does not end; the next Run then fails until it has.
 func (s *Script) Run(ctx context.Context, sources map[string]any) (map[string]any, error) {
+	select {
+	case s.busy <- struct{}{}:
+	default:
+		return nil, errors.New("lua: an earlier evaluation is still running past the time limit")
+	}
+	done := make(chan result, 1)
+	go func() {
+		values, err := s.run(ctx, sources)
+		<-s.busy
+		done <- result{values, err}
+	}()
+	timer := time.NewTimer(2 * s.limits.Timeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.values, r.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("lua: %w", ctx.Err())
+	case <-timer.C:
+		return nil, fmt.Errorf("lua: a library function ran past the time limit of %s", s.limits.Timeout)
+	}
+}
+
+func (s *Script) run(ctx context.Context, sources map[string]any) (map[string]any, error) {
 	L := lua.NewState(lua.Options{
 		SkipOpenLibs:    true,
 		CallStackSize:   s.limits.CallStackSize,
@@ -83,14 +125,7 @@ func (s *Script) Run(ctx context.Context, sources map[string]any) (map[string]an
 		L.SetGlobal(name, lua.LNil)
 	}
 	if str, ok := L.GetGlobal("string").(*lua.LTable); ok {
-		str.RawSetString("rep", L.NewFunction(func(L *lua.LState) int {
-			text, n := L.CheckString(1), L.CheckInt(2)
-			if n > 0 && int64(len(text))*int64(n) > maxRep {
-				L.RaiseError("string.rep: result longer than %d bytes", maxRep)
-			}
-			L.Push(lua.LString(strings.Repeat(text, max(n, 0))))
-			return 1
-		}))
+		bound(L, str)
 	}
 
 	if err := L.CallByParam(lua.P{Fn: L.NewFunctionFromProto(s.proto), NRet: 0, Protect: true}); err != nil {
@@ -111,22 +146,117 @@ func (s *Script) Run(ctx context.Context, sources map[string]any) (map[string]an
 	if !ok {
 		return nil, fmt.Errorf("aimc_main returned %s, not a table", L.Get(-1).Type())
 	}
-	result := map[string]any{}
+	values := map[string]any{}
 	var bad error
 	table.ForEach(func(k, v lua.LValue) {
+		if bad != nil {
+			return
+		}
 		key, ok := k.(lua.LString)
 		if !ok {
 			bad = fmt.Errorf("aimc_main returned a key %s that is not a string", k.String())
 			return
 		}
-		value, err := fromLua(v, 0)
+		value, err := fromLua(v)
 		if err != nil {
 			bad = fmt.Errorf("%s: %w", key, err)
 			return
 		}
-		result[string(key)] = value
+		values[string(key)] = value
 	})
-	return result, bad
+	return values, bad
+}
+
+// bound replaces the functions of the string library whose work the time
+// limit can not interrupt with checked ones.
+func bound(L *lua.LState, str *lua.LTable) {
+	str.RawSetString("rep", L.NewFunction(func(L *lua.LState) int {
+		text, n := L.CheckString(1), L.CheckInt(2)
+		if n > 0 && int64(len(text))*int64(n) > maxRep {
+			L.RaiseError("string.rep: result longer than %d bytes", maxRep)
+		}
+		L.Push(lua.LString(strings.Repeat(text, max(n, 0))))
+		return 1
+	}))
+	for _, name := range []string{"find", "match", "gmatch", "gfind", "gsub"} {
+		original, ok := str.RawGetString(name).(*lua.LFunction)
+		if !ok {
+			continue
+		}
+		// gmatch reads its iterator from an upvalue, so the wrapper keeps them.
+		var upvalues []lua.LValue
+		for _, u := range original.Upvalues {
+			upvalues = append(upvalues, u.Value())
+		}
+		str.RawSetString(name, L.NewClosure(func(L *lua.LState) int {
+			subject, pattern := L.CheckString(1), L.CheckString(2)
+			plain := name == "find" && lua.LVAsBool(L.Get(4))
+			if !plain && matchSteps(pattern, len(subject)) > maxMatchSteps {
+				L.RaiseError("string.%s: pattern %q is too costly for a string of %d bytes", name, pattern, len(subject))
+			}
+			if repl, ok := L.Get(3).(lua.LString); ok && name == "gsub" {
+				n := len(subject) + 1
+				if limit, ok := L.Get(4).(lua.LNumber); ok {
+					n = min(n, max(int(limit), 0))
+				}
+				refs := strings.Count(string(repl), "%")
+				if int64(len(subject))+int64(n)*int64(len(repl))+int64(refs)*int64(len(subject)) > maxRep {
+					L.RaiseError("string.gsub: result can be longer than %d bytes", maxRep)
+				}
+			}
+			return original.GFunction(L)
+		}, upvalues...))
+	}
+}
+
+// matchSteps is an upper bound on the steps of matching the pattern at every
+// position of a subject of n bytes: each unbounded repetition (*, + or - after
+// a character class, and %b) can backtrack over the whole subject.
+func matchSteps(pattern string, n int) float64 {
+	repetitions := 1 // the start positions
+	class := false   // whether a character class was just read
+	for i := 0; i < len(pattern); i++ {
+		switch c := pattern[i]; {
+		case c == '%' && i+1 < len(pattern) && pattern[i+1] == 'b':
+			repetitions++
+			i += 3
+			class = false
+		case c == '%' && i+1 < len(pattern) && pattern[i+1] == 'f':
+			i = skipSet(pattern, i+2)
+			class = false
+		case c == '%':
+			i++
+			class = true
+		case c == '[':
+			i = skipSet(pattern, i)
+			class = true
+		case (c == '*' || c == '+' || c == '-') && class:
+			repetitions++
+			class = false
+		case c == '?' && class, c == '(', c == ')':
+			class = false
+		default:
+			class = true
+		}
+	}
+	return math.Pow(float64(n+1), float64(repetitions))
+}
+
+// skipSet gives the index of the ] that ends the set starting at i.
+func skipSet(pattern string, i int) int {
+	j := i + 1
+	if j < len(pattern) && pattern[j] == '^' {
+		j++
+	}
+	if j < len(pattern) && pattern[j] == ']' {
+		j++
+	}
+	for ; j < len(pattern) && pattern[j] != ']'; j++ {
+		if pattern[j] == '%' {
+			j++
+		}
+	}
+	return j
 }
 
 func wrap(ctx context.Context, err error) error {
@@ -170,10 +300,9 @@ func toLua(L *lua.LState, v any) (lua.LValue, error) {
 	return nil, fmt.Errorf("value of type %T can not be passed to Lua", v)
 }
 
-func fromLua(v lua.LValue, depth int) (any, error) {
-	if depth > 32 {
-		return nil, errors.New("result nested too deeply")
-	}
+// fromLua converts a result. Sinks are Properties, so only scalars are
+// accepted.
+func fromLua(v lua.LValue) (any, error) {
 	switch v := v.(type) {
 	case lua.LNumber:
 		f := float64(v)
@@ -185,28 +314,6 @@ func fromLua(v lua.LValue, depth int) (any, error) {
 		return bool(v), nil
 	case lua.LString:
 		return string(v), nil
-	case *lua.LTable:
-		if n := v.MaxN(); n > 0 {
-			list := make([]any, 0, n)
-			for i := 1; i <= n; i++ {
-				e, err := fromLua(v.RawGetInt(i), depth+1)
-				if err != nil {
-					return nil, err
-				}
-				list = append(list, e)
-			}
-			return list, nil
-		}
-		m := map[string]any{}
-		var bad error
-		v.ForEach(func(k, e lua.LValue) {
-			value, err := fromLua(e, depth+1)
-			if err != nil {
-				bad = err
-			}
-			m[k.String()] = value
-		})
-		return m, bad
 	}
 	return nil, fmt.Errorf("a %s can not be written", v.Type())
 }

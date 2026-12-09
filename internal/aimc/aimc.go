@@ -9,6 +9,7 @@ package aimc
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
@@ -18,7 +19,10 @@ import (
 const (
 	prefix = "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/"
 	// SemanticID is the semantic ID of AIMC 2.0 submodels.
-	SemanticID       = prefix + "2/0/Submodel"
+	SemanticID = prefix + "2/0/Submodel"
+	// SemanticID10 is the semantic ID of AIMC 1.0 submodels, which DataLink
+	// does not run.
+	SemanticID10     = prefix + "1/0/Submodel"
 	configurations   = prefix + "1/0/MappingConfigurations"
 	configuration    = prefix + "2/0/MappingConfiguration"
 	defaultPolling   = configuration + "/DefaultPollingInterval"
@@ -83,6 +87,10 @@ func parseMapping(index int, element types.ISubmodelElement) Mapping {
 	}
 	if blob, ok := aasutil.Child(children, transformation, "Transformation").(types.IBlob); ok {
 		m.Lua = string(blob.Value())
+		// Read as no transformation, IDs that happen to pair would be written raw.
+		if strings.TrimSpace(m.Lua) == "" {
+			m.Findings = append(m.Findings, "Transformation has no value")
+		}
 	}
 
 	sourceIDs := map[string]bool{}
@@ -153,7 +161,7 @@ func seconds(value string) (time.Duration, error) {
 		return 0, nil
 	}
 	s, err := strconv.ParseFloat(value, 64)
-	if err != nil || s <= 0 || s > 1e6 {
+	if err != nil || !(s > 0 && s <= 1e6) { // also refuses NaN
 		return 0, fmt.Errorf("%q is not a positive number of seconds", value)
 	}
 	return time.Duration(s * float64(time.Second)), nil

@@ -57,3 +57,23 @@ func TestUnknownSetting(t *testing.T) {
 		t.Fatal("a misspelled setting was accepted")
 	}
 }
+
+func TestInvalidValues(t *testing.T) {
+	cases := map[string]string{
+		"NaN writes":               "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
+		"too many writes":          "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: 2e9\n",
+		"binding without origin":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
+		"secret from env and file": "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
+	}
+	for name, text := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "datalink.yaml")
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"mime"
 	"net"
@@ -38,8 +39,12 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
-// maxPayload bounds what DataLink reads from a device per value.
-const maxPayload = 1 << 20
+// maxPayload bounds what DataLink reads from a device per value; maxPacket
+// adds room for the MQTT header and properties.
+const (
+	maxPayload = 1 << 20
+	maxPacket  = maxPayload + 1<<16
+)
 
 // Pool reads sources.
 type Pool struct {
@@ -64,7 +69,12 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas client.Server, log 
 		guard:   guard,
 		secrets: store,
 		aas:     aas,
-		http:    &http.Client{Transport: transport, Timeout: 10 * time.Second},
+		http: &http.Client{
+			Transport: transport,
+			Timeout:   10 * time.Second,
+			// A redirect could carry the credential to another port of the host.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		log:     log,
 		brokers: map[string]*broker{},
 	}
@@ -90,7 +100,7 @@ func (p *Pool) readHTTP(ctx context.Context, d *aid.Property) (any, error) {
 	if d.ContentType != "" {
 		req.Header.Set("Accept", d.ContentType)
 	}
-	user, password, basic, err := p.credential(d)
+	user, password, basic, err := p.credential(d, d.Href)
 	if err != nil {
 		return nil, err
 	}
@@ -112,19 +122,20 @@ func (p *Pool) readHTTP(ctx context.Context, d *aid.Property) (any, error) {
 	if len(body) > maxPayload {
 		return nil, fmt.Errorf("%s %s: response larger than %d bytes", d.Method, d.Href, maxPayload)
 	}
-	contentType := resp.Header.Get("Content-Type")
+	contentType := d.ContentType
 	if contentType == "" {
-		contentType = d.ContentType
+		contentType = resp.Header.Get("Content-Type")
 	}
 	return Decode(contentType, d.Type, d.Keys, body)
 }
 
 // credential gives the basic credential if the endpoint's security needs
-// one. nosec needs none; the plan compiler rejects other schemes.
-func (p *Pool) credential(d *aid.Property) (user, password string, basic bool, err error) {
+// one, checked against the URL it will be sent to. nosec needs none; the plan
+// compiler rejects other schemes.
+func (p *Pool) credential(d *aid.Property, target string) (user, password string, basic bool, err error) {
 	for name, scheme := range d.Security {
 		if scheme == "basic" {
-			user, password, err = p.secrets.Basic(d.AIDSubmodelID, d.Interface, name, d.Base)
+			user, password, err = p.secrets.Basic(d.AIDSubmodelID, d.Interface, name, target)
 			return user, password, true, err
 		}
 	}
@@ -147,14 +158,11 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	if u.Port() == "" {
 		host = net.JoinHostPort(u.Hostname(), "1883")
 	}
-	user, password, _, err := p.credential(d)
+	user, password, _, err := p.credential(d, d.Base)
 	if err != nil {
 		return nil, err
 	}
-	topic := d.Href
-	if t, err := url.Parse(d.Href); err == nil && t.IsAbs() {
-		topic = strings.TrimPrefix(t.Path, "/")
-	}
+	topic := d.Href // aid gives the topic name
 
 	key := host + "\x00" + user
 	p.mu.Lock()
@@ -172,7 +180,7 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	p.mu.Unlock()
 
 	if first {
-		b.subscribe(ctx, topic, d.QoS)
+		b.subscribe(ctx, b.cm, topic, d.QoS)
 	}
 	return func() {
 		p.mu.Lock()
@@ -219,6 +227,16 @@ func (p *Pool) connect(host, user, password string) (*broker, error) {
 		ReconnectBackoff:              autopaho.DefaultExponentialBackoff(),
 		ConnectUsername:               user,
 		ConnectPassword:               []byte(password),
+		// Asks MQTT 5 brokers not to send packets DataLink would refuse anyway,
+		// since paho reads a whole packet into memory before handing it over.
+		ConnectPacketBuilder: func(c *paho.Connect, _ *url.URL) (*paho.Connect, error) {
+			if c.Properties == nil {
+				c.Properties = &paho.ConnectProperties{}
+			}
+			size := uint32(maxPacket)
+			c.Properties.MaximumPacketSize = &size
+			return c, nil
+		},
 		AttemptConnection: func(ctx context.Context, _ autopaho.ClientConfig, u *url.URL) (net.Conn, error) {
 			conn, err := p.guard.DialContext(ctx, "tcp", u.Host)
 			if err != nil {
@@ -226,13 +244,13 @@ func (p *Pool) connect(host, user, password string) (*broker, error) {
 			}
 			return packets.NewThreadSafeConn(conn), nil
 		},
-		OnConnectionUp: func(_ *autopaho.ConnectionManager, _ *paho.Connack) {
+		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			b.log.Info("connected to MQTT broker")
-			go b.resubscribe()
+			go b.resubscribe(cm) // b.cm may not be set yet
 		},
 		OnConnectError: func(err error) {
 			b.log.Warn("MQTT connection failed", "error", err)
-			b.fail(err)
+			b.fail("", err)
 		},
 		ClientConfig: paho.ClientConfig{
 			ClientID:          "datalink-" + hex.EncodeToString(id),
@@ -272,12 +290,18 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 	return last, len(b.topics) == 0
 }
 
-func (b *broker) subscribe(ctx context.Context, topic string, qos byte) {
-	// Before the first connection, resubscribe in OnConnectionUp covers it.
+func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, topic string, qos byte) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if _, err := b.cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: topic, QoS: qos}}}); err != nil {
-		b.log.Debug("MQTT subscribe deferred", "topic", topic, "error", err)
+	_, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: topic, QoS: qos}}})
+	switch {
+	case err == nil:
+	case errors.Is(err, autopaho.ConnectionDownError):
+		// resubscribe covers it once the connection is up.
+		b.log.Debug("MQTT subscribe deferred", "topic", topic)
+	default:
+		b.log.Warn("MQTT subscribe failed", "topic", topic, "error", err)
+		b.fail(topic, fmt.Errorf("subscribing to %s: %w", topic, err))
 	}
 }
 
@@ -289,21 +313,13 @@ func (b *broker) unsubscribe(topic string) {
 
 // resubscribe subscribes every topic after a (re)connection, since the
 // session starts clean.
-func (b *broker) resubscribe() {
+func (b *broker) resubscribe(cm *autopaho.ConnectionManager) {
 	b.mu.Lock()
-	var subs []paho.SubscribeOptions
-	for topic := range b.topics {
-		subs = append(subs, paho.SubscribeOptions{Topic: topic, QoS: b.qos[topic]})
-	}
+	qos := maps.Clone(b.qos)
 	b.mu.Unlock()
-	if len(subs) == 0 {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := b.cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: subs}); err != nil {
-		b.log.Warn("MQTT subscribe failed", "error", err)
-		b.fail(err)
+	// One topic per SUBSCRIBE, so a refused topic fails only its own plans.
+	for topic, q := range qos {
+		b.subscribe(context.Background(), cm, topic, q)
 	}
 }
 
@@ -316,7 +332,7 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 	b.mu.Unlock()
 	for _, h := range handlers {
 		contentType := h.device.ContentType
-		if pr.Packet.Properties != nil && pr.Packet.Properties.ContentType != "" {
+		if contentType == "" && pr.Packet.Properties != nil {
 			contentType = pr.Packet.Properties.ContentType
 		}
 		if len(pr.Packet.Payload) > maxPayload {
@@ -328,11 +344,15 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 	return true, nil
 }
 
-// fail reports a connection error to every handler.
-func (b *broker) fail(err error) {
+// fail reports an error to the handlers of the topic, or with topic "" to
+// every handler.
+func (b *broker) fail(topic string, err error) {
 	b.mu.Lock()
 	var handlers []*handler
-	for _, hs := range b.topics {
+	for t, hs := range b.topics {
+		if topic != "" && t != topic {
+			continue
+		}
 		for h := range hs {
 			handlers = append(handlers, h)
 		}
