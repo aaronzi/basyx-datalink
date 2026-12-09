@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package endpoint
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"testing"
+
+	"github.com/eclipse-aascw/aas-client3.2-golang/client"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
+)
+
+func TestReadHTTP(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u, p, ok := r.BasicAuth(); !ok || u != "meter" || p != "secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"state": "running", "uptime": 42}`)
+	}))
+	defer server.Close()
+	t.Setenv("PM_USER", "meter")
+	t.Setenv("PM_PASSWORD", "secret")
+	store := secrets.Store{{
+		AID: "urn:aid", Interface: "InterfaceHTTP", Scheme: "basic_sc", Origin: server.URL,
+		Username: secrets.Secret{Env: "PM_USER"}, Password: secrets.Secret{Env: "PM_PASSWORD"},
+	}}
+	src := plan.Source{ID: "state", Device: &aid.Property{
+		AIDSubmodelID: "urn:aid", Interface: "InterfaceHTTP", Binding: aid.BindingHTTP,
+		Base: server.URL + "/api/", Href: server.URL + "/api/status", Method: "GET",
+		Type: "string", Keys: []string{"state"}, Security: map[string]string{"basic_sc": "basic"},
+	}}
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	allowed := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{}, quiet)
+	v, err := allowed.Read(context.Background(), src)
+	if err != nil || v != "running" {
+		t.Fatalf("got %v, %v", v, err)
+	}
+
+	denied := NewPool(netguard.New(nil), store, client.Server{}, quiet)
+	if _, err := denied.Read(context.Background(), src); !errors.Is(err, netguard.ErrDenied) {
+		t.Fatalf("got %v, want ErrDenied", err)
+	}
+}
+
+func TestDecode(t *testing.T) {
+	cases := []struct {
+		contentType, typ, payload string
+		want                      any
+		ok                        bool
+	}{
+		{"application/json", "number", `230.4`, 230.4, true},
+		{"application/json; charset=utf-8", "integer", `42`, 42.0, true},
+		{"application/json", "integer", `4.2`, nil, false},
+		{"text/plain", "number", " 50.01\n", 50.01, true},
+		{"text/plain", "boolean", "true", true, true},
+		{"", "number", `1`, 1.0, true},
+		{"application/json", "number", `"x"`, nil, false},
+		{"application/octet-stream", "number", `1`, nil, false},
+	}
+	for _, c := range cases {
+		got, err := Decode(c.contentType, c.typ, nil, []byte(c.payload))
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("Decode(%q, %q, %q): got %v, %v", c.contentType, c.typ, c.payload, got, err)
+		}
+	}
+}

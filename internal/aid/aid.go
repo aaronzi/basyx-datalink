@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+// Package aid reads the property definitions of an Asset Interfaces
+// Description (IDTA 02017) 1.2: the binding, the endpoint, the form and the
+// security of a property that a mapping uses as a source.
+package aid
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasutil"
+)
+
+const (
+	semanticPrefix  = "https://admin-shell.io/idta/AssetInterfacesDescription/"
+	semanticID12    = semanticPrefix + "1/2/Submodel"
+	interfaceID     = semanticPrefix + "1/0/Interface"
+	endpointID      = semanticPrefix + "1/0/EndpointMetadata"
+	interactionID   = semanticPrefix + "1/0/InteractionMetadata"
+	propertyDefID   = semanticPrefix + "1/0/PropertyDefinition"
+	bindingHTTPID   = "http://www.w3.org/2011/http"
+	bindingMQTTID   = "http://www.w3.org/2011/mqtt"
+	bindingModbusID = "http://www.w3.org/2011/modbus"
+	bindingOPCUAID  = "http://opcfoundation.org/UA/WoT-Binding/"
+)
+
+// The bindings DataLink knows.
+const (
+	BindingHTTP   = "http"
+	BindingMQTT   = "mqtt"
+	BindingModbus = "modbus"
+	BindingOPCUA  = "opcua"
+)
+
+// IsAID tells whether the submodel is an AID of any version.
+func IsAID(submodel types.ISubmodel) bool {
+	return strings.HasPrefix(aasutil.SemanticID(submodel), semanticPrefix)
+}
+
+// Property is a property definition of an AID with everything needed to
+// read it from the asset.
+type Property struct {
+	AIDSubmodelID string
+	Interface     string // idShort of the interface
+	Binding       string // one of the Binding constants, or the semantic ID of another binding
+
+	// Base is the endpoint's base URL, such as http://pm-200.local:8080/api/
+	// or mqtt://broker.local:1883.
+	Base string
+	// Href is the form's target. For HTTP it is resolved against Base; for
+	// MQTT it is the topic.
+	Href        string
+	Method      string // htv_methodName, for HTTP
+	ContentType string // of the form, else of the endpoint
+	QoS         byte   // mqv_qos, for MQTT
+
+	Type string   // the JSON schema type: number, integer, boolean, string, object, array
+	Keys []string // keys of a nested property inside the value of its top-level property
+
+	// Security gives the names of the endpoint's security schemes and their
+	// scheme (nosec, basic, bearer, …).
+	Security map[string]string
+
+	// Endpoint and Definition are the parts of the AID the property was read
+	// from, for fingerprints.
+	Endpoint   types.ISubmodelElement
+	Definition types.ISubmodelElement
+}
+
+// PropertyAt reads the property definition the target points to. It gives
+// ok false if the target is not an AID property definition, and an error if
+// it is one but can not be used.
+func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, ok bool, err error) {
+	if !IsAID(submodel) {
+		return nil, false, nil
+	}
+	element, ancestors, err := target.Resolve(submodel)
+	if err != nil {
+		return nil, false, err
+	}
+	// Interface / InteractionMetadata / properties / property (/ properties / nested)*
+	if len(ancestors) < 3 || aasutil.SemanticID(ancestors[0]) != interfaceID ||
+		!isNamed(ancestors[1], interactionID, "InteractionMetadata") || aasutil.IDShort(ancestors[2]) != "properties" {
+		return nil, false, nil
+	}
+	if aasutil.SemanticID(submodel) != semanticID12 {
+		return nil, true, fmt.Errorf("AID %s is not of version 1.2", submodel.ID())
+	}
+
+	top := element
+	var keys []string
+	if len(ancestors) > 3 {
+		top = ancestors[3]
+		for i := 5; i <= len(ancestors); i += 2 {
+			nested := element
+			if i < len(ancestors) {
+				nested = ancestors[i]
+			}
+			keys = append(keys, keyOf(nested))
+		}
+	}
+	if aasutil.SemanticID(top) != propertyDefID {
+		return nil, false, nil
+	}
+
+	itf := ancestors[0]
+	endpoint := aasutil.Child(aasutil.Children(itf), endpointID, "EndpointMetadata")
+	if endpoint == nil {
+		return nil, true, fmt.Errorf("interface %s has no EndpointMetadata", aasutil.IDShort(itf))
+	}
+	em := aasutil.Children(endpoint)
+	topChildren := aasutil.Children(top)
+	form := aasutil.Children(aasutil.Child(topChildren, "", "forms"))
+	if form == nil {
+		return nil, true, fmt.Errorf("property %s has no forms", aasutil.IDShort(top))
+	}
+
+	p = &Property{
+		AIDSubmodelID: submodel.ID(),
+		Interface:     aasutil.IDShort(itf),
+		Binding:       bindingOf(itf),
+		Base:          aasutil.PropertyValue(em, "", "base"),
+		Href:          aasutil.PropertyValue(form, "", "href"),
+		Method:        aasutil.PropertyValue(form, "", "htv_methodName"),
+		ContentType:   aasutil.PropertyValue(form, "", "contentType"),
+		Type:          aasutil.PropertyValue(aasutil.Children(element), "", "type"),
+		Keys:          keys,
+		Security:      securityOf(em),
+		Endpoint:      endpoint,
+		Definition:    top,
+	}
+	if p.ContentType == "" {
+		p.ContentType = aasutil.PropertyValue(em, "", "contentType")
+	}
+	if p.Method == "" {
+		p.Method = "GET"
+	}
+	switch aasutil.PropertyValue(form, "", "mqv_qos") {
+	case "1":
+		p.QoS = 1
+	case "2":
+		p.QoS = 2
+	}
+	if p.Binding == BindingHTTP {
+		base, err := url.Parse(p.Base)
+		if err != nil {
+			return nil, true, fmt.Errorf("base %q: %w", p.Base, err)
+		}
+		href, err := url.Parse(p.Href)
+		if err != nil {
+			return nil, true, fmt.Errorf("href %q: %w", p.Href, err)
+		}
+		p.Href = base.ResolveReference(href).String()
+	}
+	return p, true, nil
+}
+
+func isNamed(e types.ISubmodelElement, semanticID, idShort string) bool {
+	return aasutil.SemanticID(e) == semanticID || aasutil.IDShort(e) == idShort
+}
+
+// keyOf gives the key of a nested property: its "key", else its idShort.
+func keyOf(nested types.ISubmodelElement) string {
+	if k := aasutil.PropertyValue(aasutil.Children(nested), "", "key"); k != "" {
+		return k
+	}
+	return aasutil.IDShort(nested)
+}
+
+func bindingOf(itf types.ISubmodelElement) string {
+	for _, ref := range itf.SupplementalSemanticIDs() {
+		if len(ref.Keys()) == 0 {
+			continue
+		}
+		switch v := ref.Keys()[0].Value(); v {
+		case bindingHTTPID:
+			return BindingHTTP
+		case bindingMQTTID:
+			return BindingMQTT
+		case bindingModbusID:
+			return BindingModbus
+		case bindingOPCUAID:
+			return BindingOPCUA
+		case "https://www.w3.org/2019/wot/td":
+		default:
+			return v
+		}
+	}
+	return ""
+}
+
+// securityOf gives the schemes that EndpointMetadata/security refers to,
+// by name, with their scheme.
+func securityOf(endpoint []types.ISubmodelElement) map[string]string {
+	defs := aasutil.Children(aasutil.Child(endpoint, "", "securityDefinitions"))
+	result := map[string]string{}
+	for _, e := range aasutil.Children(aasutil.Child(endpoint, "", "security")) {
+		ref, ok := e.(types.IReferenceElement)
+		if !ok || ref.Value() == nil || len(ref.Value().Keys()) == 0 {
+			continue
+		}
+		keys := ref.Value().Keys()
+		name := keys[len(keys)-1].Value()
+		result[name] = aasutil.PropertyValue(aasutil.Children(aasutil.Child(defs, "", name)), "", "scheme")
+	}
+	return result
+}

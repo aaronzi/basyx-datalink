@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+#
+# SPDX-License-Identifier: MIT
+
+# The PM-200 demo of BaSyx Studio's asset interfaces app, run by DataLink:
+#
+#   docker compose --file examples/pm-200/docker-compose.yml up --build
+#
+# BaSyx Go serves the demo shell at http://localhost:18181. The simulator
+# stands in for the power meter: its REST API (basic auth) is
+# pm-200.local:8080, and it publishes to Mosquitto at broker.local:1883, the
+# addresses in the demo's AID. All credentials here are test-only values.
+
+name: datalink-pm-200
+
+x-basyx-env: &basyx-env
+  SERVER_PORT: "5004"
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: basyx
+  POSTGRES_PASSWORD: basyx
+  POSTGRES_DBNAME: basyx
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: basyx
+      POSTGRES_PASSWORD: basyx
+      POSTGRES_DB: basyx
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U basyx"]
+      interval: 2s
+      retries: 30
+
+  basyx-schema:
+    image: eclipsebasyx/basyxconfigurationservice-go:SNAPSHOT
+    pull_policy: always
+    environment:
+      <<: *basyx-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  basyx:
+    image: eclipsebasyx/aasenvironment-go:SNAPSHOT
+    pull_policy: always
+    command: ["/app/aasenvironmentservice"]
+    environment:
+      <<: *basyx-env
+      ABAC_ENABLED: "false"
+      GENERAL_AAS_PRECONFIG_PATHS: /app/preconfiguration
+      GENERAL_EXTERNALURL: http://localhost:18181
+    ports:
+      - "127.0.0.1:18181:5004"
+    volumes:
+      - ../../testdata/pm-200.json:/app/preconfiguration/pm-200.json:ro
+    depends_on:
+      basyx-schema:
+        condition: service_completed_successfully
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    networks:
+      default:
+        aliases: [broker.local]
+
+  simulator:
+    build:
+      context: ../..
+      dockerfile: examples/pm-200/simulator/Dockerfile
+    environment:
+      PM200_USER: meter
+      PM200_PASSWORD: pm200-demo
+      MQTT_BROKER: broker.local:1883
+    networks:
+      default:
+        aliases: [pm-200.local]
+    depends_on:
+      - mosquitto
+
+  datalink:
+    build:
+      context: ../..
+    command: ["-config", "/etc/datalink/datalink.yaml"]
+    environment:
+      PM200_USER: meter
+      PM200_PASSWORD: pm200-demo
+    volumes:
+      - ./datalink.yaml:/etc/datalink/datalink.yaml:ro
+    depends_on:
+      - basyx
+      - simulator

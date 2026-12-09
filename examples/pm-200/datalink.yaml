@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+#
+# SPDX-License-Identifier: MIT
+
+# DataLink's configuration for the PM-200 demo. The mappings themselves are
+# in the AIMC submodel of the demo shell.
+aas:
+  submodelRepository: http://basyx:5004
+
+allowlist:
+  - host: pm-200.local
+    ports: [8080]
+  - host: broker.local
+    ports: [1883]
+
+credentials:
+  - aid: urn:studio:test:sm:asset-interfaces:aid
+    interface: InterfaceHTTP
+    scheme: basic_sc
+    origin: http://pm-200.local:8080
+    username: { env: PM200_USER }
+    password: { env: PM200_PASSWORD }
+
+events:
+  resync: 15s

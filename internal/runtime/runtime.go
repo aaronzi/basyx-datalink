@@ -1,0 +1,249 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+// Package runtime runs plans: one runner per plan that reads its sources,
+// evaluates the mapping whenever a value arrives, and hands the results to
+// the writer; and a supervisor that starts and stops runners by fingerprint.
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"sync"
+	"time"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+// Sources reads the sources of plans (the endpoint pool).
+type Sources interface {
+	Read(ctx context.Context, src plan.Source) (any, error)
+	Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error)
+}
+
+// Sinks writes the results of plans (the writer).
+type Sinks interface {
+	Write(planID string, sink plan.Sink, value any) error
+	Forget(planID string)
+}
+
+type update struct {
+	source string
+	value  any
+	err    error
+}
+
+// Runner runs one plan.
+type Runner struct {
+	plan    plan.Plan
+	sources Sources
+	sinks   Sinks
+	log     *slog.Logger
+	updates chan update
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+// Start starts a runner for the plan.
+func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, log *slog.Logger) *Runner {
+	ctx, cancel := context.WithCancel(parent)
+	r := &Runner{
+		plan: p, sources: sources, sinks: sinks,
+		log:     log.With("plan", p.ID),
+		updates: make(chan update, 64),
+		cancel:  cancel,
+		done:    make(chan struct{}),
+	}
+	go r.run(ctx)
+	return r
+}
+
+// Stop stops the runner and waits for it.
+func (r *Runner) Stop() {
+	r.cancel()
+	<-r.done
+	r.sinks.Forget(r.plan.ID)
+}
+
+func (r *Runner) send(ctx context.Context, u update) {
+	select {
+	case r.updates <- u:
+	case <-ctx.Done():
+	}
+}
+
+func (r *Runner) run(ctx context.Context) {
+	defer close(r.done)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for _, src := range r.plan.Sources {
+		if src.Interval > 0 {
+			wg.Go(func() { r.poll(ctx, src) })
+			continue
+		}
+		stop, err := r.sources.Subscribe(ctx, src, func(v any, err error) {
+			r.send(ctx, update{source: src.ID, value: v, err: err})
+		})
+		if err != nil {
+			r.send(ctx, update{source: src.ID, err: err})
+			continue
+		}
+		defer stop()
+	}
+
+	r.log.Info("plan started", "sources", len(r.plan.Sources), "sinks", len(r.plan.Sinks))
+	values := map[string]any{}
+	stale := map[string]error{}
+	state := ""
+	setState := func(s string, args ...any) {
+		if s != state {
+			state = s
+			r.log.Info("plan "+s, args...)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			r.log.Info("plan stopped")
+			return
+		case u := <-r.updates:
+			apply(u, values, stale)
+		}
+		// Fold values that arrived meanwhile into one evaluation.
+		for drained := false; !drained; {
+			select {
+			case u := <-r.updates:
+				apply(u, values, stale)
+			default:
+				drained = true
+			}
+		}
+		if len(stale) > 0 {
+			for id, err := range stale {
+				setState("degraded", "source", id, "error", err)
+				break
+			}
+			continue
+		}
+		if len(values) < len(r.plan.Sources) {
+			continue
+		}
+		if err := r.evaluate(ctx, values); err != nil {
+			setState("failing", "error", err)
+			continue
+		}
+		setState("running")
+	}
+}
+
+func apply(u update, values map[string]any, stale map[string]error) {
+	if u.err != nil {
+		stale[u.source] = u.err
+		return
+	}
+	delete(stale, u.source)
+	values[u.source] = u.value
+}
+
+func (r *Runner) poll(ctx context.Context, src plan.Source) {
+	ticker := time.NewTicker(src.Interval)
+	defer ticker.Stop()
+	for {
+		v, err := r.sources.Read(ctx, src)
+		if ctx.Err() != nil {
+			return
+		}
+		r.send(ctx, update{source: src.ID, value: v, err: err})
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// evaluate runs the mapping on the current values and queues the results.
+func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
+	results := values
+	if r.plan.Script != nil {
+		var err error
+		if results, err = r.plan.Script.Run(ctx, maps.Clone(values)); err != nil {
+			return err
+		}
+		for id := range results {
+			if !r.hasSink(id) {
+				return fmt.Errorf("aimc_main returned %q, which is no SinkId", id)
+			}
+		}
+	}
+	for _, sink := range r.plan.Sinks {
+		v, ok := results[sink.ID]
+		if !ok {
+			continue // not written in this evaluation
+		}
+		if err := r.sinks.Write(r.plan.ID, sink, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runner) hasSink(id string) bool {
+	for _, s := range r.plan.Sinks {
+		if s.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Supervisor keeps one runner per valid plan.
+type Supervisor struct {
+	sources Sources
+	sinks   Sinks
+	log     *slog.Logger
+	runners map[string]*Runner // by fingerprint
+	invalid map[string]bool    // fingerprints of invalid plans already reported
+}
+
+// NewSupervisor creates a supervisor.
+func NewSupervisor(sources Sources, sinks Sinks, log *slog.Logger) *Supervisor {
+	return &Supervisor{sources: sources, sinks: sinks, log: log, runners: map[string]*Runner{}, invalid: map[string]bool{}}
+}
+
+// Apply makes the running plans the valid ones of plans: plans with an
+// unchanged fingerprint keep running, others start or stop.
+func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
+	want := map[string]plan.Plan{}
+	invalid := map[string]bool{}
+	for _, p := range plans {
+		if len(p.Findings) > 0 {
+			if !s.invalid[p.Fingerprint] {
+				s.log.Warn("plan is invalid and does not run", "plan", p.ID, "findings", p.Findings)
+			}
+			invalid[p.Fingerprint] = true
+			continue
+		}
+		want[p.Fingerprint] = p
+	}
+	s.invalid = invalid
+	for fp, r := range s.runners {
+		if _, ok := want[fp]; !ok {
+			r.Stop()
+			delete(s.runners, fp)
+		}
+	}
+	for fp, p := range want {
+		if _, ok := s.runners[fp]; !ok {
+			s.runners[fp] = Start(ctx, p, s.sources, s.sinks, s.log)
+		}
+	}
+}
+
+// StopAll stops every runner.
+func (s *Supervisor) StopAll() {
+	s.Apply(context.Background(), nil)
+}

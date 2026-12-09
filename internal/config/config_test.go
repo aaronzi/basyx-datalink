@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	err := os.WriteFile(path, []byte(`
+aas:
+  submodelRepository: http://localhost:8081
+polling:
+  default: 5s
+allowlist:
+  - 10.20.0.0/16
+  - host: broker.local
+    ports: [1883]
+credentials:
+  - aid: urn:aid
+    interface: InterfaceHTTP
+    scheme: basic_sc
+    origin: http://pm-200.local:8080
+    username: { env: PM200_USER }
+    password: { file: /run/secrets/pm200 }
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATALINK_POLLING_DEFAULT", "7s")
+	t.Setenv("DATALINK_LUA_CALLSTACKSIZE", "64")
+
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Polling.Default != 7*time.Second || c.Polling.Minimum != 100*time.Millisecond || c.Lua.CallStackSize != 64 {
+		t.Fatalf("got %+v", c)
+	}
+	if len(c.Allowlist) != 2 || c.Allowlist[1].Host != "broker.local" || c.Credentials[0].Password.File != "/run/secrets/pm200" {
+		t.Fatalf("got %+v %+v", c.Allowlist, c.Credentials)
+	}
+}
+
+func TestUnknownSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	if err := os.WriteFile(path, []byte("aas:\n  submodelRepositroy: http://x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("a misspelled setting was accepted")
+	}
+}
