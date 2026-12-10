@@ -25,15 +25,18 @@ these choices start as a change of the design document.
 
 ## Running the Checks Locally
 
-Once the first code is merged, run the same checks as CI:
+Run the same checks as CI:
 
 ```bash
 gofmt -l .
 go vet ./...
-go test ./...
+go test -race ./...
+golangci-lint run
+govulncheck ./...
 ```
 
-`gofmt` should print nothing.
+`gofmt` should print nothing. The CI workflow pins the versions of
+golangci-lint and govulncheck.
 
 ## Licensing
 

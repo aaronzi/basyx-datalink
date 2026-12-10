@@ -1,0 +1,317 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+// Package aid reads the property definitions of an Asset Interfaces
+// Description (IDTA 02017) 1.2: the binding, the endpoint, the form and the
+// security of a property that a mapping uses as a source.
+package aid
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasutil"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
+)
+
+const (
+	semanticPrefix  = "https://admin-shell.io/idta/AssetInterfacesDescription/"
+	semanticID12    = semanticPrefix + "1/2/Submodel"
+	interfaceID     = semanticPrefix + "1/0/Interface"
+	endpointID      = semanticPrefix + "1/0/EndpointMetadata"
+	interactionID   = semanticPrefix + "1/0/InteractionMetadata"
+	propertyDefID   = semanticPrefix + "1/0/PropertyDefinition"
+	bindingHTTPID   = "http://www.w3.org/2011/http"
+	bindingMQTTID   = "http://www.w3.org/2011/mqtt"
+	bindingModbusID = "http://www.w3.org/2011/modbus"
+	bindingOPCUAID  = "http://opcfoundation.org/UA/WoT-Binding/"
+)
+
+// The bindings DataLink knows.
+const (
+	BindingHTTP   = "http"
+	BindingMQTT   = "mqtt"
+	BindingModbus = "modbus"
+	BindingOPCUA  = "opcua"
+)
+
+// IsAID tells whether the submodel is an AID of any version.
+func IsAID(submodel types.ISubmodel) bool {
+	return strings.HasPrefix(aasutil.SemanticID(submodel), semanticPrefix)
+}
+
+// Property is a property definition of an AID with everything needed to
+// read it from the asset.
+type Property struct {
+	AIDSubmodelID string
+	Interface     string // idShort of the interface
+	Binding       string // one of the Binding constants, or the semantic ID of another binding
+
+	// Base is the endpoint's base URL, such as http://pm-200.local:8080/api/
+	// or mqtt://broker.local:1883.
+	Base string
+	// Href is the form's target. For HTTP it is resolved against Base and has
+	// Base's origin; for MQTT it is the topic, without wildcards.
+	Href        string
+	Method      string // htv_methodName, for HTTP
+	ContentType string // of the form, else of the endpoint
+	QoS         byte   // mqv_qos, for MQTT
+
+	Type string   // the JSON schema type: number, integer, boolean, string, object, array
+	Keys []string // keys of a nested property inside the value of its top-level property
+
+	// Security gives the names of the security schemes that apply, the
+	// form's if it names any, else the endpoint's, with their scheme (nosec,
+	// basic, bearer, …).
+	Security map[string]string
+
+	// Endpoint and Definition are the parts of the AID the property was read
+	// from, for fingerprints.
+	Endpoint   types.ISubmodelElement
+	Definition types.ISubmodelElement
+}
+
+// PropertyAt reads the property definition the target points to. It gives
+// ok false if the target is not an AID property definition, and an error if
+// it is one but can not be used.
+func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, ok bool, err error) {
+	if !IsAID(submodel) {
+		return nil, false, nil
+	}
+	element, ancestors, err := target.Resolve(submodel)
+	if err != nil {
+		return nil, false, err
+	}
+	// Interface / InteractionMetadata / properties / property (/ properties / nested)*
+	if len(ancestors) < 3 || len(ancestors)%2 == 0 || aasutil.SemanticID(ancestors[0]) != interfaceID ||
+		!isNamed(ancestors[1], interactionID, "InteractionMetadata") || aasutil.IDShort(ancestors[2]) != "properties" {
+		return nil, false, nil
+	}
+	for i := 4; i < len(ancestors); i += 2 {
+		if aasutil.IDShort(ancestors[i]) != "properties" {
+			return nil, false, nil
+		}
+	}
+	if aasutil.SemanticID(submodel) != semanticID12 {
+		return nil, true, fmt.Errorf("AID %s is not of version 1.2", submodel.ID())
+	}
+
+	top := element
+	var keys []string
+	if len(ancestors) > 3 {
+		top = ancestors[3]
+		for i := 5; i <= len(ancestors); i += 2 {
+			nested := element
+			if i < len(ancestors) {
+				nested = ancestors[i]
+			}
+			keys = append(keys, keyOf(nested))
+		}
+	}
+	if aasutil.SemanticID(top) != propertyDefID {
+		return nil, false, nil
+	}
+
+	itf := ancestors[0]
+	endpoint := aasutil.Child(aasutil.Children(itf), endpointID, "EndpointMetadata")
+	if endpoint == nil {
+		return nil, true, fmt.Errorf("interface %s has no EndpointMetadata", aasutil.IDShort(itf))
+	}
+	em := aasutil.Children(endpoint)
+	topChildren := aasutil.Children(top)
+	form := aasutil.Children(aasutil.Child(topChildren, "", "forms"))
+	if form == nil {
+		return nil, true, fmt.Errorf("property %s has no forms", aasutil.IDShort(top))
+	}
+
+	p = &Property{
+		AIDSubmodelID: submodel.ID(),
+		Interface:     aasutil.IDShort(itf),
+		Binding:       bindingOf(itf),
+		Base:          aasutil.PropertyValue(em, "", "base"),
+		Href:          aasutil.PropertyValue(form, "", "href"),
+		Method:        aasutil.PropertyValue(form, "", "htv_methodName"),
+		ContentType:   aasutil.PropertyValue(form, "", "contentType"),
+		Type:          aasutil.PropertyValue(aasutil.Children(element), "", "type"),
+		Keys:          keys,
+		Endpoint:      endpoint,
+		Definition:    top,
+	}
+	if p.Security, err = securityOf(em, form); err != nil {
+		return nil, true, err
+	}
+	if p.ContentType == "" {
+		p.ContentType = aasutil.PropertyValue(em, "", "contentType")
+	}
+	if p.Method == "" {
+		p.Method = "GET"
+	}
+	switch aasutil.PropertyValue(form, "", "mqv_qos") {
+	case "1":
+		p.QoS = 1
+	case "2":
+		p.QoS = 2
+	}
+	// base is optional in AID 1.2; then the href is absolute.
+	if href, err := url.Parse(p.Href); p.Base == "" && err == nil && href.IsAbs() && href.Host != "" {
+		p.Base = href.Scheme + "://" + href.Host + "/"
+	}
+	switch p.Binding {
+	case BindingHTTP:
+		if len(aasutil.Children(aasutil.Child(form, "", "htv_headers"))) > 0 {
+			return nil, true, fmt.Errorf("htv_headers is not supported yet")
+		}
+		err = p.resolveHTTP()
+	case BindingMQTT:
+		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"))
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	return p, true, nil
+}
+
+// resolveHTTP resolves the href against the base. The href must stay at the
+// base's origin, since the endpoint's credential is bound to that origin, and
+// reading a property is a GET.
+func (p *Property) resolveHTTP() error {
+	if p.Method != "GET" {
+		return fmt.Errorf("htv_methodName %s: a property is read with GET", p.Method)
+	}
+	if p.Href == "" { // it would resolve to the base itself
+		return fmt.Errorf("the form has no href")
+	}
+	base, err := baseURL(p.Base, "http", "https")
+	if err != nil {
+		return err
+	}
+	href, err := url.Parse(p.Href)
+	if err != nil {
+		return fmt.Errorf("href %q: %w", p.Href, err)
+	}
+	resolved := base.ResolveReference(href)
+	if secrets.Origin(resolved.String()) != secrets.Origin(base.String()) {
+		return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
+	}
+	p.Href = resolved.String()
+	return nil
+}
+
+// resolveMQTT reads the topic from the href. An absolute href must name the
+// base's broker. Wildcards are refused: values are delivered by exact topic.
+func (p *Property) resolveMQTT(controlPacket string) error {
+	if controlPacket != "" && controlPacket != "subscribe" {
+		return fmt.Errorf("mqv_controlPacket %s: a property is read with subscribe", controlPacket)
+	}
+	base, err := baseURL(p.Base, "mqtt", "tcp")
+	if err != nil {
+		return err
+	}
+	if t, err := url.Parse(p.Href); err == nil && t.IsAbs() {
+		// mqtt and tcp both mean MQTT on port 1883 by default.
+		broker := func(u url.URL) string { u.Scheme = "mqtt"; return secrets.Origin(u.String()) }
+		if t.Scheme != "mqtt" && t.Scheme != "tcp" || broker(*t) != broker(*base) {
+			return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
+		}
+		p.Href = t.Path
+	}
+	// The href is a path under the base, which for MQTT is the topic: a
+	// relative "/a/b" and an absolute "mqtt://broker/a/b" both mean "a/b".
+	p.Href = strings.TrimPrefix(p.Href, "/")
+	if p.Href == "" || strings.ContainsAny(p.Href, "+#\x00") {
+		return fmt.Errorf("topic %q must be a topic name without wildcards", p.Href)
+	}
+	return nil
+}
+
+// baseURL parses the endpoint's base, which must have one of the schemes
+// and a host.
+func baseURL(base string, schemes ...string) (*url.URL, error) {
+	if base == "" {
+		return nil, fmt.Errorf("the interface has no base, and the href is not an absolute URL")
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, fmt.Errorf("base %q: %w", base, err)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("base %q has no host", base)
+	}
+	for _, s := range schemes {
+		if strings.EqualFold(u.Scheme, s) {
+			return u, nil
+		}
+	}
+	return nil, fmt.Errorf("base %q: the scheme %s is not supported yet for this binding", base, u.Scheme)
+}
+
+func isNamed(e types.ISubmodelElement, semanticID, idShort string) bool {
+	return aasutil.SemanticID(e) == semanticID || aasutil.IDShort(e) == idShort
+}
+
+// keyOf gives the key of a nested property: its "key", else its idShort.
+func keyOf(nested types.ISubmodelElement) string {
+	if k := aasutil.PropertyValue(aasutil.Children(nested), "", "key"); k != "" {
+		return k
+	}
+	return aasutil.IDShort(nested)
+}
+
+func bindingOf(itf types.ISubmodelElement) string {
+	for _, ref := range itf.SupplementalSemanticIDs() {
+		if len(ref.Keys()) == 0 {
+			continue
+		}
+		switch v := ref.Keys()[0].Value(); v {
+		case bindingHTTPID:
+			return BindingHTTP
+		case bindingMQTTID:
+			return BindingMQTT
+		case bindingModbusID:
+			return BindingModbus
+		case bindingOPCUAID:
+			return BindingOPCUA
+		case "https://www.w3.org/2019/wot/td":
+		default:
+			return v
+		}
+	}
+	return ""
+}
+
+// securityOf gives the schemes that the form's security refers to, or if
+// it refers to none EndpointMetadata/security, by name, with their scheme
+// from the endpoint's securityDefinitions. In WoT, a form's security
+// replaces the endpoint's, and security is required.
+func securityOf(endpoint, form []types.ISubmodelElement) (map[string]string, error) {
+	defs := aasutil.Children(aasutil.Child(endpoint, "", "securityDefinitions"))
+	names := func(list []types.ISubmodelElement) (names []string) {
+		for _, e := range list {
+			if ref, ok := e.(types.IReferenceElement); ok && ref.Value() != nil && len(ref.Value().Keys()) > 0 {
+				keys := ref.Value().Keys()
+				names = append(names, keys[len(keys)-1].Value())
+			}
+		}
+		return names
+	}
+	// The AID template has a security entry without a reference in each form.
+	refs := names(aasutil.Children(aasutil.Child(form, "", "security")))
+	if len(refs) == 0 {
+		refs = names(aasutil.Children(aasutil.Child(endpoint, "", "security")))
+	}
+	if len(refs) == 0 {
+		return nil, fmt.Errorf("security refers to no security scheme")
+	}
+	result := map[string]string{}
+	for _, name := range refs {
+		def := aasutil.Child(defs, "", name)
+		if def == nil {
+			return nil, fmt.Errorf("security scheme %s is not in securityDefinitions", name)
+		}
+		result[name] = aasutil.PropertyValue(aasutil.Children(def), "", "scheme")
+	}
+	return result, nil
+}

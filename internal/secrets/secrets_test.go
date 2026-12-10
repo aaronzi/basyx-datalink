@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package secrets
+
+import "testing"
+
+func TestBasic(t *testing.T) {
+	t.Setenv("TEST_USER", "meter")
+	t.Setenv("TEST_PASSWORD", "secret")
+	store := Store{{
+		AID: "urn:aid", Interface: "InterfaceHTTP", Scheme: "basic_sc", Origin: "http://PM-200.local:8080",
+		Username: Secret{Env: "TEST_USER"}, Password: Secret{Env: "TEST_PASSWORD"},
+	}}
+
+	user, password, err := store.Basic("urn:aid", "InterfaceHTTP", "basic_sc", "http://pm-200.local:8080/api/")
+	if err != nil || user != "meter" || password != "secret" {
+		t.Fatalf("got %q %q %v", user, password, err)
+	}
+	for _, base := range []string{"http://attacker.example:8080/api/", "https://pm-200.local:8080/api/", "http://pm-200.local/api/"} {
+		if _, _, err := store.Basic("urn:aid", "InterfaceHTTP", "basic_sc", base); err == nil {
+			t.Errorf("%s: the credential was given to another origin", base)
+		}
+	}
+	if _, _, err := store.Basic("urn:other", "InterfaceHTTP", "basic_sc", "http://pm-200.local:8080/"); err == nil {
+		t.Error("the credential was given to another AID")
+	}
+}
+
+func TestDefaultPorts(t *testing.T) {
+	for a, b := range map[string]string{
+		"http://h":         "http://h:80/api",
+		"https://H:443":    "https://h/",
+		"mqtt://broker":    "mqtt://broker:1883",
+		"http://[::1]:80/": "http://[::1]",
+	} {
+		if Origin(a) != Origin(b) {
+			t.Errorf("%s and %s differ: %s, %s", a, b, Origin(a), Origin(b))
+		}
+	}
+	if Origin("http://h:8080") == Origin("http://h") {
+		t.Error("another port matches")
+	}
+	for _, bad := range []string{"pm-200.local:8080", "http://h/api", "ftp://h", "http://u:p@h"} {
+		if CheckOrigin(bad) == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

@@ -61,9 +61,15 @@ Goals:
   and only the affected mappings restart.
 * One static binary, stateless replicas, no database of its own.
 
+Goals after the MVP:
+
+* Writing from the AAS back to the asset: AAS to HTTP, MQTT and the other
+  bindings, with AID properties and actions as sinks. #1 lists this as a
+  non-goal. It needs its own design for which values may be written, by
+  whom, and how a write that the device refuses is reported.
+
 Non-goals (in line with #1):
 
-* Writing from the AAS back to the asset (AID actions).
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
@@ -198,14 +204,29 @@ Patch versions such as 2.0.1 share it.
   the registries, so the filter runs in DataLink. Submodel descriptors are
   deduplicated by submodel ID, since a submodel can be registered on its own
   and referenced by several shells.
-* With one repository, DataLink calls `GetAllSubmodels` with the semantic ID
-  filter. This is the setup of the spike and of small installations.
+* With one repository, DataLink calls `GetAllSubmodelsReference` with the
+  semantic ID filter and `GetSubmodelByID` for each result. This is the setup of the spike and of small installations.
 
 Endpoints from descriptors are content. DataLink calls them only if their
 origin is in `aas.origins`, and its AAS credentials go only to those origins.
 
 AIMC submodels with the semantic ID of 1.0 are reported in the status as
-unsupported and not run.
+unsupported and not run. Until the status exists, DataLink logs each of them
+once, the same way as an invalid mapping.
+
+DataLink lists the AIMC submodels as references (`GetAllSubmodelsReference`)
+and reads each one with `GetSubmodelByID`, so that one submodel that does not
+deserialize fails only its own mappings, not the listing. A submodel that the
+repository refuses (403, 404, a body that does not deserialize) is an error
+of the mappings that reference it. Only a failed connection, a server error,
+a 401 or 407 for DataLink's own identity, a 408 or a 429 fail the whole
+discovery, which leaves running plans as they are and is retried with backoff
+from one second up to `events.resync`. So does a discovery that takes longer
+than `events.resync`, such as a listing whose pages do not end. AIMC
+submodels are read with `extent=withBlobValue`, also when another AIMC
+references one; all other submodels without Blob values, since sink and
+source submodels can hold large Blobs. Each referenced submodel is read once
+per resync.
 
 ### Parsing
 
@@ -242,14 +263,32 @@ For a device source, the compiler takes from the AID:
 * the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
   Modbus or OPC UA; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
-  entries of `securityDefinitions`,
+  entries of `securityDefinitions`. A form's own `security` replaces the
+  endpoint's, as in WoT, if it refers to a scheme; the AID template has an
+  entry without a reference in each form. Security that refers to no scheme,
+  or to one that is not in `securityDefinitions`, gives an invalid mapping.
+  The `base` of HTTP must be `http` or `https`, and of MQTT `mqtt` or
+  `tcp`, with a host; MQTT over TLS or WebSocket is not supported yet.
+  `base` is optional in AID 1.2, and Studio leaves it out when none is
+  given. Then the `href` must be absolute, and its origin is the base,
 * the property's `type`, `unit` and `observable`, and its `forms` with
   `href`, `contentType` and the binding's terms (`htv_*`, `mqv_*`, `modv_*`,
-  and the OPC UA node ID form).
+  and the OPC UA node ID form). `htv_headers` is not sent yet, so a form
+  with headers gives an invalid mapping rather than requests without them.
 
 A nested property (one under `properties` of an object property) has no
 forms of its own. DataLink reads the top-level property with its form and
-takes the nested value out of the result by its keys.
+takes the nested value out of the result by its keys. Any other element below
+a property definition, such as its `title`, is an AAS source.
+
+The form must read the property: an HTTP form with `htv_methodName` other
+than `GET`, or an MQTT form with `mqv_controlPacket` other than `subscribe`,
+gives an invalid mapping. An HTTP `href` is resolved against `base` and must
+keep its origin; origins are compared without default ports. An MQTT `href`
+is the topic name without one leading `/`, as in Studio, so `/a/b` and
+`mqtt://broker/a/b` both mean `a/b`. An absolute one must name the broker of
+`base`. Topic filters with `+` or `#` give an invalid
+mapping, since values are delivered by topic name.
 
 ### Plans and Fingerprints
 
@@ -280,8 +319,18 @@ Each plan has one runner, a goroutine that owns the plan's state:
 * the status (see [Errors and Status](#errors-and-status)).
 
 Sources deliver values to the runner over a channel. The runner evaluates the
-mapping when a value arrives and every source has a value, as AIMC 2.0
-re-evaluates the whole configuration on any change. Evaluations of one plan
+mapping when a value arrives, with the sources that have a fresh value, as
+AIMC 2.0 re-evaluates the whole configuration on any change. A source
+without a value yet, such as an MQTT topic without a retained message or an
+AAS Property without a value, or a failing one is left out (nil in Lua). So one source does not hold back the
+outputs that do not need it: Studio's block editor writes each output only
+when the sources it needs have a value, and without a transformation each
+source/sink pair is written on its own. A hand-written transformation that
+reads a missing source gets nil; if it then raises an error, as the
+transformations of Studio's demo do, the runner reports no error and writes
+nothing until every source has a fresh value, as if it had waited for them.
+Every other error, such as the time limit, an unknown `SinkId` or a value
+that does not fit its sink, makes the plan failing. Evaluations of one plan
 never overlap. Values that arrive during an evaluation are folded into one
 next evaluation with the newest value of each source, so a fast source can
 not build up a queue.
@@ -312,16 +361,27 @@ fallback exists.
 One scheduler serves all polled sources. Polls of the same request (the same
 endpoint, form and credential) that fall due in the same tick are sent once
 and fanned out to every runner that asked for them. This matters when many
-mappings read the same HTTP resource or Modbus registers.
+mappings read the same HTTP resource or Modbus registers. In the spike each
+runner still polls its own sources; the scheduler comes with Modbus in
+milestone 2.
+
+A pushed source whose subscription fails, such as before a secret file is
+mounted, is subscribed again with backoff from one second to 30 seconds. A
+topic the broker refuses is tried again after 30 seconds, with at most one
+pending retry per topic, also across reconnections, and not after its last
+plan stopped.
 
 ### Endpoint Pool
 
 Connections belong to the endpoint pool, not to runners. The pool keys them by
 binding, address and credential, and counts the plans that use them:
 
-* HTTP: one `*http.Client` per credential, with keep-alive.
-* MQTT: one client per broker and credential. Subscriptions of all plans are
-  multiplexed on it, and a topic is unsubscribed when its last plan stops.
+* HTTP: one `*http.Client` with keep-alive. The credential is read and set
+  on each request.
+* MQTT: one client per broker and credential binding (AID, interface and
+  scheme), or one per broker for `nosec`. It reads its binding's secret on
+  each connection attempt. Subscriptions of all plans are multiplexed on it,
+  and a topic is unsubscribed when its last plan stops.
 * Modbus TCP: one connection per host, port and unit. Requests on it are
   serialized, as most devices handle one request at a time.
 * OPC UA: one session per endpoint and credential, with one subscription that
@@ -332,17 +392,27 @@ A connection is closed when its last plan stops. Reconnects use exponential
 backoff with jitter. Each endpoint has a circuit breaker: after consecutive
 failures it fails fast for the backoff period instead of letting every poll
 wait for a timeout, and the plans that use it report the endpoint's error.
+The circuit breakers come in milestone 2, together with the scheduler.
+
+Values reach a runner without waiting for it: the runner keeps the newest
+value per source and evaluates when it is free. A busy plan therefore never
+holds up an MQTT connection that other plans share. DataLink asks MQTT 5
+brokers for packets of at most 1 MiB plus headers (`Maximum Packet Size`),
+since paho reads a whole packet before handing it over.
 
 ### Decoding Values
 
 A device value is decoded by the form's `contentType` (or the endpoint's) and
-the property's `type`:
+the property's `type`. Only if the AID names no content type, DataLink uses
+the one of the response or MQTT message, else JSON:
 
 * `application/json`: the payload is parsed as JSON. A property of type
   `object` or `array` becomes a Lua table; nested properties are taken out by
   key.
 * `text/plain`: the payload is parsed according to `type` (`number`,
   `integer`, `boolean`, `string`).
+* Numbers are float64, so an `integer` beyond 2^53 - 1 is an error rather
+  than a rounded value, as in the AAS client.
 * Modbus: registers are decoded by `modv_type` and the byte and word order
   terms.
 * OPC UA: the variant is converted to the closest of the above.
@@ -375,15 +445,62 @@ The sandbox:
   (`LState.SetContext`), so an endless loop ends with an error.
 * `callStackSize` and `registryMaxSize` bound the call depth and the value
   stack.
+* The VM checks the context between Lua instructions, not inside the Go
+  functions of the libraries. The functions that can run long in one call
+  are replaced. `string.rep`, `string.gsub`, `string.format` and
+  `table.concat` create at most 1 MiB. `find`, `match`, `gmatch` and `gsub`
+  run on a copy of gopher-lua's pattern matcher (`internal/luasandbox/pm`,
+  MIT) that counts its steps, including each class of a set a character is
+  compared with, and stops a call after 10^7 of them, about 50 ms, at a
+  recursion depth of 200,000, or at the time limit. They refuse patterns
+  longer than 4 KiB or with more than 32 captures, since gopher-lua parses
+  captures by recursion, `%f`, which gopher-lua reads as the letter f rather
+  than as a frontier, and a pattern that ends in `%`. `gmatch` finds one
+  match per step of the loop, and `^` is no anchor there, as in Lua 5.1.
+  `find`, `match`, `gmatch`, `gsub` per replacement, `string.format` per
+  directive and `table.sort` per comparison also check the time limit,
+  since a Go function as the replacement, the comparator or `__tostring`,
+  such as `table.sort(t, string.upper)`, runs without the VM.
+* DataLink's `gsub` is linear and follows Lua 5.1: a count below 1 replaces
+  nothing, and a number is accepted as the replacement. gopher-lua's copies
+  the whole string for every match. DataLink's `string.format` formats each
+  directive as Lua 5.1 does: numeric strings are numbers, `%d` truncates,
+  `%x` of a negative number is its two's complement, `%g` has six digits,
+  and `%c` is one byte. As in Lua 5.4 and so in Studio's preview, an
+  integer directive with NaN, an infinity or a number out of range is an
+  error; Go would write a value that depends on the CPU. Unlike Lua 5.4,
+  `%o`, `%u`, `%x` and `%X` also accept 2^63 up to 2^64, as Lua 5.1 does.
+  It accepts only Lua 5.1's directives, with at most two digits of width
+  and of precision, and needs an argument for each.
+  gopher-lua hands the format to Go's `fmt`, which also takes argument
+  indexes, `*` and verbs such as `%v`, and formats a string given for `%f`
+  as `%!f(string=…)`.
+* The library writes numbers with `%.14g` as Lua 5.1 does, so `0.1 + 0.2`
+  gives `0.3`, as in Studio's preview: `tostring`, `%s` and `%q`, `gsub`,
+  `table.concat`, and a number given to a string function for a string.
+  Inside the VM, `..` still writes all digits (`0.30000000000000004`); that
+  can only change in gopher-lua.
+* The registry grows by 4096 slots at a time; gopher-lua's default of 32
+  copies it on every step, which costs quadratic time up to
+  `registryMaxSize`.
+* A transformation longer than 64 KiB is an error of the mapping, since
+  gopher-lua's parser and compiler recurse once per nesting level.
+* If an evaluation still has not returned after twice `lua.timeout`, the
+  runner stops waiting for it. The plan is failing, and its next evaluation
+  fails until the earlier one has returned, so a plan holds at most one such
+  goroutine. Stopping a plan and shutting down never wait for Lua.
 
 gopher-lua has no limit on the memory of tables and strings that a script
-allocates. The timeout bounds how much it can allocate, but not tightly. See
-[Open Questions](#open-questions).
+allocates. A loop of `s = s .. s` or `table.concat` over many large strings
+reaches gigabytes within the timeout. See [Open Questions](#open-questions).
 
 The runner calls `aimc_main(sources)` with a table keyed by `SourceId` and
-expects a table keyed by `SinkId`. A missing key means the sink is not
+expects a table keyed by `SinkId`, whose values are numbers, booleans or
+strings, since sinks are Properties. A missing key means the sink is not
 written in this evaluation. A key that is not a `SinkId`, a result that is not
-a table, NaN or an infinite number is an error of the mapping.
+a table, a table as a value, NaN or an infinite number is an error of the
+mapping. So is a value that does not fit its sink, and then no sink of the
+evaluation is written, whatever the order of the sinks.
 
 ## Writing Values
 
@@ -391,7 +508,8 @@ DataLink writes a value with `PatchSubmodelElementByPathValueOnly`
 (`PATCH /submodels/{id}/submodel-elements/{path}/$value`) of the client.
 In the MVP a sink is a `Property`. The value is converted to the sink's
 `valueType`: an `xs:double` sink takes any number, an `xs:int` sink only an
-integral one, and a value that does not fit is an error of the mapping.
+integral one in its range, and a value that does not fit (checked with
+aas-core's `ValueConsistentWithXSDType`) is an error of the mapping.
 Other kinds of sinks, such as `Range` or `MultiLanguageProperty`, give an
 invalid mapping until there is a need for them.
 
@@ -404,8 +522,15 @@ The writer:
   than the sources, older pending values are replaced by newer ones instead
   of queueing up,
 * limits the writes per AAS server to `aas.writes.maxPerSecond`,
-* retries a failed write with backoff, and drops it in favour of a newer
-  value if one arrives.
+* holds a sink back after a failed write, with backoff from one second to
+  30 seconds that only a successful write resets, so newer values do not
+  undo it,
+* retries a failed write, unless a newer value arrives, and does not retry a
+  value the server refused (400, 403, 404, 405, 409, 501), which is sent
+  again only once it changes.
+
+The writer keys its state by the plan's fingerprint, not the plan ID, since
+a plan keeps running with its old ID when the mappings before it change.
 
 PATCH of a value is idempotent, so a retry after an unclear failure does no
 harm. #1 asks for batched writes. Part 2 has no operation that writes values
@@ -493,8 +618,8 @@ Each plan has a status:
   to.
 
 A failing source keeps its last value in the cache, marked stale, and the
-plan is `degraded`. The runner does not evaluate with a stale value; it
-evaluates again when the source recovers. A Lua error fails one evaluation;
+plan is `degraded`. The runner does not evaluate with a stale value: the
+source is left out until it recovers. A Lua error fails one evaluation;
 the next value tries again. None of this affects other plans.
 
 The status is served by the admin API and summarised in metrics. Whether it is
@@ -543,14 +668,20 @@ only for its own origin).
 Device credentials never come from the AID. AID security definitions say
 which scheme an interface uses, such as `basic_sc`, and DataLink looks up the
 credential by the AID submodel ID, the interface and the scheme name. The
-binding also names the origin the credential is for. If the AID's `base`
-points elsewhere, DataLink refuses to send the credential and the plan fails.
-Without the origin, whoever can edit the AID could point the interface at an
+binding also names the origin the credential is for, as
+`scheme://host[:port]`. Origins are compared without the default ports 80,
+443 and 1883. If the AID's `base` points elsewhere, DataLink refuses to send
+the credential and the plan fails. The check runs on the URL of each request,
+which has the origin of `base` (see [Resolving References](#resolving-references)),
+and HTTP redirects are not followed: Go keeps the `Authorization` header on a
+redirect to another port of the same host. Without the origin, whoever can edit the AID could point the interface at an
 allowlisted host of their own and receive the password.
 
 Secrets come from environment variables or files in the MVP, and from
-Kubernetes secrets and Vault in milestone 4. They are read when needed, held
-only in the endpoint pool, and never logged, written to the AAS or returned
+Kubernetes secrets and Vault in milestone 4. They are read when needed, for
+HTTP on each request and for MQTT on each connection attempt, so a corrected
+or rotated secret is used without a restart. They are held only in the
+endpoint pool, and never logged, written to the AAS or returned
 by the admin API.
 
 ### AAS Side
@@ -610,8 +741,13 @@ Studio's ADR 0055 keeps live device access out of Studio.
 
 ## Observability
 
-* Logs: `log/slog` with JSON output, one record per plan state change and per
-  error, with the plan ID. Payloads are logged only at debug level.
+* Logs: `log/slog` with JSON output, one record per plan state change, with
+  the plan ID and the error that caused it. Further errors while the state
+  stays the same are not logged again, so a failing plan does not flood the
+  log; failed writes are logged per retry. Payloads are logged only at debug level. Error
+  text is cut to 1 KiB, since a transformation can raise an error of any
+  size, and decoding errors name the type and length of a value rather
+  than quote it.
 * Metrics (milestone 4, Prometheus and OpenTelemetry): plans by state,
   evaluations and their duration, Lua errors, reads and writes by endpoint
   and result, open connections, event lag.
@@ -631,6 +767,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/aid` | AID 1.2 interfaces and property definitions |
 | `internal/discovery` | finding AIMC submodels in registries or a repository |
 | `internal/plan` | compiling a mapping into a plan, fingerprints |
+| `internal/aasutil` | children, semantic IDs and reference targets of submodel elements |
 | `internal/runtime` | supervisor, runners, scheduler, last values |
 | `internal/endpoint` | the pool, circuit breakers, decoding |
 | `internal/endpoint/http`, `…/mqtt`, `…/modbus`, `…/opcua`, `…/aas` | one per binding |
@@ -640,6 +777,9 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/netguard` | the allowlist dialer |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API (milestone 3) |
+
+In the spike `internal/endpoint` holds HTTP, MQTT and AAS reads in one
+package. It is split per binding when Modbus and OPC UA are added.
 
 The model packages (`aimc`, `aid`, `plan`) work on the types of
 [aas-core3.2-golang][aas-core] and do no I/O, so they are tested with
@@ -664,7 +804,7 @@ Foundation in the change that first uses it.
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
 | Leases | `k8s.io/client-go` | Apache-2.0 | 4 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
-| Tests | `github.com/testcontainers/testcontainers-go` | MIT | 1 |
+| Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
 brokers. HTTP uses `net/http`.
@@ -679,13 +819,19 @@ brokers. HTTP uses `net/http`.
   and with scripts that try to escape it (file access, `load`, endless loops,
   deep recursion, huge tables).
 * Runners, the scheduler and the writer are tested with fake endpoints and a
-  fake clock.
+  fake clock. In the spike they use fake endpoints and short real delays,
+  set for the tests, and wait for events rather than sleeping. Where a test
+  checks that something does not happen, such as a retry within a window,
+  it waits for that window.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
   Mosquitto, an HTTP mock, and from milestone 2 a Modbus simulator and an OPC
   UA demo server. They check the acceptance criteria of #1, such as values
   arriving within one polling interval and reconfiguration without restart.
-* CI runs `gofmt`, `go vet`, golangci-lint, `go test -race` and the REUSE
-  check. The Go checks come with the first code, since `go vet` and
+  They come in milestone 2. In the spike the Docker Compose demo is the
+  end-to-end check, and the MQTT client is tested against a minimal broker
+  in the test.
+* CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
+  and the REUSE check. The Go checks come with the first code, since `go vet` and
   `go test` fail on a module without packages.
 
 ## Milestones
@@ -693,7 +839,7 @@ brokers. HTTP uses `net/http`.
 The milestones of #1, with what each one delivers in terms of this design.
 
 1. **Spike.** One binary against one BaSyx Go, in the single-repository setup
-   with the AIMC found by `GetAllSubmodels` and its semantic ID. HTTP and MQTT
+   with the AIMC found by `GetAllSubmodelsReference` and its semantic ID. HTTP and MQTT
    device sources, AAS sources, Lua, value writes, the allowlist, and
    credentials from environment variables and files (the demo's HTTP
    interface uses `basic_sc`). No event source yet; `events.resync` picks up
@@ -725,6 +871,8 @@ content.
   operation to write several element values by path in one request (see
   [Writing Values](#writing-values)).
 * The allowlist and environment/file secrets move from milestone 3 to 1.
+* Writing from the AAS back to the asset is a goal after the MVP rather than
+  a non-goal.
 * Credential bindings name the origin they are for, in addition to the AID
   submodel, interface and scheme.
 * The unit of ownership across replicas is the AIMC submodel, not the single
@@ -735,10 +883,11 @@ content.
 * Should DataLink also write its status to the AAS, such as a status
   submodel per AIMC? (from #1)
 * Should OPC UA security policies and certificates be in the MVP? (from #1)
-* gopher-lua can not limit the memory a script allocates. Is the timeout
-  enough, given that only those who can write AIMC submodels can supply Lua?
-  The alternative is running Lua in a separate process with a memory limit,
-  at the cost of latency per evaluation.
+* gopher-lua can not limit the memory a script allocates, and a library
+  function that the time limit can not interrupt keeps one goroutine busy
+  until it returns. Is this enough, given that only those who can write AIMC
+  submodels can supply Lua? The alternative is running Lua in a separate
+  process with memory and CPU limits, at the cost of latency per evaluation.
 * Sinks other than `Property`: which kinds are needed first?
 * AAS sources are polled. Should they follow the event source instead, which
   would make AAS-to-AAS mappings react immediately but needs a read per event?

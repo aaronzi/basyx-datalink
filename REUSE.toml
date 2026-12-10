@@ -10,3 +10,12 @@ path = ["go.mod", "go.sum"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
 SPDX-License-Identifier = "MIT"
+
+# The PM-200 demo of BaSyx Studio's asset interfaces app
+# (test-setup/fixtures/open/studio-asset-interfaces.json in BaSyx Studio),
+# copied as it is. JSON can not carry a comment.
+[[annotations]]
+path = "testdata/pm-200.json"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
+SPDX-License-Identifier = "MIT"

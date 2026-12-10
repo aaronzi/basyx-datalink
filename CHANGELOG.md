@@ -8,6 +8,13 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Run AIMC 2.0 mappings from one submodel repository: HTTP and MQTT device
+  sources from AID 1.2, AAS sources, Lua transformations in a sandbox, and
+  value writes to Property sinks. Changes take effect at each resync.
+* Connect to devices only through an allowlist, and use device credentials
+  from environment variables or files, bound to an AID security scheme and
+  an origin
+* Add the PM-200 demo with Docker Compose
 * Add the design of DataLink ([docs/design.md](docs/design.md))
 * Add README.md, SECURITY.md, NOTICE.md, CONTRIBUTING.md and
   CODE_OF_CONDUCT.md

@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package runtime
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+type fakeSources struct {
+	mu           sync.Mutex
+	value        float64
+	err          error
+	subscribeErr error
+	subscribes   int
+	reads        int
+	deliver      func(any, error)
+	stopped      bool
+}
+
+func (f *fakeSources) Read(context.Context, plan.Source) (any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	return f.value, f.err
+}
+
+func (f *fakeSources) Subscribe(_ context.Context, _ plan.Source, deliver func(any, error)) (func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.subscribes++
+	if f.subscribeErr != nil {
+		return nil, f.subscribeErr
+	}
+	f.deliver = deliver
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.stopped = true
+	}, nil
+}
+
+func (f *fakeSources) push(v any) {
+	f.mu.Lock()
+	deliver := f.deliver
+	f.mu.Unlock()
+	deliver(v, nil)
+}
+
+func (f *fakeSources) subscribed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.deliver != nil
+}
+
+func (f *fakeSources) readCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+type fakeSinks struct {
+	mu        sync.Mutex
+	written   map[string]any
+	history   []any
+	failFor   string        // a sink whose writes fail
+	gate      chan struct{} // if set, each write waits for it
+	forgotten []string
+}
+
+func newSinks() *fakeSinks { return &fakeSinks{written: map[string]any{}} }
+
+func (f *fakeSinks) Write(_ *plan.Plan, values map[string]any) error {
+	if f.gate != nil {
+		<-f.gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := values[f.failFor]; ok {
+		return errors.New("does not fit") // the writer queues none of them
+	}
+	for id, v := range values {
+		f.written[id] = v
+		f.history = append(f.history, v)
+	}
+	return nil
+}
+
+func (f *fakeSinks) Forget(p *plan.Plan) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgotten = append(f.forgotten, p.Fingerprint)
+}
+
+func (f *fakeSinks) get(id string) any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.written[id]
+}
+
+func (f *fakeSinks) wrote(v any) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.history, v)
+}
+
+func compile(t *testing.T, source string) *luasandbox.Script {
+	t.Helper()
+	script, err := luasandbox.Compile(source, luasandbox.Limits{Timeout: time.Second, CallStackSize: 64, RegistryMaxSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRunnerWithTransformation(t *testing.T) {
+	p := plan.Plan{
+		// As Studio's block editor writes it: each output when its sources have
+		// a value.
+		ID: "aimc#0", Fingerprint: "fp", Script: compile(t, `function aimc_main(s)
+  local r = {}
+  if s.polled ~= nil and s.pushed ~= nil then r.sum = s.polled + s.pushed end
+  if s.pushed ~= nil then r.double = s.pushed * 2 end
+  return r
+end`),
+		Sources: []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}},
+		Sinks:   []plan.Sink{{ID: "sum"}, {ID: "double"}},
+	}
+	sources := &fakeSources{value: 1}
+	sinks := newSinks()
+	s := NewSupervisor(sources, sinks, quiet)
+	s.Apply(context.Background(), []plan.Plan{p})
+
+	waitFor(t, "subscription", sources.subscribed)
+	if sinks.get("sum") != nil {
+		t.Fatal("evaluated before every source had a value")
+	}
+	sources.push(2.0)
+	waitFor(t, "sum 3", func() bool { return sinks.get("sum") == 3.0 })
+	sources.push(5.0)
+	waitFor(t, "sum 6", func() bool { return sinks.get("sum") == 6.0 })
+
+	// A failing source is left out until it recovers: with the stale polled
+	// value 1 the sum would be 11, but the output without it is written.
+	sources.mu.Lock()
+	sources.err = errors.New("unreachable")
+	reads := sources.reads
+	sources.mu.Unlock()
+	waitFor(t, "a failed read", func() bool { return sources.readCount() >= reads+2 })
+	sources.push(10.0)
+	waitFor(t, "double 20", func() bool { return sinks.get("double") == 20.0 })
+	sources.mu.Lock()
+	sources.err, sources.value = nil, 100
+	sources.mu.Unlock()
+	waitFor(t, "sum 110", func() bool { return sinks.get("sum") == 110.0 })
+	if sinks.wrote(11.0) {
+		t.Fatal("evaluated with a stale source")
+	}
+
+	// The same fingerprint keeps the runner; an empty set stops it.
+	r := s.runners["fp"]
+	s.Apply(context.Background(), []plan.Plan{p})
+	if s.runners["fp"] != r {
+		t.Fatal("an unchanged plan was restarted")
+	}
+	s.StopAll()
+	if !sources.stopped || len(s.runners) != 0 || !slices.Equal(sinks.forgotten, []string{"fp"}) {
+		t.Fatal("the runner did not stop")
+	}
+}
+
+func TestRunnerPairsByID(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#1", Fingerprint: "fp",
+		Sources: []plan.Source{{ID: "power"}},
+		Sinks:   []plan.Sink{{ID: "power"}},
+	}
+	sources := &fakeSources{}
+	sinks := newSinks()
+	s := NewSupervisor(sources, sinks, quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "subscription", sources.subscribed)
+	sources.push(1830.5)
+	waitFor(t, "power", func() bool { return sinks.get("power") == 1830.5 })
+}
+
+func TestUnguardedTransformationWaits(t *testing.T) {
+	// As the transformations of Studio's demo: no check for nil.
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp", Script: compile(t, `function aimc_main(s) return { sum = s.polled + s.pushed } end`),
+		Sources: []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}},
+		Sinks:   []plan.Sink{{ID: "sum"}},
+	}
+	var log logBuffer
+	sources := &fakeSources{value: 1}
+	sinks := newSinks()
+	s := NewSupervisor(sources, sinks, slog.New(slog.NewTextHandler(&log, nil)))
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "a poll", func() bool { return sources.readCount() >= 3 })
+	sources.push(2.0)
+	waitFor(t, "sum 3", func() bool { return sinks.get("sum") == 3.0 })
+	if strings.Contains(log.String(), "failing") {
+		t.Fatal("waiting for a source was reported as failing")
+	}
+}
+
+type logBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestErrorsWhileWaiting(t *testing.T) {
+	// Only an error of the script itself may come from a missing source.
+	for name, p := range map[string]plan.Plan{
+		"no transformation": {Sinks: []plan.Sink{{ID: "polled"}, {ID: "pushed"}}},
+		"no SinkId":         {Script: compile(t, `function aimc_main(s) return { nope = s.polled } end`), Sinks: []plan.Sink{{ID: "polled"}}},
+		"time limit":        {Script: compile(t, `function aimc_main(s) while true do end end`), Sinks: []plan.Sink{{ID: "polled"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p.ID, p.Fingerprint = "aimc#0", "fp"
+			p.Sources = []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}}
+			var log logBuffer
+			sinks := newSinks()
+			sinks.failFor = "polled"
+			s := NewSupervisor(&fakeSources{value: 1}, sinks, slog.New(slog.NewTextHandler(&log, nil)))
+			defer s.StopAll()
+			s.Apply(context.Background(), []plan.Plan{p})
+			waitFor(t, "failing", func() bool { return strings.Contains(log.String(), "plan failing") })
+		})
+	}
+}
+
+func TestPropertyWithoutValueIsMissing(t *testing.T) {
+	// An AAS Property without a value reads as nil: the source has none, so
+	// the error of an unguarded transformation is not a failure.
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp",
+		Script:  compile(t, `function aimc_main(s) return { sum = s.polled + s.pushed } end`),
+		Sources: []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}},
+		Sinks:   []plan.Sink{{ID: "sum"}},
+	}
+	var log logBuffer
+	sources := &fakeSources{value: 1}
+	sinks := newSinks()
+	s := NewSupervisor(sources, sinks, slog.New(slog.NewTextHandler(&log, nil)))
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "a subscription", sources.subscribed)
+	sources.push(nil)
+	reads := sources.readCount()
+	waitFor(t, "more polls", func() bool { return sources.readCount() >= reads+5 })
+	if strings.Contains(log.String(), "failing") {
+		t.Fatal("a source without a value was reported as failing")
+	}
+}
+
+func TestPairsAreIndependent(t *testing.T) {
+	// The pushed source never delivers, as an MQTT topic without a retained
+	// message; the polled pair is still written.
+	p := plan.Plan{
+		ID: "aimc#1", Fingerprint: "fp",
+		Sources: []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}},
+		Sinks:   []plan.Sink{{ID: "polled"}, {ID: "pushed"}},
+	}
+	sources := &fakeSources{value: 7}
+	sinks := newSinks()
+	sinks.failFor = "pushed" // nor does a value that does not fit hold back the other
+	s := NewSupervisor(sources, sinks, quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "polled 7", func() bool { return sinks.get("polled") == 7.0 })
+	sources.push(1.0)
+	sources.mu.Lock()
+	sources.value = 8
+	sources.mu.Unlock()
+	waitFor(t, "polled 8", func() bool { return sinks.get("polled") == 8.0 })
+}
+
+func TestRunnerRecoversFromFailures(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp",
+		Script: compile(t, `function aimc_main(s)
+  if s.x < 0 then error("negative") end
+  if s.x == 1 then return { nope = 1 } end
+  if s.x == 2 then return { broken = 2, out = 2 } end
+  return { out = s.x }
+end`),
+		Sources: []plan.Source{{ID: "x"}},
+		// The failing sink comes first: no later sink may depend on the order.
+		Sinks: []plan.Sink{{ID: "broken"}, {ID: "out"}},
+	}
+	sources := &fakeSources{}
+	sinks := newSinks()
+	sinks.failFor = "broken"
+	s := NewSupervisor(sources, sinks, quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "subscription", sources.subscribed)
+
+	r := s.runners["fp"]
+	// Each value is evaluated on its own: the runner takes it before the next.
+	push := func(v float64) {
+		sources.push(v)
+		waitFor(t, "the runner to take the value", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return len(r.latest) == 0
+		})
+	}
+	push(-1) // a Lua error
+	push(1)  // a result that is no SinkId
+	push(2)  // a value that does not fit: nothing is written
+	push(3)
+	waitFor(t, "out 3", func() bool { return sinks.get("out") == 3.0 })
+	if sinks.wrote(1.0) || sinks.wrote(-1.0) || sinks.wrote(2.0) {
+		t.Fatal("a failed evaluation was written")
+	}
+}
+
+func TestSubscribeIsRetried(t *testing.T) {
+	subscribeRetry = 5 * time.Millisecond
+	t.Cleanup(func() { subscribeRetry = time.Second })
+	// Such as a secret file that is not mounted yet.
+	sources := &fakeSources{subscribeErr: errors.New("secret missing")}
+	sinks := newSinks()
+	s := NewSupervisor(sources, sinks, quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{{
+		ID: "aimc#0", Fingerprint: "fp",
+		Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}},
+	}})
+	waitFor(t, "a second attempt", func() bool { sources.mu.Lock(); defer sources.mu.Unlock(); return sources.subscribes >= 2 })
+	sources.mu.Lock()
+	sources.subscribeErr = nil
+	sources.mu.Unlock()
+	waitFor(t, "subscription", sources.subscribed)
+	sources.push(4.0)
+	waitFor(t, "x 4", func() bool { return sinks.get("x") == 4.0 })
+}
+
+func TestSlowPlanDoesNotBlockDelivery(t *testing.T) {
+	// MQTT delivers from one goroutine per broker, so delivery must not wait
+	// for a plan that is busy.
+	p := plan.Plan{ID: "aimc#0", Fingerprint: "fp", Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}}}
+	sources := &fakeSources{}
+	sinks := newSinks()
+	sinks.gate = make(chan struct{})
+	s := NewSupervisor(sources, sinks, quiet)
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "subscription", sources.subscribed)
+
+	sources.push(0.0) // the runner now waits in Write
+	for i := range 1000 {
+		sources.push(float64(i + 1))
+	}
+	close(sinks.gate)
+	waitFor(t, "the newest value", func() bool { return sinks.get("x") == 1000.0 })
+	s.StopAll()
+}
+
+func TestChangedPlanRestarts(t *testing.T) {
+	a := plan.Plan{ID: "aimc#0", Fingerprint: "a", Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}}}
+	b := a
+	b.Fingerprint = "b"
+	sinks := newSinks()
+	s := NewSupervisor(&fakeSources{}, sinks, quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{a})
+	s.Apply(context.Background(), []plan.Plan{b})
+	if _, ok := s.runners["b"]; !ok || len(s.runners) != 1 || !slices.Equal(sinks.forgotten, []string{"a"}) {
+		t.Fatalf("runners %v, forgotten %v", s.runners, sinks.forgotten)
+	}
+}
+
+func TestInvalidPlansDoNotRun(t *testing.T) {
+	s := NewSupervisor(&fakeSources{}, newSinks(), quiet)
+	s.Apply(context.Background(), []plan.Plan{{ID: "aimc#2", Fingerprint: "bad", Findings: []string{"broken"}}})
+	if len(s.runners) != 0 {
+		t.Fatal("an invalid plan runs")
+	}
+}

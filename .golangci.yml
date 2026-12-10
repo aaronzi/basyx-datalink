@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+#
+# SPDX-License-Identifier: MIT
+
+# The configuration of golangci-lint, which CI runs. Run it locally with:
+#
+#   golangci-lint run ./...
+version: "2"
+
+linters:
+  # The standard linters (errcheck, govet, ineffassign, staticcheck and
+  # unused), and these.
+  enable:
+    - revive
+    - unparam
+  settings:
+    staticcheck:
+      checks:
+        # The default checks of golangci-lint.
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        # De Morgan's law does not always make a condition easier to read.
+        - -QF1001
+  exclusions:
+    presets:
+      # Such as the errors of Close in a defer.
+      - std-error-handling
+    paths:
+      # A copy of gopher-lua's pattern matcher, kept close to the original.
+      - internal/luasandbox/pm
+    rules:
+      # The helpers of the tests take fixed arguments for readability.
+      - path: _test\.go
+        linters:
+          - unparam
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

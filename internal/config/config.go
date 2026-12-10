@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+// Package config reads DataLink's configuration: a YAML file whose scalar
+// settings environment variables with the prefix DATALINK_ override.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
+)
+
+// Config is DataLink's configuration.
+type Config struct {
+	AAS struct {
+		// SubmodelRepository is the base URL of the repository that holds the
+		// AIMC submodels and everything they refer to.
+		SubmodelRepository string `yaml:"submodelRepository"`
+		Writes             struct {
+			MaxPerSecond float64 `yaml:"maxPerSecond"`
+		} `yaml:"writes"`
+	} `yaml:"aas"`
+
+	Polling struct {
+		Default time.Duration `yaml:"default"`
+		Minimum time.Duration `yaml:"minimum"`
+	} `yaml:"polling"`
+
+	Allowlist   []netguard.Entry  `yaml:"allowlist"`
+	Credentials []secrets.Binding `yaml:"credentials"`
+
+	Events struct {
+		Source string        `yaml:"source"`
+		Resync time.Duration `yaml:"resync"`
+	} `yaml:"events"`
+
+	Lua struct {
+		Timeout         time.Duration `yaml:"timeout"`
+		CallStackSize   int           `yaml:"callStackSize"`
+		RegistryMaxSize int           `yaml:"registryMaxSize"`
+	} `yaml:"lua"`
+}
+
+// Load reads the file, applies the environment and the defaults, and checks
+// the result.
+func Load(path string) (*Config, error) {
+	c := &Config{}
+	c.AAS.Writes.MaxPerSecond = 50
+	c.Polling.Default = 10 * time.Second
+	c.Polling.Minimum = 100 * time.Millisecond
+	c.Events.Source = "none"
+	c.Events.Resync = 10 * time.Minute
+	c.Lua.Timeout = 100 * time.Millisecond
+	c.Lua.CallStackSize = 256
+	c.Lua.RegistryMaxSize = 65536
+
+	if path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		decoder := yaml.NewDecoder(bytes.NewReader(b))
+		decoder.KnownFields(true)
+		if err := decoder.Decode(c); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if err := applyEnv(reflect.ValueOf(c).Elem(), "DATALINK"); err != nil {
+		return nil, err
+	}
+	return c, c.check()
+}
+
+func (c *Config) check() error {
+	var problems []string
+	if c.AAS.SubmodelRepository == "" {
+		problems = append(problems, "aas.submodelRepository is required")
+	}
+	if c.Events.Source != "none" {
+		problems = append(problems, fmt.Sprintf("events.source %q is not supported yet; use none", c.Events.Source))
+	}
+	if c.Polling.Minimum <= 0 || c.Polling.Default < c.Polling.Minimum {
+		problems = append(problems, "polling.minimum must be positive and not above polling.default")
+	}
+	if c.Events.Resync <= 0 || c.Lua.Timeout <= 0 || c.Lua.CallStackSize <= 0 || c.Lua.RegistryMaxSize <= 0 {
+		problems = append(problems, "events.resync and the lua limits must be positive")
+	}
+	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
+		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	for i, b := range c.Credentials {
+		if b.AID == "" || b.Interface == "" || b.Scheme == "" {
+			problems = append(problems, fmt.Sprintf("credentials[%d] needs aid, interface, scheme and origin", i))
+		}
+		if err := secrets.CheckOrigin(b.Origin); err != nil {
+			problems = append(problems, fmt.Sprintf("credentials[%d]: %v", i, err))
+		}
+		for _, s := range []struct {
+			name   string
+			secret secrets.Secret
+		}{{"username", b.Username}, {"password", b.Password}} {
+			if (s.secret.Env == "") == (s.secret.File == "") {
+				problems = append(problems, fmt.Sprintf("credentials[%d].%s needs either env or file", i, s.name))
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// applyEnv overrides each scalar field with the variable named after its
+// path, such as DATALINK_POLLING_DEFAULT for polling.default.
+func applyEnv(v reflect.Value, prefix string) error {
+	for i := range v.NumField() {
+		field, value := v.Type().Field(i), v.Field(i)
+		tag, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		name := prefix + "_" + strings.ToUpper(tag)
+		if value.Kind() == reflect.Struct {
+			if err := applyEnv(value, name); err != nil {
+				return err
+			}
+			continue
+		}
+		text, ok := os.LookupEnv(name)
+		if !ok {
+			continue
+		}
+		var err error
+		switch value.Interface().(type) {
+		case time.Duration:
+			var d time.Duration
+			if d, err = time.ParseDuration(text); err == nil {
+				value.SetInt(int64(d))
+			}
+		case string:
+			value.SetString(text)
+		case int:
+			var n int
+			if n, err = strconv.Atoi(text); err == nil {
+				value.SetInt(int64(n))
+			}
+		case float64:
+			var f float64
+			if f, err = strconv.ParseFloat(text, 64); err == nil {
+				value.SetFloat(f)
+			}
+		default:
+			err = errors.New("lists are set in the configuration file only")
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}

@@ -38,8 +38,31 @@ The project maintains the following source code repositories:
 
 ## Third-party Content
 
-None yet. Each dependency is listed here with the change that adds it. The
-planned dependencies are in [docs/design.md](docs/design.md#dependencies).
+aas-client3.2-golang (MIT) and aas-core3.2-golang (MIT), part of Eclipse
+AAS Core Works:
+
+* https://github.com/eclipse-aascw/aas-client3.2-golang
+* https://github.com/eclipse-aascw/aas-core3.2-golang
+
+gopher-lua (MIT). `internal/luasandbox/pm` is a modified copy of its
+pattern matcher, Copyright (c) 2015 Yusuke Inuzuka.
+
+* https://github.com/yuin/gopher-lua
+
+Eclipse Paho MQTT Go client (EPL-2.0 OR BSD-3-Clause), part of Eclipse
+Paho:
+
+* https://github.com/eclipse-paho/paho.golang
+
+go.yaml.in/yaml/v3 (MIT AND Apache-2.0)
+
+* https://github.com/yaml/go-yaml
+
+Gorilla WebSocket (BSD-2-Clause) and golang.org/x/net (BSD-3-Clause), which
+the Paho client uses:
+
+* https://github.com/gorilla/websocket
+* https://cs.opensource.google/go/x/net
 
 ## Cryptography
 

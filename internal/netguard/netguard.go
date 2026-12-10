@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+// Package netguard dials connections to assets only to addresses on the
+// allowlist. Device addresses come from AAS content, so every connection to
+// an asset goes through Guard.DialContext.
+package netguard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// ErrDenied is returned for an address outside the allowlist.
+var ErrDenied = errors.New("not on the allowlist")
+
+// Entry is one allowlist entry: a CIDR range (or a single IP address), or a
+// host name with optional ports.
+type Entry struct {
+	Prefix netip.Prefix
+	Host   string
+	Ports  []int
+}
+
+// UnmarshalYAML reads "10.0.0.0/8", "192.168.1.5" or {host: name, ports: [80]}.
+func (e *Entry) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		if p, err := netip.ParsePrefix(node.Value); err == nil {
+			e.Prefix = p.Masked()
+			return nil
+		}
+		a, err := netip.ParseAddr(node.Value)
+		if err != nil {
+			return fmt.Errorf("allowlist entry %q is neither a CIDR range nor an IP address", node.Value)
+		}
+		e.Prefix = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		return nil
+	}
+	var host struct {
+		Host  string `yaml:"host"`
+		Ports []int  `yaml:"ports"`
+	}
+	if err := node.Decode(&host); err != nil {
+		return err
+	}
+	if host.Host == "" {
+		return errors.New("allowlist entry without host")
+	}
+	e.Host, e.Ports = strings.ToLower(strings.TrimSuffix(host.Host, ".")), host.Ports
+	return nil
+}
+
+// Guard dials through the allowlist.
+type Guard struct {
+	entries []Entry
+	timeout time.Duration
+}
+
+// New creates a guard. No entries deny every connection.
+func New(entries []Entry) *Guard {
+	return &Guard{entries: entries, timeout: 10 * time.Second}
+}
+
+// DialContext connects like net.Dialer.DialContext if the address is on the
+// allowlist. A host name entry allows the addresses the name resolves to,
+// and the connection goes to exactly those; any other host may only resolve
+// to addresses in an allowed range, which is checked on the address the
+// socket connects to.
+func (g *Guard) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return nil, fmt.Errorf("port %q: %w", portText, err)
+	}
+	if g.hostAllowed(host, port) {
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		dialer := net.Dialer{Timeout: g.timeout}
+		var last error
+		for _, a := range addrs {
+			conn, err := dialer.DialContext(ctx, network, netip.AddrPortFrom(a.Unmap(), uint16(port)).String())
+			if err == nil {
+				return conn, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
+	dialer := net.Dialer{Timeout: g.timeout, Control: func(_, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil || !g.addrAllowed(ap.Addr()) {
+			return fmt.Errorf("%s: %w", address, ErrDenied)
+		}
+		return nil
+	}}
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil && errors.Is(err, ErrDenied) {
+		return nil, fmt.Errorf("%s: %w", address, ErrDenied)
+	}
+	return conn, err
+}
+
+func (g *Guard) hostAllowed(host string, port int) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, e := range g.entries {
+		if e.Host == host && (len(e.Ports) == 0 || slices.Contains(e.Ports, port)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *Guard) addrAllowed(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, e := range g.entries {
+		if e.Prefix.IsValid() && e.Prefix.Contains(a) {
+			return true
+		}
+	}
+	return false
+}

@@ -23,10 +23,31 @@ and edits graphically. DataLink has no UI of its own.
 
 ## Status
 
-DataLink is in its design phase. The [design document](docs/design.md)
-describes how it runs the mappings, how it is configured, and how it is
-built in four milestones. The scope and the milestones are tracked in
-[#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
+DataLink is at milestone 1 of the [design](docs/design.md), a spike. It
+reads the AIMC submodels from one submodel repository, runs mappings with
+HTTP and MQTT device sources, AAS sources and Lua transformations, and
+writes the results to Property sinks. Changes to an AIMC or an AID take
+effect at the next resync (`events.resync`). Modbus, OPC UA, registries,
+event sources, the admin API and OIDC follow in the later milestones,
+tracked in [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
+
+## Try It
+
+The PM-200 demo shell of BaSyx Studio's asset interfaces app runs with
+BaSyx Go, Mosquitto and a simulator of the power meter:
+
+```bash
+docker compose --file examples/pm-200/docker-compose.yml up --build
+```
+
+BaSyx Go serves the shell at `http://localhost:18181`. The values of the
+submodel `urn:studio:test:sm:asset-interfaces:operational-data` change as
+DataLink writes them: power and energy from MQTT, and the average voltage
+and its imbalance computed in Lua from three HTTP readings. The Modbus and
+OPC UA mappings of the demo are reported as not supported yet.
+
+[examples/pm-200/datalink.yaml](examples/pm-200/datalink.yaml) is a
+complete configuration.
 
 ## Contributing
 

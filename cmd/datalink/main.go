@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+// Command datalink runs the AIMC mappings of a BaSyx infrastructure.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/eclipse-aascw/aas-client3.2-golang/client"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/config"
+	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
+	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
+	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
+)
+
+func main() {
+	path := flag.String("config", os.Getenv("DATALINK_CONFIG"), "path of the configuration file")
+	debug := flag.Bool("debug", false, "log at debug level")
+	flag.Parse()
+
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+
+	if err := run(*path, log); err != nil {
+		log.Error("DataLink stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(path string, log *slog.Logger) error {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Runners poll AAS sources and the writer patches sinks on one server,
+	// more than the default transport's two idle connections per host.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 32
+	aas := client.Server{
+		HTTPClient: &http.Client{Timeout: 30 * time.Second, Transport: transport},
+		BaseURL:    cfg.AAS.SubmodelRepository,
+	}
+	if len(cfg.Allowlist) == 0 {
+		log.Warn("the allowlist is empty, so no device can be reached")
+	}
+	pool := endpoint.NewPool(netguard.New(cfg.Allowlist), secrets.Store(cfg.Credentials), aas, log)
+	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
+	go w.Run(ctx)
+	supervisor := runtime.NewSupervisor(pool, w, log)
+	defer supervisor.StopAll()
+
+	options := plan.Options{
+		DefaultPolling: cfg.Polling.Default,
+		MinimumPolling: cfg.Polling.Minimum,
+		Lua: luasandbox.Limits{
+			Timeout:         cfg.Lua.Timeout,
+			CallStackSize:   cfg.Lua.CallStackSize,
+			RegistryMaxSize: cfg.Lua.RegistryMaxSize,
+		},
+	}
+	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository, "resync", cfg.Events.Resync.String())
+	// After a failure, retry sooner than the resync, from 1s doubling up to it.
+	retry := min(time.Second, cfg.Events.Resync)
+	for {
+		wait := cfg.Events.Resync
+		// A server that pages without end must not stop the resyncs.
+		dctx, cancel := context.WithTimeout(ctx, cfg.Events.Resync)
+		plans, err := discovery.Plans(dctx, aas, options)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			wait = retry
+			retry = min(2*retry, cfg.Events.Resync)
+			log.Warn("discovery failed; running plans continue", "error", err, "retry", wait.String())
+		default:
+			retry = min(time.Second, cfg.Events.Resync)
+			supervisor.Apply(ctx, plans)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+	}
+}
