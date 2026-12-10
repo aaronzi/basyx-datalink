@@ -43,7 +43,13 @@ type Config struct {
 	Credentials []secrets.Binding `yaml:"credentials"`
 
 	Events struct {
-		Source string        `yaml:"source"`
+		Source string `yaml:"source"` // feed or none
+		Feed   struct {
+			// URL is the API base of the BaSyx Go service whose event feed
+			// is read; aas.submodelRepository if empty.
+			URL      string        `yaml:"url"`
+			Interval time.Duration `yaml:"interval"`
+		} `yaml:"feed"`
 		Resync time.Duration `yaml:"resync"`
 	} `yaml:"events"`
 
@@ -62,6 +68,7 @@ func Load(path string) (*Config, error) {
 	c.Polling.Default = 10 * time.Second
 	c.Polling.Minimum = 100 * time.Millisecond
 	c.Events.Source = "none"
+	c.Events.Feed.Interval = 2 * time.Second
 	c.Events.Resync = 10 * time.Minute
 	c.Lua.Timeout = 100 * time.Millisecond
 	c.Lua.CallStackSize = 256
@@ -89,8 +96,17 @@ func (c *Config) check() error {
 	if c.AAS.SubmodelRepository == "" {
 		problems = append(problems, "aas.submodelRepository is required")
 	}
-	if c.Events.Source != "none" {
-		problems = append(problems, fmt.Sprintf("events.source %q is not supported yet; use none", c.Events.Source))
+	switch c.Events.Source {
+	case "none":
+	case "feed":
+		if c.Events.Feed.URL == "" {
+			c.Events.Feed.URL = c.AAS.SubmodelRepository
+		}
+		if c.Events.Feed.Interval <= 0 {
+			problems = append(problems, "events.feed.interval must be positive")
+		}
+	default:
+		problems = append(problems, fmt.Sprintf("events.source %q is not supported yet; use feed or none", c.Events.Source))
 	}
 	if c.Polling.Minimum <= 0 || c.Polling.Default < c.Polling.Minimum {
 		problems = append(problems, "polling.minimum must be positive and not above polling.default")

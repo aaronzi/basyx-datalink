@@ -7,6 +7,10 @@
 #   golangci-lint run ./...
 version: "2"
 
+run:
+  # Lint the integration tests too.
+  build-tags: [integration]
+
 linters:
   # The standard linters (errcheck, govet, ineffassign, staticcheck and
   # unused), and these.

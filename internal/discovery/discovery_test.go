@@ -8,9 +8,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,8 +148,17 @@ func dig(m map[string]any, path ...any) string {
 	return v.(string)
 }
 
+// flat gives the plans of Plans in the order of their AIMC IDs.
+func flat(byAIMC map[string][]plan.Plan, err error) ([]plan.Plan, error) {
+	var plans []plan.Plan
+	for _, id := range slices.Sorted(maps.Keys(byAIMC)) {
+		plans = append(plans, byAIMC[id]...)
+	}
+	return plans, err
+}
+
 func TestPlans(t *testing.T) {
-	plans, err := Plans(context.Background(), repository(t, nil), options)
+	plans, err := flat(Plans(context.Background(), repository(t, nil), options))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +174,7 @@ func TestPlans(t *testing.T) {
 }
 
 func TestUnusableSubmodelFailsOnlyItsMappings(t *testing.T) {
-	plans, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusForbidden}), options)
+	plans, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusForbidden}), options))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +187,7 @@ func TestUnusableSubmodelFailsOnlyItsMappings(t *testing.T) {
 
 func TestUnavailableRepositoryFails(t *testing.T) {
 	for _, code := range []int{http.StatusInternalServerError, http.StatusUnauthorized} {
-		if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: code}), options); err == nil {
+		if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: code}), options)); err == nil {
 			t.Errorf("status %d: no error", code)
 		}
 	}
@@ -187,36 +198,66 @@ func TestBrokenAIMCFailsAlone(t *testing.T) {
 	server := edited(t, nil, map[string]func(map[string]any){
 		"urn:studio:test:sm:asset-interfaces:aimc-1-0": broken,
 	})
-	if plans, err := Plans(context.Background(), server, options); err != nil || len(plans) != 5 {
+	if plans, err := flat(Plans(context.Background(), server, options)); err != nil || len(plans) != 5 {
 		t.Fatalf("a broken AIMC 1.0: %d plans, %v", len(plans), err)
 	}
 	server = edited(t, nil, map[string]func(map[string]any){
 		"urn:studio:test:sm:asset-interfaces:aimc": broken,
 	})
-	plans, err := Plans(context.Background(), server, options)
+	plans, err := flat(Plans(context.Background(), server, options))
 	if err != nil || len(plans) != 2 || plans[0].Fingerprint != "invalid:urn:studio:test:sm:asset-interfaces:aimc" {
 		t.Fatalf("a broken AIMC 2.0: %+v, %v", plans, err)
 	}
 }
 
 func TestRateLimitIsAnOutage(t *testing.T) {
-	if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusTooManyRequests}), options); err == nil {
+	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusTooManyRequests}), options)); err == nil {
 		t.Fatal("no error")
 	}
 }
 
 func TestBrokenConnectionIsAnOutage(t *testing.T) {
-	if _, err := Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: closeConnection}), options); err == nil {
+	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: closeConnection}), options)); err == nil {
 		t.Fatal("a broken connection made the plans invalid")
 	}
 }
 
 func TestOnlyAIMCsAreReadWithBlobs(t *testing.T) {
 	clear(blobReads)
-	if _, err := Plans(context.Background(), repository(t, nil), options); err != nil {
+	if _, err := flat(Plans(context.Background(), repository(t, nil), options)); err != nil {
 		t.Fatal(err)
 	}
 	if blobReads[sinkSubmodel] != 0 || blobReads["urn:studio:test:sm:asset-interfaces:aimc"] != 1 {
 		t.Fatalf("reads with Blob values: %v", blobReads)
+	}
+}
+
+func TestOneAIMC(t *testing.T) {
+	const aimcID = "urn:studio:test:sm:asset-interfaces:aimc"
+	ctx := context.Background()
+	server := repository(t, nil)
+	plans, err := AIMC(ctx, server, aimcID, options)
+	if err != nil || len(plans) != 4 || len(plans[0].Findings) != 0 {
+		t.Fatalf("the AIMC: %+v, %v", plans, err)
+	}
+	// The AIMC and the AID that its device sources describe, not the sinks.
+	if want := []string{aimcID, "urn:studio:test:sm:asset-interfaces:aid"}; !slices.Equal(plans[0].Reads, want) {
+		t.Errorf("reads %v, want %v", plans[0].Reads, want)
+	}
+	if plans, err := AIMC(ctx, server, "urn:studio:test:sm:asset-interfaces:aimc-1-0", options); err != nil || len(plans) != 1 || plans[0].Fingerprint[:9] != "aimc-1.0:" {
+		t.Errorf("an AIMC 1.0: %+v, %v", plans, err)
+	}
+	for _, id := range []string{sinkSubmodel, "urn:example:gone"} {
+		if plans, err := AIMC(ctx, server, id, options); err != nil || plans != nil {
+			t.Errorf("%s: %+v, %v, want no plans", id, plans, err)
+		}
+	}
+	if plans, err := AIMC(ctx, repository(t, map[string]int{aimcID: http.StatusForbidden}), aimcID, options); err != nil || len(plans) != 1 || len(plans[0].Findings) == 0 {
+		t.Errorf("a refused AIMC: %+v, %v, want one invalid plan", plans, err)
+	}
+	for _, id := range []string{aimcID, sinkSubmodel} {
+		if _, err := AIMC(ctx, repository(t, map[string]int{id: http.StatusServiceUnavailable}), aimcID, options); err == nil {
+			t.Errorf("%s unavailable: no error", id)
+		}
 	}
 }

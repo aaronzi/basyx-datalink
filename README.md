@@ -26,9 +26,11 @@ and edits graphically. DataLink has no UI of its own.
 DataLink is at milestone 1 of the [design](docs/design.md), a spike. It
 reads the AIMC submodels from one submodel repository, runs mappings with
 HTTP and MQTT device sources, AAS sources and Lua transformations, and
-writes the results to Property sinks. Changes to an AIMC or an AID take
-effect at the next resync (`events.resync`). Modbus, OPC UA, registries,
-event sources, the admin API and OIDC follow in the later milestones,
+writes the results to Property sinks. With `events.source: feed`, changes
+to an AIMC or an AID take effect within seconds through the event feed of
+BaSyx Go; otherwise at the next resync (`events.resync`). Modbus, OPC UA,
+registries, the MQTT, AMQP and Kafka event sources, the admin API and OIDC
+follow in the later milestones,
 tracked in [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
 ## Try It

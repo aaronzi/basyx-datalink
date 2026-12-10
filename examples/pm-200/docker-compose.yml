@@ -34,7 +34,7 @@ services:
       retries: 30
 
   basyx-schema:
-    image: eclipsebasyx/basyxconfigurationservice-go:SNAPSHOT
+    image: eclipsebasyx/basyxconfigurationservice-go:1.1.6
     pull_policy: always
     environment:
       <<: *basyx-env
@@ -43,13 +43,15 @@ services:
         condition: service_healthy
 
   basyx:
-    image: eclipsebasyx/aasenvironment-go:SNAPSHOT
+    image: eclipsebasyx/aasenvironment-go:1.1.6
     pull_policy: always
     command: ["/app/aasenvironmentservice"]
     environment:
       <<: *basyx-env
       ABAC_ENABLED: "false"
       GENERAL_AAS_PRECONFIG_PATHS: /app/preconfiguration
+      # The event feed that DataLink follows (events.source: feed).
+      BASYX_EVENTING_FEED_ENABLED: "true"
       GENERAL_EXTERNALURL: http://localhost:18181
     ports:
       - "127.0.0.1:18181:5004"

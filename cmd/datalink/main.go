@@ -21,9 +21,11 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/events"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/reconfig"
 	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
@@ -40,19 +42,20 @@ func main() {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
-	if err := run(*path, log); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, *path, log)
+	stop()
+	if err != nil {
 		log.Error("DataLink stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(path string, log *slog.Logger) error {
+func run(ctx context.Context, path string, log *slog.Logger) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Runners poll AAS sources and the writer patches sinks on one server,
 	// more than the default transport's two idle connections per host.
@@ -80,30 +83,50 @@ func run(path string, log *slog.Logger) error {
 			RegistryMaxSize: cfg.Lua.RegistryMaxSize,
 		},
 	}
-	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository, "resync", cfg.Events.Resync.String())
-	// After a failure, retry sooner than the resync, from 1s doubling up to it.
-	retry := min(time.Second, cfg.Events.Resync)
-	for {
-		wait := cfg.Events.Resync
-		// A server that pages without end must not stop the resyncs.
-		dctx, cancel := context.WithTimeout(ctx, cfg.Events.Resync)
-		plans, err := discovery.Plans(dctx, aas, options)
-		cancel()
-		switch {
-		case ctx.Err() != nil:
-			return nil
-		case err != nil:
-			wait = retry
-			retry = min(2*retry, cfg.Events.Resync)
-			log.Warn("discovery failed; running plans continue", "error", err, "retry", wait.String())
-		default:
-			retry = min(time.Second, cfg.Events.Resync)
-			supervisor.Apply(ctx, plans)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(wait):
-		}
+	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository,
+		"events", cfg.Events.Source, "resync", cfg.Events.Resync.String())
+
+	// The feed starts before the first discovery, so that no change between
+	// the two is missed; the loop applies its events after the discovery.
+	in := make(chan events.Event, 1024)
+	lost := make(chan struct{}, 1)
+	if cfg.Events.Source == "feed" {
+		feed := &events.Feed{URL: cfg.Events.Feed.URL, Interval: cfg.Events.Feed.Interval, Client: aas.HTTPClient, Log: log}
+		go feed.Run(ctx, time.Now(),
+			func(e events.Event) {
+				select {
+				case in <- e:
+				case <-ctx.Done():
+				}
+			},
+			func() {
+				select {
+				case lost <- struct{}{}:
+				default:
+				}
+			})
 	}
+	loop := &reconfig.Loop{
+		Load:     loader{aas, options},
+		Apply:    supervisor.Apply,
+		Resync:   cfg.Events.Resync,
+		Debounce: 500 * time.Millisecond,
+		Log:      log,
+	}
+	loop.Run(ctx, in, lost)
+	return nil
+}
+
+// loader reads the plans from the repository.
+type loader struct {
+	server  client.Server
+	options plan.Options
+}
+
+func (l loader) All(ctx context.Context) (map[string][]plan.Plan, error) {
+	return discovery.Plans(ctx, l.server, l.options)
+}
+
+func (l loader) One(ctx context.Context, id string) ([]plan.Plan, error) {
+	return discovery.AIMC(ctx, l.server, id, l.options)
 }

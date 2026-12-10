@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package reconfig
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
+	"github.com/eclipse-basyx/basyx-datalink/internal/events"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+// fake is a repository of AIMCs: each AIMC has one plan whose fingerprint
+// is the AIMC ID and its version, and which reads the AIMC and the AIDs.
+type fake struct {
+	mu       sync.Mutex
+	version  map[string]int
+	reads    map[string][]string
+	uses     map[string][]string
+	down     bool
+	all, one []string // calls, for the test
+	block    chan struct{}
+}
+
+func (f *fake) plans(id string) []plan.Plan {
+	if f.version[id] == 0 {
+		return nil
+	}
+	return []plan.Plan{{ID: id + "#0", Fingerprint: id + "@" + string(rune('0'+f.version[id])),
+		Reads: append([]string{id}, f.reads[id]...), Uses: f.uses[id]}}
+}
+
+func (f *fake) All(_ context.Context) (map[string][]plan.Plan, error) {
+	if f.block != nil {
+		<-f.block
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.all = append(f.all, "all")
+	if f.down {
+		return nil, errors.New("down")
+	}
+	out := map[string][]plan.Plan{}
+	for id := range f.version {
+		if p := f.plans(id); p != nil {
+			out[id] = p
+		}
+	}
+	return out, nil
+}
+
+func (f *fake) One(_ context.Context, id string) ([]plan.Plan, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.one = append(f.one, id)
+	if f.down {
+		return nil, errors.New("down")
+	}
+	return f.plans(id), nil
+}
+
+func (f *fake) set(id string, version int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.version[id] = version
+}
+
+type harness struct {
+	t       *testing.T
+	f       *fake
+	in      chan events.Event
+	lost    chan struct{}
+	mu      sync.Mutex
+	applied [][]string // fingerprints per Apply
+	cancel  context.CancelFunc
+	done    chan struct{}
+}
+
+func start(t *testing.T, f *fake) *harness { return startWith(t, f, time.Hour) }
+
+func startWith(t *testing.T, f *fake, resync time.Duration) *harness {
+	h := &harness{t: t, f: f, in: make(chan events.Event, 16), lost: make(chan struct{}, 1), done: make(chan struct{})}
+	l := &Loop{
+		Load: f,
+		Apply: func(_ context.Context, plans []plan.Plan) {
+			var fps []string
+			for _, p := range plans {
+				fps = append(fps, p.Fingerprint)
+			}
+			h.mu.Lock()
+			h.applied = append(h.applied, fps)
+			h.mu.Unlock()
+		},
+		Resync:   resync,
+		Debounce: 20 * time.Millisecond,
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cancel = cancel
+	go func() { l.Run(ctx, h.in, h.lost); close(h.done) }()
+	t.Cleanup(func() { cancel(); <-h.done })
+	return h
+}
+
+// wait waits until Apply has been called n times and gives the last plans.
+func (h *harness) wait(n int) []string {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		h.mu.Lock()
+		if len(h.applied) >= n {
+			last := h.applied[len(h.applied)-1]
+			h.mu.Unlock()
+			return last
+		}
+		h.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+	h.t.Fatalf("Apply was not called %d times", n)
+	return nil
+}
+
+// quiet checks that Apply was called no more than n times after a while.
+func (h *harness) quiet(n int) {
+	h.t.Helper()
+	time.Sleep(100 * time.Millisecond)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.applied) != n {
+		h.t.Fatalf("Apply was called %d times, want %d: %v", len(h.applied), n, h.applied)
+	}
+}
+
+// waitAll waits until the loop has run n full discoveries.
+func (h *harness) waitAll(n int) {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for all, _ := h.calls(); len(all) < n; all, _ = h.calls() {
+		if time.Now().After(deadline) {
+			h.t.Fatalf("%d discoveries, want %d", len(all), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (h *harness) calls() (all, one []string) {
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	return slices.Clone(h.f.all), slices.Clone(h.f.one)
+}
+
+func newFake() *fake {
+	return &fake{
+		version: map[string]int{"urn:aimc:a": 1, "urn:aimc:b": 1},
+		reads:   map[string][]string{"urn:aimc:a": {"urn:aid:1"}, "urn:aimc:b": {"urn:aid:2"}},
+		uses:    map[string][]string{"urn:aimc:a": {"urn:operational-data"}},
+	}
+}
+
+func TestEventForAnAIMCRecompilesOnlyIt(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	if got := h.wait(1); !slices.Equal(got, []string{"urn:aimc:a@1", "urn:aimc:b@1"}) {
+		t.Fatalf("first discovery %v", got)
+	}
+	f.set("urn:aimc:a", 2)
+	h.in <- events.Event{ID: "1", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	if got := h.wait(2); !slices.Equal(got, []string{"urn:aimc:a@2", "urn:aimc:b@1"}) {
+		t.Fatalf("after the event %v", got)
+	}
+	if all, one := h.calls(); len(all) != 1 || !slices.Equal(one, []string{"urn:aimc:a"}) {
+		t.Fatalf("calls %v %v", all, one)
+	}
+}
+
+func TestEventForAnAIDRecompilesItsAIMCs(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	h.in <- events.Event{ID: "1", Subject: "urn:aid:2"}
+	h.wait(2)
+	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:b"}) {
+		t.Fatalf("recompiled %v, want urn:aimc:b", one)
+	}
+}
+
+func TestOtherEventsAndDuplicatesAreDropped(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	// A sink submodel that DataLink writes to, and a new submodel that is
+	// no AIMC.
+	h.in <- events.Event{ID: "1", Subject: "urn:operational-data"}
+	h.in <- events.Event{ID: "2", Subject: "urn:other", SemanticID: "https://example.com/nameplate"}
+	h.quiet(1)
+	h.in <- events.Event{ID: "3", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	h.wait(2)
+	h.in <- events.Event{ID: "3", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	h.quiet(2)
+}
+
+func TestEventsAreDebounced(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	for i := range 5 {
+		h.in <- events.Event{ID: string(rune('a' + i)), Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	}
+	h.in <- events.Event{ID: "x", Subject: "urn:aid:1"}
+	h.wait(2)
+	h.quiet(2)
+	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a"}) {
+		t.Fatalf("recompiled %v, want urn:aimc:a once", one)
+	}
+}
+
+func TestNewAndDeletedAIMCs(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	f.set("urn:aimc:c", 1)
+	h.in <- events.Event{ID: "1", Type: events.SubmodelCreated, Subject: "urn:aimc:c", SemanticID: aimc.SemanticID}
+	if got := h.wait(2); !slices.Contains(got, "urn:aimc:c@1") {
+		t.Fatalf("after creating %v", got)
+	}
+	f.set("urn:aimc:a", 0)
+	h.in <- events.Event{ID: "2", Type: events.SubmodelDeleted, Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	if got := h.wait(3); !slices.Equal(got, []string{"urn:aimc:b@1", "urn:aimc:c@1"}) {
+		t.Fatalf("after deleting %v", got)
+	}
+	// The deleted AIMC's AID concerns no plan any more.
+	h.in <- events.Event{ID: "3", Subject: "urn:aid:1"}
+	h.quiet(3)
+}
+
+func TestEventsDuringDiscoveryWait(t *testing.T) {
+	f := newFake()
+	f.block = make(chan struct{})
+	h := start(t, f)
+	h.in <- events.Event{ID: "1", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	time.Sleep(50 * time.Millisecond)
+	if _, one := h.calls(); len(one) != 0 {
+		t.Fatalf("an event was applied during the discovery: %v", one)
+	}
+	close(f.block)
+	h.wait(2)
+	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a"}) {
+		t.Fatalf("recompiled %v", one)
+	}
+}
+
+func TestFailedRecompileRunsADiscovery(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	f.mu.Lock()
+	f.down = true
+	f.mu.Unlock()
+	h.in <- events.Event{ID: "1", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	// The running plans stay; the discovery that follows fails too.
+	if got := h.wait(2); !slices.Equal(got, []string{"urn:aimc:a@1", "urn:aimc:b@1"}) {
+		t.Fatalf("plans after a failed recompile %v", got)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if all, _ := h.calls(); len(all) >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no discovery after the failed recompile")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestLostRunsADiscovery(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	f.set("urn:aimc:b", 2)
+	h.lost <- struct{}{}
+	if got := h.wait(2); !slices.Equal(got, []string{"urn:aimc:a@1", "urn:aimc:b@2"}) {
+		t.Fatalf("after the loss %v", got)
+	}
+}
+
+func TestUsedSubmodelOnlyOnCreateOrDelete(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	// DataLink's own writes.
+	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: "urn:operational-data"}
+	h.quiet(1)
+	h.in <- events.Event{ID: "2", Type: events.SubmodelDeleted, Subject: "urn:operational-data"}
+	h.wait(2)
+	h.in <- events.Event{ID: "3", Type: events.SubmodelCreated, Subject: "urn:operational-data"}
+	h.wait(3)
+	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a", "urn:aimc:a"}) {
+		t.Fatalf("recompiled %v", one)
+	}
+}
+
+func TestResyncAndRetry(t *testing.T) {
+	f := newFake()
+	f.down = true
+	h := startWith(t, f, 50*time.Millisecond)
+	// A failed discovery is retried.
+	h.waitAll(2)
+	f.mu.Lock()
+	f.down = false
+	f.mu.Unlock()
+	h.wait(1)
+	// And a successful one runs again at the resync.
+	all, _ := h.calls()
+	f.set("urn:aimc:b", 2)
+	h.waitAll(len(all) + 1)
+	if got := h.wait(2); !slices.Equal(got, []string{"urn:aimc:a@1", "urn:aimc:b@2"}) {
+		t.Fatalf("after the resync %v", got)
+	}
+}

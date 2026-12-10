@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/jsonization"
@@ -38,6 +39,15 @@ type Plan struct {
 	Sinks       []Sink
 	Script      *luasandbox.Script // nil without a transformation
 	Findings    []string           // if not empty, the plan is invalid and does not run
+	// Reads are the submodels whose change can change the plan: the AIMC,
+	// the AIDs of device sources, and the submodel of each source or sink
+	// that could not be resolved. Values of AAS sources and sinks are not
+	// part of a plan, so their submodels are left out.
+	Reads []string
+	// Uses are the submodels of the AAS sources and sinks that resolved.
+	// Only their creation or deletion changes the plan; an update is most
+	// often DataLink's own write.
+	Uses []string
 }
 
 // Source is a resolved source.
@@ -85,11 +95,18 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 }
 
 func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, []any) {
-	p := Plan{ID: fmt.Sprintf("%s#%d", aimcID, m.Index), Findings: m.Findings}
+	p := Plan{ID: fmt.Sprintf("%s#%d", aimcID, m.Index), Findings: m.Findings, Reads: []string{aimcID}}
 	inputs := []any{jsonable(m.Element)}
 	fail := func(format string, args ...any) {
 		p.Findings = append(p.Findings, fmt.Sprintf(format, args...))
 	}
+	add := func(ids *[]string, id string) {
+		if id != "" && !slices.Contains(*ids, id) {
+			*ids = append(*ids, id)
+		}
+	}
+	reads := func(id string) { add(&p.Reads, id) }
+	uses := func(id string) { add(&p.Uses, id) }
 
 	for _, s := range m.Sources {
 		if s.Ref == nil {
@@ -98,12 +115,17 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		target, sm, err := lookup(s.Ref, get)
 		if err != nil {
 			fail("source %q: %v", s.ID, err)
+			reads(target.SubmodelID)
 			continue
 		}
 		device, isDevice, err := aid.PropertyAt(sm, target)
 		if err != nil {
 			fail("source %q: %v", s.ID, err)
+			reads(target.SubmodelID)
 			continue
+		}
+		if isDevice {
+			reads(target.SubmodelID)
 		}
 		interval := s.Polling
 		if interval == 0 {
@@ -119,9 +141,11 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		case !isDevice:
 			if _, _, err := target.Resolve(sm); err != nil {
 				fail("source %q: %v", s.ID, err)
+				reads(target.SubmodelID)
 				continue
 			}
 			src.Submodel, src.Path, src.Interval = target.SubmodelID, target.Path(), interval
+			uses(target.SubmodelID)
 		case device.Binding == aid.BindingHTTP:
 			src.Device, src.Interval = device, interval
 		case device.Binding == aid.BindingMQTT:
@@ -147,18 +171,22 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		target, sm, err := lookup(s.Ref, get)
 		if err != nil {
 			fail("sink %q: %v", s.ID, err)
+			reads(target.SubmodelID)
 			continue
 		}
 		element, _, err := target.Resolve(sm)
 		if err != nil {
 			fail("sink %q: %v", s.ID, err)
+			reads(target.SubmodelID)
 			continue
 		}
 		prop, ok := element.(types.IProperty)
 		if !ok || element.ModelType() != types.ModelTypeProperty {
 			fail("sink %q: only a Property can be a sink yet", s.ID)
+			reads(target.SubmodelID)
 			continue
 		}
+		uses(target.SubmodelID)
 		valueType, _ := stringification.DataTypeDefXSDToString(prop.ValueType())
 		inputs = append(inputs, target.SubmodelID+"/"+target.Path()+":"+valueType)
 		p.Sinks = append(p.Sinks, Sink{

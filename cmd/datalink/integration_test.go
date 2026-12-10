@@ -1,0 +1,260 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eclipse-aascw/aas-client3.2-golang/client"
+	"github.com/eclipse-aascw/aas-client3.2-golang/submodelrepository"
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/network"
+	"github.com/testcontainers/testcontainers-go/wait"
+)
+
+// The integration tests run DataLink against BaSyx Go with its event feed,
+// in containers: go test -tags integration ./cmd/datalink/
+
+const (
+	aimcID      = "urn:studio:test:sm:asset-interfaces:aimc"
+	operational = "urn:studio:test:sm:asset-interfaces:operational-data"
+)
+
+// basyx starts PostgreSQL, the schema migrations and the BaSyx Go AAS
+// environment with the PM-200 demo and the event feed, and gives its URL.
+func basyx(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	nw, err := network.New(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = nw.Remove(context.Background()) })
+	env := map[string]string{
+		"POSTGRES_HOST": "postgres", "POSTGRES_PORT": "5432", "POSTGRES_USER": "basyx",
+		"POSTGRES_PASSWORD": "basyx", "POSTGRES_DBNAME": "basyx", "SERVER_PORT": "5004",
+	}
+	start := func(image string, aliases []string, opts ...testcontainers.ContainerCustomizer) *testcontainers.DockerContainer {
+		c, err := testcontainers.Run(ctx, image, append(opts, network.WithNetwork(aliases, nw))...)
+		testcontainers.CleanupContainer(t, c)
+		if err != nil {
+			t.Fatalf("%s: %v", image, err)
+		}
+		return c
+	}
+	start("postgres:18", []string{"postgres"},
+		testcontainers.WithEnv(map[string]string{"POSTGRES_USER": "basyx", "POSTGRES_PASSWORD": "basyx", "POSTGRES_DB": "basyx"}),
+		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute)))
+	start("eclipsebasyx/basyxconfigurationservice-go:1.1.6", nil,
+		testcontainers.WithEnv(env),
+		testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(2*time.Minute)))
+	server := map[string]string{
+		"ABAC_ENABLED":                                "false",
+		"GENERAL_AAS_PRECONFIG_PATHS":                 "/app/preconfiguration",
+		"BASYX_EVENTING_FEED_ENABLED":                 "true",
+		"BASYX_EVENTING_FEED_PUBLISH_INTERVAL_MILLIS": "100",
+	}
+	for k, v := range env {
+		server[k] = v
+	}
+	c := start("eclipsebasyx/aasenvironment-go:1.1.6", nil,
+		testcontainers.WithCmd("/app/aasenvironmentservice"),
+		testcontainers.WithEnv(server),
+		testcontainers.WithFiles(testcontainers.ContainerFile{
+			HostFilePath: "../../testdata/pm-200.json", ContainerFilePath: "/app/preconfiguration/pm-200.json", FileMode: 0o644,
+		}),
+		testcontainers.WithExposedPorts("5004/tcp"),
+		testcontainers.WithWaitStrategy(wait.ForHTTP("/description").WithPort("5004/tcp").WithStartupTimeout(2*time.Minute)))
+	url, err := c.PortEndpoint(ctx, "5004/tcp", "http")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return url
+}
+
+// logs collects DataLink's JSON log records.
+type logs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logs) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+// count gives how many records have the message, and the plan if not empty.
+func (l *logs) count(msg, plan string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, line := range strings.Split(l.buf.String(), "\n") {
+		var r struct{ Msg, Plan string }
+		if json.Unmarshal([]byte(line), &r) == nil && r.Msg == msg && (plan == "" || r.Plan == plan) {
+			n++
+		}
+	}
+	return n
+}
+
+func (l *logs) waitFor(t *testing.T, msg, plan string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for l.count(msg, plan) < n {
+		if time.Now().After(deadline) {
+			l.mu.Lock()
+			defer l.mu.Unlock()
+			t.Fatalf("no %q for %q after 20s; log:\n%s", msg, plan, l.buf.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// settle waits until no record with the message came for 2s, longer than
+// a feed poll and the debounce together.
+func (l *logs) settle(t *testing.T, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for n := l.count(msg, ""); ; {
+		time.Sleep(2 * time.Second)
+		m := l.count(msg, "")
+		if m == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%q still logged after 20s", msg)
+		}
+		n = m
+	}
+}
+
+func TestEventsReconfigure(t *testing.T) {
+	url := basyx(t)
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	config := fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: feed\n  feed:\n    interval: 200ms\n  resync: 10m\n", url)
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := &logs{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, path, slog.New(slog.NewJSONHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("DataLink stopped: %v", err)
+		}
+	})
+
+	plan0, plan1 := aimcID+"#0", aimcID+"#1"
+	out.waitFor(t, "plan started", plan0, 1)
+	out.waitFor(t, "plan started", plan1, 1)
+	server := client.Server{HTTPClient: http.DefaultClient, BaseURL: url}
+
+	// The feed starts a minute back, so the events of BaSyx Go's import of
+	// the demo recompile its AIMCs, without restarting a plan.
+	out.waitFor(t, "recompiled an AIMC after an event", "", 1)
+	out.settle(t, "recompiled an AIMC after an event")
+	if n := out.count("plan stopped", ""); n != 0 {
+		t.Fatalf("%d plans stopped after the start", n)
+	}
+
+	t.Run("writes to sinks change nothing", func(t *testing.T) {
+		recompiles := out.count("recompiled an AIMC after an event", "")
+		for i := range 3 {
+			value := fmt.Sprint(1000 + i)
+			total := types.NewProperty(types.DataTypeDefXSDDouble)
+			idShort := "Total"
+			total.SetIDShort(&idShort)
+			total.SetValue(&value)
+			if err := submodelrepository.PatchSubmodelElementByPathValueOnly(ctx, server, operational, "Power.Total", total); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(3 * time.Second) // several feed polls and debounces
+		if n := out.count("plan stopped", ""); n != 0 {
+			t.Errorf("%d plans stopped", n)
+		}
+		if n := out.count("recompiled an AIMC after an event", "") - recompiles; n != 0 {
+			t.Errorf("%d recompiles", n)
+		}
+	})
+
+	t.Run("a changed mapping restarts only its plan", func(t *testing.T) {
+		sm := getJSON(t, url, aimcID)
+		mapping := sm["submodelElements"].([]any)[0].(map[string]any)["value"].([]any)[1].(map[string]any)
+		for _, c := range mapping["value"].([]any) {
+			if c := c.(map[string]any); c["idShort"] == "Transformation" {
+				lua, _ := base64.StdEncoding.DecodeString(c["value"].(string))
+				c["value"] = base64.StdEncoding.EncodeToString(append(lua, "\n-- changed\n"...))
+			}
+		}
+		putJSON(t, url, aimcID, sm)
+		out.waitFor(t, "plan stopped", plan1, 1)
+		out.waitFor(t, "plan started", plan1, 2)
+		if n := out.count("plan stopped", plan0); n != 0 {
+			t.Errorf("the unchanged plan stopped %d times", n)
+		}
+	})
+
+	t.Run("a deleted AIMC stops its plans", func(t *testing.T) {
+		if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {
+			t.Fatal(err)
+		}
+		out.waitFor(t, "plan stopped", plan0, 1)
+		out.waitFor(t, "plan stopped", plan1, 2)
+	})
+}
+
+func submodelURL(base, id string) string {
+	return base + "/submodels/" + base64.RawURLEncoding.EncodeToString([]byte(id))
+}
+
+func getJSON(t *testing.T, base, id string) map[string]any {
+	t.Helper()
+	resp, err := http.Get(submodelURL(base, id) + "?extent=withBlobValue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var sm map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&sm); err != nil {
+		t.Fatal(err)
+	}
+	return sm
+}
+
+func putJSON(t *testing.T, base, id string, sm map[string]any) {
+	t.Helper()
+	b, _ := json.Marshal(sm)
+	req, _ := http.NewRequest(http.MethodPut, submodelURL(base, id), bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("PUT %s: %s", id, resp.Status)
+	}
+}
