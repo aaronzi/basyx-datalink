@@ -308,7 +308,7 @@ func TestWorkIsBounded(t *testing.T) {
 		"long literal":           {steps, `string.rep("a", 4000):find("a*" .. string.rep("a", 2000) .. "b")`, "too many steps"},
 		"wide set":               {steps, `string.rep("a", 2^20):find("[" .. string.rep("b", 4090) .. "]")`, "too many steps"},
 		"gmatch":                 {steps, `string.gmatch(string.rep("a", 5000), "a*a*a*b")()`, "too many steps"},
-		"gsub with Go function":  {short, `string.gsub(string.rep(string.rep("a", 2000) .. "|.-b;", 500), "([^|]*)|([^;]*);", string.match)`, "deadline exceeded"},
+		"gsub with Go function":  {short, `(function() local t = setmetatable({}, { __index = table.concat }); for i = 1, 100000 do t[i] = "" end; return string.gsub(string.rep("a", 20000), "x*", t) end)()`, "deadline exceeded"},
 		"sort with Go function":  {short, `(function() local a = string.rep("a", 2^20); local t = {}; for i = 1, 2000 do t[i] = (i % 2 == 0) and a or a .. "b" end; table.sort(t, string.upper) end)()`, "deadline exceeded"},
 		"format with __tostring": {short, `(function() local t = setmetatable({}, { __tostring = table.concat }); for i = 1, 100000 do t[i] = "" end; local a = {}; for i = 1, 20000 do a[i] = t end; return string.format(string.rep("%s", 20000), unpack(a)) end)()`, "deadline exceeded"},
 	} {
@@ -346,6 +346,7 @@ func TestStringsLikeLua51(t *testing.T) {
 		`string.format("%q", "\r")`:                                                `"\r"`,
 		`string.format("%x", 2^63)`:                                                "8000000000000000",
 		`string.format("%+x|% x|%#x|%#x", 255, 255, 0, 255)`:                       "ff|ff|0|0xff",
+		`string.format("%#06x|%#06X|%#-6x|%#6x|%#04x", 255, 255, 255, 255, 1)`:     "0x00ff|0X00FF|0xff  |  0xff|0x01",
 		`string.format("%E|%+f|% g", 1/0, 1/0, 0/0)`:                               "INF|+inf| nan",
 		`string.gmatch("b" .. string.rep("a", 30), string.rep("a*", 30) .. "b")()`: "b",
 		`string.format("%f", 1/0)`:                                                 "inf",

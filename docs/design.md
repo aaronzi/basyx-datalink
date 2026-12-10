@@ -468,8 +468,10 @@ The sandbox:
   `%x` of a negative number is its two's complement, `%g` has six digits,
   and `%c` is one byte. As in Lua 5.4 and so in Studio's preview, an
   integer directive with NaN, an infinity or a number out of range is an
-  error; Go would write a value that depends on the CPU. It accepts only Lua 5.1's directives, with at most
-  two digits of width and of precision, and needs an argument for each.
+  error; Go would write a value that depends on the CPU. Unlike Lua 5.4,
+  `%o`, `%u`, `%x` and `%X` also accept 2^63 up to 2^64, as Lua 5.1 does.
+  It accepts only Lua 5.1's directives, with at most two digits of width
+  and of precision, and needs an argument for each.
   gopher-lua hands the format to Go's `fmt`, which also takes argument
   indexes, `*` and verbs such as `%v`, and formats a string given for `%f`
   as `%!f(string=…)`.

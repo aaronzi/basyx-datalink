@@ -396,6 +396,11 @@ func format(L *lua.LState) int {
 			if c == 'u' {
 				c = 'd'
 			}
+			// Go's zero padding leaves the 0x out of the width; C counts it.
+			if (c == 'x' || c == 'X') && strings.Contains(flags, "#") && strings.Contains(flags, "0") &&
+				!strings.Contains(flags, "-") && precision < 0 && width > 2 {
+				width -= 2
+			}
 			text = fmt.Sprintf(verb(flags, c), n)
 		case 'e', 'E', 'f', 'g', 'G':
 			n := float64(L.CheckNumber(arg))
