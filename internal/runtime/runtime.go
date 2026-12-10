@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
@@ -139,23 +140,19 @@ func (r *Runner) run(ctx context.Context) {
 		if len(fresh) > 0 {
 			err = r.evaluate(ctx, fresh)
 		}
+		var scriptErr *luasandbox.ScriptError
 		switch {
-		case err != nil && len(fresh) < len(r.plan.Sources):
+		case err != nil && len(fresh) < len(r.plan.Sources) && errors.As(err, &scriptErr):
 			// Most likely a transformation that reads a source without a fresh
 			// value, as the demo's do: nothing is written until it has one.
-			for id, err := range stale {
-				setState("degraded", "source", id, "error", short(err))
-				break
-			}
+			r.log.Debug("waiting for sources", "error", short(err))
+			degraded(stale, setState)
 		case err != nil:
 			setState("failing", "error", short(err))
-		case len(stale) > 0:
-			for id, err := range stale {
-				setState("degraded", "source", id, "error", short(err))
-				break
-			}
 		default:
-			setState("running")
+			if !degraded(stale, setState) {
+				setState("running")
+			}
 		}
 	}
 }
@@ -170,13 +167,27 @@ func short(err error) string {
 	return s
 }
 
-func apply(u update, values map[string]any, stale map[string]error) {
-	if u.err != nil {
-		stale[u.source] = u.err
-		return
+// degraded reports the first stale source, if there is one.
+func degraded(stale map[string]error, setState func(string, ...any)) bool {
+	for id, err := range stale {
+		setState("degraded", "source", id, "error", short(err))
+		return true
 	}
-	delete(stale, u.source)
-	values[u.source] = u.value
+	return false
+}
+
+func apply(u update, values map[string]any, stale map[string]error) {
+	switch {
+	case u.err != nil:
+		stale[u.source] = u.err
+	case u.value == nil:
+		// A Property without a value: the source has none yet.
+		delete(stale, u.source)
+		delete(values, u.source)
+	default:
+		delete(stale, u.source)
+		values[u.source] = u.value
+	}
 }
 
 // subscribe subscribes the source until the context ends, and tries again

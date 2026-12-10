@@ -248,6 +248,51 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
+func TestErrorsWhileWaiting(t *testing.T) {
+	// Only an error of the script itself may come from a missing source.
+	for name, p := range map[string]plan.Plan{
+		"no transformation": {Sinks: []plan.Sink{{ID: "polled"}, {ID: "pushed"}}},
+		"no SinkId":         {Script: compile(t, `function aimc_main(s) return { nope = s.polled } end`), Sinks: []plan.Sink{{ID: "polled"}}},
+		"time limit":        {Script: compile(t, `function aimc_main(s) while true do end end`), Sinks: []plan.Sink{{ID: "polled"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p.ID, p.Fingerprint = "aimc#0", "fp"
+			p.Sources = []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}}
+			var log logBuffer
+			sinks := newSinks()
+			sinks.failFor = "polled"
+			s := NewSupervisor(&fakeSources{value: 1}, sinks, slog.New(slog.NewTextHandler(&log, nil)))
+			defer s.StopAll()
+			s.Apply(context.Background(), []plan.Plan{p})
+			waitFor(t, "failing", func() bool { return strings.Contains(log.String(), "plan failing") })
+		})
+	}
+}
+
+func TestPropertyWithoutValueIsMissing(t *testing.T) {
+	// An AAS Property without a value reads as nil: the source has none, so
+	// the error of an unguarded transformation is not a failure.
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp",
+		Script:  compile(t, `function aimc_main(s) return { sum = s.polled + s.pushed } end`),
+		Sources: []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}},
+		Sinks:   []plan.Sink{{ID: "sum"}},
+	}
+	var log logBuffer
+	sources := &fakeSources{value: 1}
+	sinks := newSinks()
+	s := NewSupervisor(sources, sinks, slog.New(slog.NewTextHandler(&log, nil)))
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "a subscription", sources.subscribed)
+	sources.push(nil)
+	reads := sources.readCount()
+	waitFor(t, "more polls", func() bool { return sources.readCount() >= reads+5 })
+	if strings.Contains(log.String(), "failing") {
+		t.Fatal("a source without a value was reported as failing")
+	}
+}
+
 func TestPairsAreIndependent(t *testing.T) {
 	// The pushed source never delivers, as an MQTT topic without a retained
 	// message; the polled pair is still written.

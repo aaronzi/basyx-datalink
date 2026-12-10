@@ -311,3 +311,35 @@ func TestCredentialIsReadOnEachConnect(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionPerBinding(t *testing.T) {
+	// The same user name in two AIDs, and nosec: each connection reads only
+	// its own binding's secret.
+	t.Setenv("MQTT_USER", "meter")
+	t.Setenv("MQTT_PASSWORD", "right")
+	b := newBroker(t, "")
+	store := secrets.Store{}
+	for _, id := range []string{"urn:aid:a", "urn:aid:b"} {
+		store = append(store, secrets.Binding{
+			AID: id, Interface: "InterfaceMQTT", Scheme: "basic_sc", Origin: "mqtt://" + b.addr,
+			Username: secrets.Secret{Env: "MQTT_USER"}, Password: secrets.Secret{Env: "MQTT_PASSWORD"},
+		})
+	}
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	for i, security := range []map[string]string{{"basic_sc": "basic"}, {"basic_sc": "basic"}, {"nosec_sc": "nosec"}} {
+		stop, err := pool.Subscribe(context.Background(), plan.Source{ID: "x", Device: &aid.Property{
+			AIDSubmodelID: []string{"urn:aid:a", "urn:aid:b", "urn:aid:a"}[i], Interface: "InterfaceMQTT", Binding: aid.BindingMQTT,
+			Base: "mqtt://" + b.addr, Href: "pm200/power", Type: "number", Security: security,
+		}}, func(any, error) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+	}
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	if len(pool.brokers) != 3 {
+		t.Fatalf("got %d connections, want 3", len(pool.brokers))
+	}
+}

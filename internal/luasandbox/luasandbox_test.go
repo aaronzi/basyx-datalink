@@ -218,7 +218,6 @@ end`, nil)
 	// Patterns that backtrack too long, also those an estimate missed.
 	for name, src := range map[string]string{
 		"frontier":       `string.rep("f", 61):find(string.rep("%f[f]*", 12) .. "y")`,
-		"long literal":   `string.rep("a", 4000):find("a*" .. string.rep("a", 2000) .. "b")`,
 		"deep recursion": `string.rep("f", 999000):find("[f]*")`,
 	} {
 		start := time.Now()
@@ -252,32 +251,28 @@ function aimc_main(s) calls = (calls or 0) + 1; return { n = calls } end`, limit
 
 func TestSandbox(t *testing.T) {
 	cases := map[string]string{
-		"io":                  `function aimc_main(s) return { x = io.open("/etc/passwd") } end`,
-		"os":                  `function aimc_main(s) os.exit(1) end`,
-		"require":             `function aimc_main(s) require("os") end`,
-		"loadstring":          `function aimc_main(s) return loadstring("return 1")() end`,
-		"dofile":              `function aimc_main(s) dofile("/etc/passwd") end`,
-		"debug":               `function aimc_main(s) return debug.getinfo(1) end`,
-		"endless loop":        `function aimc_main(s) while true do end end`,
-		"deep recursion":      `local function f(n) return f(n + 1) + 1 end function aimc_main(s) return { x = f(1) } end`,
-		"string.rep":          `function aimc_main(s) return { x = string.rep("x", 1e9) } end`,
-		"huge table":          `function aimc_main(s) local t = {} for i = 1, 1e9 do t[i] = i end return t end`,
-		"no aimc_main":        `function main(s) return {} end`,
-		"not a table":         `function aimc_main(s) return 5 end`,
-		"NaN":                 `function aimc_main(s) return { x = 0/0 } end`,
-		"infinite number":     `function aimc_main(s) return { x = 1/0 } end`,
-		"error":               `function aimc_main(s) error("broken") end`,
-		"table result":        `function aimc_main(s) return { x = {} } end`,
-		"shared subtables":    `function aimc_main(s) local a = 1; for i = 1, 30 do a = {x = a, y = a} end; return {sink = a} end`,
-		"backtracking":        `function aimc_main(s) local x = string.rep("a", 30); return { x = x:find(string.rep("a*", 30) .. "b") } end`,
-		"backtracking method": `function aimc_main(s) local x = string.rep("a", 5000); return { x = x:match("a*a*a*b") } end`,
-		"gsub":                `function aimc_main(s) local x = string.rep("x", 2^20); return { x = x:gsub(".", x) } end`,
-		"gsub table":          `function aimc_main(s) return { x = string.gsub(string.rep("a", 2^20), "a", { a = string.rep("b", 1024) }) } end`,
-		"gsub function":       `function aimc_main(s) local b = string.rep("b", 2^20); return { x = string.gsub(string.rep("a", 1000), "a", function() return b end) } end`,
-		"optional chain":      `function aimc_main(s) return { x = string.find(string.rep("a", 40), string.rep("a?", 40) .. "b") } end`,
-		"back-references":     `function aimc_main(s) return { x = string.rep("a", 9999):find("(.-)%1%1%1x") } end`,
-		"nested captures":     `function aimc_main(s) local p = string.rep("(", 1048576); for i = 1, 5 do p = p .. p end; string.find("", p); return {} end`,
-		"many captures":       `function aimc_main(s) return { x = string.find("a", string.rep("(a)", 33)) } end`,
+		"io":               `function aimc_main(s) return { x = io.open("/etc/passwd") } end`,
+		"os":               `function aimc_main(s) os.exit(1) end`,
+		"require":          `function aimc_main(s) require("os") end`,
+		"loadstring":       `function aimc_main(s) return loadstring("return 1")() end`,
+		"dofile":           `function aimc_main(s) dofile("/etc/passwd") end`,
+		"debug":            `function aimc_main(s) return debug.getinfo(1) end`,
+		"endless loop":     `function aimc_main(s) while true do end end`,
+		"deep recursion":   `local function f(n) return f(n + 1) + 1 end function aimc_main(s) return { x = f(1) } end`,
+		"string.rep":       `function aimc_main(s) return { x = string.rep("x", 1e9) } end`,
+		"huge table":       `function aimc_main(s) local t = {} for i = 1, 1e9 do t[i] = i end return t end`,
+		"no aimc_main":     `function main(s) return {} end`,
+		"not a table":      `function aimc_main(s) return 5 end`,
+		"NaN":              `function aimc_main(s) return { x = 0/0 } end`,
+		"infinite number":  `function aimc_main(s) return { x = 1/0 } end`,
+		"error":            `function aimc_main(s) error("broken") end`,
+		"table result":     `function aimc_main(s) return { x = {} } end`,
+		"shared subtables": `function aimc_main(s) local a = 1; for i = 1, 30 do a = {x = a, y = a} end; return {sink = a} end`,
+		"gsub":             `function aimc_main(s) local x = string.rep("x", 2^20); return { x = x:gsub(".", x) } end`,
+		"gsub table":       `function aimc_main(s) return { x = string.gsub(string.rep("a", 2^20), "a", { a = string.rep("b", 1024) }) } end`,
+		"gsub function":    `function aimc_main(s) local b = string.rep("b", 2^20); return { x = string.gsub(string.rep("a", 1000), "a", function() return b end) } end`,
+		"nested captures":  `function aimc_main(s) local p = string.rep("(", 1048576); for i = 1, 5 do p = p .. p end; string.find("", p); return {} end`,
+		"many captures":    `function aimc_main(s) return { x = string.find("a", string.rep("(a)", 33)) } end`,
 	}
 	for name, source := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -289,6 +284,87 @@ func TestSandbox(t *testing.T) {
 				t.Fatalf("took %v", d)
 			}
 		})
+	}
+}
+
+func TestWorkIsBounded(t *testing.T) {
+	// The step budget stops these, long before the time limit would.
+	steps := Limits{Timeout: 10 * time.Second, CallStackSize: 256, RegistryMaxSize: 65536}
+	// These call Go functions many times in one library call, each within
+	// the budget; the time limit stops them.
+	short := Limits{Timeout: 200 * time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536}
+	for name, c := range map[string]struct {
+		limits Limits
+		source string
+		want   string
+	}{
+		"backtracking":          {steps, `string.rep("a", 30):find(string.rep("a*", 30) .. "b")`, "too many steps"},
+		"method":                {steps, `string.rep("a", 5000):match("a*a*a*b")`, "too many steps"},
+		"optional chain":        {steps, `string.find(string.rep("a", 40), string.rep("a?", 40) .. "b")`, "too many steps"},
+		"back-references":       {steps, `string.rep("a", 9999):find("(.-)%1%1%1x")`, "too many steps"},
+		"long literal":          {steps, `string.rep("a", 4000):find("a*" .. string.rep("a", 2000) .. "b")`, "too many steps"},
+		"wide set":              {steps, `string.rep("a", 2^20):find("[" .. string.rep("b", 4090) .. "]")`, "too many steps"},
+		"gmatch":                {steps, `string.gmatch(string.rep("a", 5000), "a*a*a*b")()`, "too many steps"},
+		"gsub with Go function": {short, `string.gsub(string.rep(string.rep("a", 2000) .. "|.-b;", 500), "([^|]*)|([^;]*);", string.match)`, "deadline exceeded"},
+		"sort with Go function": {short, `(function() local a = string.rep("a", 2^20); local t = {}; for i = 1, 2000 do t[i] = (i % 2 == 0) and a or a .. "b" end; table.sort(t, string.find) end)()`, "deadline exceeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			script, err := Compile("function aimc_main(s) local x = "+c.source+" return {} end", c.limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			_, err = script.Run(context.Background(), nil)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+			if d := time.Since(start); d > time.Second {
+				t.Fatalf("took %v", d)
+			}
+		})
+	}
+}
+
+func TestStringsLikeLua51(t *testing.T) {
+	for expr, want := range map[string]string{
+		`string.format("%.2f", "3.14159")`:               "3.14",
+		`string.format("%x", "255")`:                     "ff",
+		`string.format("%d", "3.7")`:                     "3",
+		`string.format("%u", 3)`:                         "3",
+		`string.format("%x", -1)`:                        "ffffffffffffffff",
+		`string.format("%g", 0.1 + 0.2)`:                 "0.3",
+		`string.format("%g", 1234567)`:                   "1.23457e+06",
+		`string.format("%5.1f|%-5s|%#x", 1.5, "ab", 31)`: "  1.5|ab   |0x1f",
+		`#string.format("%c", 200)`:                      "1",
+		`string.format("%q", "a\"\\\0")`:                 `"a\"\\\000"`,
+		`string.format("%.1f %%", 12.34, 99)`:            "12.3 %",
+		`string.format("%f", 1/0)`:                       "inf",
+		`select("#", string.gmatch("ab", "^a")())`:       "0",
+		`string.gmatch("^ab", "^a")()`:                   "^a",
+		`table.concat({ "a", "b", "c" }, ",")`:           "a,b,c",
+		`table.concat({ 0.1 + 0.2, 1 }, ",")`:            "0.3,1",
+		`string.gsub(0.1 + 0.2, "%.", ",")`:              "0,3",
+		`string.match(1/3, "^0%.(%d+)$")`:                "33333333333333",
+		`string.upper(1e15)`:                             "1E+15",
+		`string.len(0.1 + 0.2)`:                          "3",
+		`(function() local t = { "c", "a", "b" }; table.sort(t); return table.concat(t, " ") end)()`:                                  "a b c",
+		`(function() local t = { "c", "a", "b" }; table.sort(t, function(x, y) return x > y end); return table.concat(t, " ") end)()`: "c b a",
+	} {
+		result, err := run(t, "function aimc_main(s) return { x = tostring("+expr+") } end", nil)
+		if err != nil || result["x"] != want {
+			t.Errorf("%s: got %q, %v; want %q", expr, result["x"], err, want)
+		}
+	}
+	for want, expr := range map[string]string{
+		"ends with '%'": `string.match("x", "%")`,
+		"no value":      `string.format("%d %d", 1)`,
+		"number":        `string.format("%d", "abc")`,
+		"invalid value": `table.concat({ {} })`,
+	} {
+		_, err := run(t, "function aimc_main(s) local x = "+expr+" return {} end", nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", expr, err, want)
+		}
 	}
 }
 

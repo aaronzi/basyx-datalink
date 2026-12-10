@@ -4,9 +4,9 @@
 // SPDX-License-Identifier: MIT
 
 // Package pm is the Lua pattern matcher of gopher-lua v1.1.2 (pm/pm.go),
-// with a budget of matching steps per call, so that a pattern can not run
-// for longer than DataLink allows in one library call. Changes to the
-// original are marked "DataLink:".
+// with a budget of matching steps per call that also ends when the caller
+// is done, so that a pattern can not run for longer than DataLink allows.
+// Changes to the original are marked "DataLink:".
 package pm
 
 import (
@@ -535,7 +535,39 @@ func compilePattern(p pattern, ps ...*iptr) []inst {
 
 // Simple recursive virtual machine based on the
 // "Regular Expression Matching: the Virtual Machine Approach" (https://swtch.com/~rsc/regexp/regexp2.html)
-func recursiveVM(src []byte, insts []inst, pc, sp, recLevel int, budget *int, ms ...*MatchData) (bool, int, *MatchData) {
+// Budget bounds the work of one call. DataLink: new.
+type Budget struct {
+	Steps int
+	Done  <-chan struct{} // the call stops once it is closed
+}
+
+// step spends one step; the budget is checked every 4096 steps, which keeps
+// the hot path short.
+func (b *Budget) step() {
+	if b.Steps--; b.Steps&0xfff == 0 {
+		b.check()
+	}
+}
+
+func (b *Budget) spend(n int) {
+	before := b.Steps
+	if b.Steps -= n; before>>12 != b.Steps>>12 {
+		b.check()
+	}
+}
+
+func (b *Budget) check() {
+	if b.Steps < 0 {
+		panic(newError(_UNKNOWN, "pattern takes too many steps"))
+	}
+	select {
+	case <-b.Done:
+		panic(newError(_UNKNOWN, "pattern stopped at the time limit"))
+	default:
+	}
+}
+
+func recursiveVM(src []byte, insts []inst, pc, sp, recLevel int, budget *Budget, ms ...*MatchData) (bool, int, *MatchData) {
 	recLevel++
 	if recLevel > maxRecursionLevel {
 		panic(newError(_UNKNOWN, "pattern/input too complex"))
@@ -547,13 +579,15 @@ func recursiveVM(src []byte, insts []inst, pc, sp, recLevel int, budget *int, ms
 		m = ms[0]
 	}
 redo:
-	// DataLink: each instruction and each character compared costs a step.
-	if *budget--; *budget < 0 {
-		panic(newError(_UNKNOWN, "pattern takes too many steps"))
-	}
+	// DataLink: each instruction and each character compared costs a step,
+	// and each class of a set it is compared with.
+	budget.step()
 	inst := insts[pc]
 	switch inst.OpCode {
 	case opChar:
+		if set, ok := inst.Class.(*setClass); ok {
+			budget.spend(len(set.Classes))
+		}
 		if sp >= len(src) || !inst.Class.Matches(int(src[sp])) {
 			return false, sp, m
 		}
@@ -590,7 +624,7 @@ redo:
 		}
 		count := 1
 		for sp = sp + 1; sp < len(src); sp++ {
-			*budget-- // DataLink
+			budget.step() // DataLink
 			if int(src[sp]) == inst.Operand2 {
 				count--
 			}
@@ -610,7 +644,7 @@ redo:
 			panic(newError(_UNKNOWN, "invalid capture index"))
 		}
 		capture := src[m.Capture(idx):m.Capture(idx+1)]
-		*budget -= len(capture) // DataLink
+		budget.spend(len(capture)) // DataLink
 		for i := 0; i < len(capture); i++ {
 			if i+sp >= len(src) || capture[i] != src[i+sp] {
 				return false, sp, m
@@ -629,8 +663,15 @@ redo:
 
 // Find gives the matches of the pattern in src from offset, at most limit
 // of them if limit is not negative, within steps matching steps.
-// DataLink: steps is new.
-func Find(p string, src []byte, offset, limit, steps int) (matches []*MatchData, err error) {
+// Pattern is a compiled pattern. DataLink: Find is split into Compile and
+// Pattern.Find, so that gmatch compiles once and matches lazily.
+type Pattern struct {
+	pat   *seqPattern
+	insts []inst
+}
+
+// Compile compiles the pattern.
+func Compile(p string) (pattern *Pattern, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			if perr, ok := v.(*Error); ok {
@@ -641,10 +682,23 @@ func Find(p string, src []byte, offset, limit, steps int) (matches []*MatchData,
 		}
 	}()
 	pat := parsePattern(newScanner([]byte(p)), true)
-	insts := compilePattern(pat)
+	return &Pattern{pat, compilePattern(pat)}, nil
+}
+
+// Find gives up to limit matches from offset on (all if limit is -1).
+func (p *Pattern) Find(src []byte, offset, limit int, budget *Budget) (matches []*MatchData, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			if perr, ok := v.(*Error); ok {
+				err = perr
+			} else {
+				panic(v)
+			}
+		}
+	}()
 	matches = []*MatchData{}
 	for sp := offset; sp <= len(src); {
-		ok, nsp, ms := recursiveVM(src, insts, 0, sp, 0, &steps)
+		ok, nsp, ms := recursiveVM(src, p.insts, 0, sp, 0, budget)
 		sp++
 		if ok {
 			if sp < nsp {
@@ -652,11 +706,9 @@ func Find(p string, src []byte, offset, limit, steps int) (matches []*MatchData,
 			}
 			matches = append(matches, ms)
 		}
-		if len(matches) == limit || pat.MustHead {
+		if len(matches) == limit || p.pat.MustHead {
 			break
 		}
 	}
 	return
 }
-
-/* }}} */

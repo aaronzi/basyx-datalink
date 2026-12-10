@@ -300,6 +300,9 @@ func TestFindings(t *testing.T) {
 		{"no base, relative href", 1, func(env map[string]any) {
 			set(endpoint(env, "InterfaceHTTP"), "base", "")
 		}, "has no base"},
+		{"no href", 1, func(env map[string]any) {
+			set(forms(env, "InterfaceHTTP", "voltage_l1"), "href", "")
+		}, "no href"},
 		{"htv_headers", 1, func(env map[string]any) {
 			form := forms(env, "InterfaceHTTP", "voltage_l1").(map[string]any)
 			form["value"] = append(form["value"].([]any), map[string]any{"idShort": "htv_headers", "modelType": "SubmodelElementCollection",

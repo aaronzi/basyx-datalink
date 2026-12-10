@@ -179,11 +179,18 @@ func (s *Script) run(ctx context.Context, sources map[string]any) (map[string]an
 	return values, bad
 }
 
+// ScriptError is an error the script raised, or one of a library function
+// it called, as opposed to the time limit or a result DataLink refuses.
+type ScriptError struct{ Err error }
+
+func (e *ScriptError) Error() string { return "lua: " + e.Err.Error() }
+func (e *ScriptError) Unwrap() error { return e.Err }
+
 func wrap(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("lua: %w", ctx.Err())
 	}
-	return fmt.Errorf("lua: %w", err)
+	return &ScriptError{err}
 }
 
 func toLua(L *lua.LState, v any) (lua.LValue, error) {

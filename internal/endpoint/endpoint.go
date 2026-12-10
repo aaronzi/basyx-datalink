@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -140,18 +141,31 @@ func (p *Pool) readHTTP(ctx context.Context, d *aid.Property) (any, error) {
 // one, checked against the URL it will be sent to. nosec needs none; the plan
 // compiler rejects other schemes.
 func (p *Pool) credential(d *aid.Property, target string) (user, password string, basic bool, err error) {
-	for name, scheme := range d.Security {
-		if scheme == "basic" {
-			user, password, err = p.secrets.Basic(d.AIDSubmodelID, d.Interface, name, target)
-			return user, password, true, err
-		}
+	if name := basicScheme(d); name != "" {
+		user, password, err = p.secrets.Basic(d.AIDSubmodelID, d.Interface, name, target)
+		return user, password, true, err
 	}
 	return "", "", false, nil
 }
 
+// basicScheme gives the name of the property's basic scheme, or "" for
+// nosec.
+func basicScheme(d *aid.Property) string {
+	var names []string
+	for name, scheme := range d.Security {
+		if scheme == "basic" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return slices.Min(names)
+}
+
 // Subscribe subscribes a pushed source. deliver is called with each value
-// or decoding error, from the MQTT client's goroutine. The returned function
-// ends the subscription.
+// or decoding error, from any goroutine. The returned function ends the
+// subscription.
 func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
 	d := src.Device
 	u, err := url.Parse(d.Base)
@@ -167,13 +181,17 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	}
 	// A secret that can not be read yet fails the subscription, which the
 	// runner tries again.
-	user, _, _, err := p.credential(d, d.Base)
-	if err != nil {
+	if _, _, _, err := p.credential(d, d.Base); err != nil {
 		return nil, err
 	}
 	topic := d.Href // aid gives the topic name
 
-	key := host + "\x00" + user
+	// One connection per broker and credential binding, whose secret it
+	// reads on reconnecting; nosec sources share one without a credential.
+	key := host + "\x00"
+	if name := basicScheme(d); name != "" {
+		key += strings.Join([]string{d.AIDSubmodelID, d.Interface, name}, "\x00")
+	}
 	p.mu.Lock()
 	b, ok := p.brokers[key]
 	if !ok {

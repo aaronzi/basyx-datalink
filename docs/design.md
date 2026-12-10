@@ -321,14 +321,16 @@ Each plan has one runner, a goroutine that owns the plan's state:
 Sources deliver values to the runner over a channel. The runner evaluates the
 mapping when a value arrives, with the sources that have a fresh value, as
 AIMC 2.0 re-evaluates the whole configuration on any change. A source
-without a value yet, such as an MQTT topic without a retained message, or a
-failing one is left out (nil in Lua). So one source does not hold back the
+without a value yet, such as an MQTT topic without a retained message or an
+AAS Property without a value, or a failing one is left out (nil in Lua). So one source does not hold back the
 outputs that do not need it: Studio's block editor writes each output only
 when the sources it needs have a value, and without a transformation each
 source/sink pair is written on its own. A hand-written transformation that
-reads a missing source gets nil; if it then fails, as the transformations of
-Studio's demo do, the runner reports no error and writes nothing until every
-source has a fresh value, as if it had waited for them. Evaluations of one plan
+reads a missing source gets nil; if it then raises an error, as the
+transformations of Studio's demo do, the runner reports no error and writes
+nothing until every source has a fresh value, as if it had waited for them.
+Every other error, such as the time limit, an unknown `SinkId` or a value
+that does not fit its sink, makes the plan failing. Evaluations of one plan
 never overlap. Values that arrive during an evaluation are folded into one
 next evaluation with the newest value of each source, so a fast source can
 not build up a queue.
@@ -363,14 +365,23 @@ mappings read the same HTTP resource or Modbus registers. In the spike each
 runner still polls its own sources; the scheduler comes with Modbus in
 milestone 2.
 
+A pushed source whose subscription fails, such as before a secret file is
+mounted, is subscribed again with backoff from one second to 30 seconds. A
+topic the broker refuses is tried again after 30 seconds, with at most one
+pending retry per topic, also across reconnections, and not after its last
+plan stopped.
+
 ### Endpoint Pool
 
 Connections belong to the endpoint pool, not to runners. The pool keys them by
 binding, address and credential, and counts the plans that use them:
 
-* HTTP: one `*http.Client` per credential, with keep-alive.
-* MQTT: one client per broker and credential. Subscriptions of all plans are
-  multiplexed on it, and a topic is unsubscribed when its last plan stops.
+* HTTP: one `*http.Client` with keep-alive. The credential is read and set
+  on each request.
+* MQTT: one client per broker and credential binding (AID, interface and
+  scheme), or one per broker for `nosec`. It reads its binding's secret on
+  each connection attempt. Subscriptions of all plans are multiplexed on it,
+  and a topic is unsubscribed when its last plan stops.
 * Modbus TCP: one connection per host, port and unit. Requests on it are
   serialized, as most devices handle one request at a time.
 * OPC UA: one session per endpoint and credential, with one subscription that
@@ -434,25 +445,37 @@ The sandbox:
   (`LState.SetContext`), so an endless loop ends with an error.
 * `callStackSize` and `registryMaxSize` bound the call depth and the value
   stack.
-* The context is checked between Lua instructions, not inside the Go
-  functions of the libraries. The string functions that can run long in one
-  call are replaced. `string.rep` and `string.gsub` create at most 1 MiB.
-  `find`, `match`, `gmatch` and `gsub` run on a copy of gopher-lua's
-  pattern matcher (`internal/luasandbox/pm`, MIT) that counts its steps and
-  stops a call after 10^7 of them, about 50 ms, and at a recursion depth of
-  200,000. They refuse patterns longer than 4 KiB or with more than 32
-  captures, since gopher-lua parses captures by recursion, and `%f`, which
-  gopher-lua reads as the letter f rather than as a frontier.
+* The VM checks the context between Lua instructions, not inside the Go
+  functions of the libraries. The functions that can run long in one call
+  are replaced. `string.rep`, `string.gsub`, `string.format` and
+  `table.concat` create at most 1 MiB. `find`, `match`, `gmatch` and `gsub`
+  run on a copy of gopher-lua's pattern matcher (`internal/luasandbox/pm`,
+  MIT) that counts its steps, including each class of a set a character is
+  compared with, and stops a call after 10^7 of them, about 50 ms, at a
+  recursion depth of 200,000, or at the time limit. They refuse patterns
+  longer than 4 KiB or with more than 32 captures, since gopher-lua parses
+  captures by recursion, `%f`, which gopher-lua reads as the letter f rather
+  than as a frontier, and a pattern that ends in `%`. `gmatch` finds one
+  match per step of the loop, and `^` is no anchor there, as in Lua 5.1.
+  The string functions, `gsub` per replacement and `table.sort` per
+  comparison also check the time limit, since a Go function as the
+  replacement or the comparator, such as `table.sort(t, string.find)`, runs
+  without the VM.
 * DataLink's `gsub` is linear and follows Lua 5.1: a count below 1 replaces
   nothing, and a number is accepted as the replacement. gopher-lua's copies
-  the whole string for every match. `string.format` accepts only Lua 5.1's
-  directives, with at most two digits of width and of precision, and needs
-  an argument for each; gopher-lua hands the format to Go's `fmt`, which
-  also takes argument indexes, `*` and verbs such as `%v`.
-* `tostring`, `%s` in `string.format` and `gsub` write numbers with `%.14g`
-  as Lua 5.1 does, so `0.1 + 0.2` gives `0.3`, as in Studio's preview. Inside
-  the VM, `..` still writes all digits (`0.30000000000000004`); that can
-  only change in gopher-lua.
+  the whole string for every match. DataLink's `string.format` formats each
+  directive as Lua 5.1 does: numeric strings are numbers, `%d` truncates,
+  `%x` of a negative number is its two's complement, `%g` has six digits,
+  and `%c` is one byte. It accepts only Lua 5.1's directives, with at most
+  two digits of width and of precision, and needs an argument for each.
+  gopher-lua hands the format to Go's `fmt`, which also takes argument
+  indexes, `*` and verbs such as `%v`, and formats a string given for `%f`
+  as `%!f(string=…)`.
+* The library writes numbers with `%.14g` as Lua 5.1 does, so `0.1 + 0.2`
+  gives `0.3`, as in Studio's preview: `tostring`, `%s` and `%q`, `gsub`,
+  `table.concat`, and a number given to a string function for a string.
+  Inside the VM, `..` still writes all digits (`0.30000000000000004`); that
+  can only change in gopher-lua.
 * The registry grows by 4096 slots at a time; gopher-lua's default of 32
   copies it on every step, which costs quadratic time up to
   `registryMaxSize`.
@@ -474,12 +497,6 @@ written in this evaluation. A key that is not a `SinkId`, a result that is not
 a table, a table as a value, NaN or an infinite number is an error of the
 mapping. So is a value that does not fit its sink, and then no sink of the
 evaluation is written, whatever the order of the sinks.
-
-A pushed source whose subscription fails, such as before a secret file is
-mounted, is subscribed again with backoff from one second to 30 seconds. A
-topic the broker refuses is tried again after 30 seconds, with at most one
-pending retry per topic, also across reconnections, and not after its last
-plan stopped.
 
 ## Writing Values
 
@@ -720,8 +737,10 @@ Studio's ADR 0055 keeps live device access out of Studio.
 
 ## Observability
 
-* Logs: `log/slog` with JSON output, one record per plan state change and per
-  error, with the plan ID. Payloads are logged only at debug level. Error
+* Logs: `log/slog` with JSON output, one record per plan state change, with
+  the plan ID and the error that caused it. Further errors while the state
+  stays the same are not logged again, so a failing plan does not flood the
+  log; failed writes are logged per retry. Payloads are logged only at debug level. Error
   text is cut to 1 KiB, since a transformation can raise an error of any
   size, and decoding errors name the type and length of a value rather
   than quote it.
@@ -797,7 +816,9 @@ brokers. HTTP uses `net/http`.
   deep recursion, huge tables).
 * Runners, the scheduler and the writer are tested with fake endpoints and a
   fake clock. In the spike they use fake endpoints and short real delays,
-  set for the tests, and wait for events rather than sleeping.
+  set for the tests, and wait for events rather than sleeping. Where a test
+  checks that something does not happen, such as a retry within a window,
+  it waits for that window.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
   Mosquitto, an HTTP mock, and from milestone 2 a Modbus simulator and an OPC
   UA demo server. They check the acceptance criteria of #1, such as values
@@ -805,8 +826,8 @@ brokers. HTTP uses `net/http`.
   They come in milestone 2. In the spike the Docker Compose demo is the
   end-to-end check, and the MQTT client is tested against a minimal broker
   in the test.
-* CI runs `gofmt`, `go vet`, golangci-lint, `go test -race` and the REUSE
-  check. The Go checks come with the first code, since `go vet` and
+* CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
+  and the REUSE check. The Go checks come with the first code, since `go vet` and
   `go test` fail on a module without packages.
 
 ## Milestones

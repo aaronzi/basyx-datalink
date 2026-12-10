@@ -181,6 +181,9 @@ func (p *Property) resolveHTTP() error {
 	if p.Method != "GET" {
 		return fmt.Errorf("htv_methodName %s: a property is read with GET", p.Method)
 	}
+	if p.Href == "" { // it would resolve to the base itself
+		return fmt.Errorf("the form has no href")
+	}
 	base, err := baseURL(p.Base, "http", "https")
 	if err != nil {
 		return err
