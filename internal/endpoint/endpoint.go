@@ -238,7 +238,7 @@ type handler struct {
 }
 
 // broker is one MQTT connection, shared by every plan that uses the broker
-// with the same user.
+// with the same credential binding, or by all nosec plans of the broker.
 type broker struct {
 	cm    *autopaho.ConnectionManager
 	log   *slog.Logger

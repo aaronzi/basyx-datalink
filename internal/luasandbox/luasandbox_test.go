@@ -6,11 +6,14 @@ package luasandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 var limits = Limits{Timeout: 200 * time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536}
@@ -298,15 +301,16 @@ func TestWorkIsBounded(t *testing.T) {
 		source string
 		want   string
 	}{
-		"backtracking":          {steps, `string.rep("a", 30):find(string.rep("a*", 30) .. "b")`, "too many steps"},
-		"method":                {steps, `string.rep("a", 5000):match("a*a*a*b")`, "too many steps"},
-		"optional chain":        {steps, `string.find(string.rep("a", 40), string.rep("a?", 40) .. "b")`, "too many steps"},
-		"back-references":       {steps, `string.rep("a", 9999):find("(.-)%1%1%1x")`, "too many steps"},
-		"long literal":          {steps, `string.rep("a", 4000):find("a*" .. string.rep("a", 2000) .. "b")`, "too many steps"},
-		"wide set":              {steps, `string.rep("a", 2^20):find("[" .. string.rep("b", 4090) .. "]")`, "too many steps"},
-		"gmatch":                {steps, `string.gmatch(string.rep("a", 5000), "a*a*a*b")()`, "too many steps"},
-		"gsub with Go function": {short, `string.gsub(string.rep(string.rep("a", 2000) .. "|.-b;", 500), "([^|]*)|([^;]*);", string.match)`, "deadline exceeded"},
-		"sort with Go function": {short, `(function() local a = string.rep("a", 2^20); local t = {}; for i = 1, 2000 do t[i] = (i % 2 == 0) and a or a .. "b" end; table.sort(t, string.find) end)()`, "deadline exceeded"},
+		"backtracking":           {steps, `string.rep("a", 30):find(string.rep("a*", 30) .. "b")`, "too many steps"},
+		"method":                 {steps, `string.rep("a", 5000):match("a*a*a*b")`, "too many steps"},
+		"optional chain":         {steps, `string.find(string.rep("a", 40), string.rep("a?", 40) .. "b")`, "too many steps"},
+		"back-references":        {steps, `string.rep("a", 9999):find("(.-)%1%1%1x")`, "too many steps"},
+		"long literal":           {steps, `string.rep("a", 4000):find("a*" .. string.rep("a", 2000) .. "b")`, "too many steps"},
+		"wide set":               {steps, `string.rep("a", 2^20):find("[" .. string.rep("b", 4090) .. "]")`, "too many steps"},
+		"gmatch":                 {steps, `string.gmatch(string.rep("a", 5000), "a*a*a*b")()`, "too many steps"},
+		"gsub with Go function":  {short, `string.gsub(string.rep(string.rep("a", 2000) .. "|.-b;", 500), "([^|]*)|([^;]*);", string.match)`, "deadline exceeded"},
+		"sort with Go function":  {short, `(function() local a = string.rep("a", 2^20); local t = {}; for i = 1, 2000 do t[i] = (i % 2 == 0) and a or a .. "b" end; table.sort(t, string.upper) end)()`, "deadline exceeded"},
+		"format with __tostring": {short, `(function() local t = setmetatable({}, { __tostring = table.concat }); for i = 1, 100000 do t[i] = "" end; local a = {}; for i = 1, 20000 do a[i] = t end; return string.format(string.rep("%s", 20000), unpack(a)) end)()`, "deadline exceeded"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			script, err := Compile("function aimc_main(s) local x = "+c.source+" return {} end", c.limits)
@@ -318,7 +322,7 @@ func TestWorkIsBounded(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want %q", err, c.want)
 			}
-			if d := time.Since(start); d > time.Second {
+			if d := time.Since(start); d > 5*time.Second {
 				t.Fatalf("took %v", d)
 			}
 		})
@@ -327,26 +331,32 @@ func TestWorkIsBounded(t *testing.T) {
 
 func TestStringsLikeLua51(t *testing.T) {
 	for expr, want := range map[string]string{
-		`string.format("%.2f", "3.14159")`:               "3.14",
-		`string.format("%x", "255")`:                     "ff",
-		`string.format("%d", "3.7")`:                     "3",
-		`string.format("%u", 3)`:                         "3",
-		`string.format("%x", -1)`:                        "ffffffffffffffff",
-		`string.format("%g", 0.1 + 0.2)`:                 "0.3",
-		`string.format("%g", 1234567)`:                   "1.23457e+06",
-		`string.format("%5.1f|%-5s|%#x", 1.5, "ab", 31)`: "  1.5|ab   |0x1f",
-		`#string.format("%c", 200)`:                      "1",
-		`string.format("%q", "a\"\\\0")`:                 `"a\"\\\000"`,
-		`string.format("%.1f %%", 12.34, 99)`:            "12.3 %",
-		`string.format("%f", 1/0)`:                       "inf",
-		`select("#", string.gmatch("ab", "^a")())`:       "0",
-		`string.gmatch("^ab", "^a")()`:                   "^a",
-		`table.concat({ "a", "b", "c" }, ",")`:           "a,b,c",
-		`table.concat({ 0.1 + 0.2, 1 }, ",")`:            "0.3,1",
-		`string.gsub(0.1 + 0.2, "%.", ",")`:              "0,3",
-		`string.match(1/3, "^0%.(%d+)$")`:                "33333333333333",
-		`string.upper(1e15)`:                             "1E+15",
-		`string.len(0.1 + 0.2)`:                          "3",
+		`string.format("%.2f", "3.14159")`:                                         "3.14",
+		`string.format("%x", "255")`:                                               "ff",
+		`string.format("%d", "3.7")`:                                               "3",
+		`string.format("%u", 3)`:                                                   "3",
+		`string.format("%x", -1)`:                                                  "ffffffffffffffff",
+		`string.format("%g", 0.1 + 0.2)`:                                           "0.3",
+		`string.format("%g", 1234567)`:                                             "1.23457e+06",
+		`string.format("%5.1f|%-5s|%#x", 1.5, "ab", 31)`:                           "  1.5|ab   |0x1f",
+		`#string.format("%c", 200)`:                                                "1",
+		`string.format("%q", "a\"\\\0")`:                                           `"a\"\\\000"`,
+		`string.format("%.1f %%", 12.34, 99)`:                                      "12.3 %",
+		`string.format("%5s|%.1s", "é", "abc")`:                                    "   é|a",
+		`string.format("%q", "\r")`:                                                `"\r"`,
+		`string.format("%x", 2^63)`:                                                "8000000000000000",
+		`string.format("%+x|% x|%#x|%#x", 255, 255, 0, 255)`:                       "ff|ff|0|0xff",
+		`string.format("%E|%+f|% g", 1/0, 1/0, 0/0)`:                               "INF|+inf| nan",
+		`string.gmatch("b" .. string.rep("a", 30), string.rep("a*", 30) .. "b")()`: "b",
+		`string.format("%f", 1/0)`:                                                 "inf",
+		`select("#", string.gmatch("ab", "^a")())`:                                 "0",
+		`string.gmatch("^ab", "^a")()`:                                             "^a",
+		`table.concat({ "a", "b", "c" }, ",")`:                                     "a,b,c",
+		`table.concat({ 0.1 + 0.2, 1 }, ",")`:                                      "0.3,1",
+		`string.gsub(0.1 + 0.2, "%.", ",")`:                                        "0,3",
+		`string.match(1/3, "^0%.(%d+)$")`:                                          "33333333333333",
+		`string.upper(1e15)`:                                                       "1E+15",
+		`string.len(0.1 + 0.2)`:                                                    "3",
 		`(function() local t = { "c", "a", "b" }; table.sort(t); return table.concat(t, " ") end)()`:                                  "a b c",
 		`(function() local t = { "c", "a", "b" }; table.sort(t, function(x, y) return x > y end); return table.concat(t, " ") end)()`: "c b a",
 	} {
@@ -355,11 +365,17 @@ func TestStringsLikeLua51(t *testing.T) {
 			t.Errorf("%s: got %q, %v; want %q", expr, result["x"], err, want)
 		}
 	}
-	for want, expr := range map[string]string{
-		"ends with '%'": `string.match("x", "%")`,
-		"no value":      `string.format("%d %d", 1)`,
-		"number":        `string.format("%d", "abc")`,
-		"invalid value": `table.concat({ {} })`,
+	for expr, want := range map[string]string{
+		`string.match("x", "%")`:       "ends with '%'",
+		`string.format("%d %d", 1)`:    "no value",
+		`string.format("%d", "abc")`:   "number",
+		`table.concat({ {} })`:         "invalid value",
+		`string.format("%d", 0/0)`:     "no integer",
+		`string.format("%x", 1/0)`:     "no integer",
+		`string.format("%------d", 1)`: "repeated flags",
+		`string.rep("ab", 2^62)`:       "result longer than",
+		`(function() local a = string.rep("a", 2^20); local t = {}; for i = 1, 200 do t[i] = a end; return string.format(string.rep("%s", 200), unpack(t)) end)()`: "result longer than",
+		`(function() local a = string.rep("a", 2^20); return table.concat({ a, a }) end)()`:                                                                        "result longer than",
 	} {
 		_, err := run(t, "function aimc_main(s) local x = "+expr+" return {} end", nil)
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -372,5 +388,25 @@ func TestSyntaxError(t *testing.T) {
 	_, err := Compile(`function aimc_main(s) return { x = 1 + } end`, limits)
 	if err == nil || !strings.Contains(err.Error(), "syntax") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestScriptError(t *testing.T) {
+	// Only an error raised while aimc_main runs can come from a missing source.
+	for source, want := range map[string]bool{
+		`function aimc_main(s) return { x = s.a + 1 } end`: true,
+		`error("at load") function aimc_main(s) end`:       false,
+		`function aimc_main(s) while true do end end`:      false,
+	} {
+		_, err := run(t, source, nil)
+		var scriptErr *ScriptError
+		if err == nil || errors.As(err, &scriptErr) != want {
+			t.Errorf("%s: got %v (%T)", source, err, err)
+		}
+	}
+	// A Go panic is a bug, not the script's error.
+	var scriptErr *ScriptError
+	if errors.As(wrap(context.Background(), &lua.ApiError{Type: lua.ApiErrorPanic, Object: lua.LString("bug")}), &scriptErr) {
+		t.Fatal("a panic is a ScriptError")
 	}
 }

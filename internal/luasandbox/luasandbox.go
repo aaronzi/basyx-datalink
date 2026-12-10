@@ -141,7 +141,12 @@ func (s *Script) run(ctx context.Context, sources map[string]any) (map[string]an
 	bound(L)
 
 	if err := L.CallByParam(lua.P{Fn: L.NewFunctionFromProto(s.proto), NRet: 0, Protect: true}); err != nil {
-		return nil, wrap(ctx, err)
+		// The main chunk does not see the sources, so a missing source can
+		// not explain its errors: no ScriptError.
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("lua: %w", ctx.Err())
+		}
+		return nil, fmt.Errorf("lua: %w", err)
 	}
 	main, ok := L.GetGlobal("aimc_main").(*lua.LFunction)
 	if !ok {
@@ -189,6 +194,10 @@ func (e *ScriptError) Unwrap() error { return e.Err }
 func wrap(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("lua: %w", ctx.Err())
+	}
+	// A Go panic is a bug in DataLink or gopher-lua, not in the script.
+	if apiErr, ok := errors.AsType[*lua.ApiError](err); ok && apiErr.Type == lua.ApiErrorPanic {
+		return fmt.Errorf("lua: %w", err)
 	}
 	return &ScriptError{err}
 }

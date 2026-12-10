@@ -313,8 +313,8 @@ func TestCredentialIsReadOnEachConnect(t *testing.T) {
 }
 
 func TestConnectionPerBinding(t *testing.T) {
-	// The same user name in two AIDs, and nosec: each connection reads only
-	// its own binding's secret.
+	// The same user name in two AIDs, and nosec: one connection each, so that
+	// each reads only its own binding's secret.
 	t.Setenv("MQTT_USER", "meter")
 	t.Setenv("MQTT_PASSWORD", "right")
 	b := newBroker(t, "")

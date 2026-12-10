@@ -131,3 +131,14 @@ func TestErrorsDoNotQuotePayloads(t *testing.T) {
 		t.Fatalf("got %d bytes of error", len(err.Error()))
 	}
 }
+
+func TestBasicSchemeIsChosenByName(t *testing.T) {
+	// A form may name several basic schemes; the credential and the MQTT
+	// connection follow the same one.
+	d := &aid.Property{Security: map[string]string{"b_sc": "basic", "a_sc": "basic", "nosec_sc": "nosec"}}
+	for range 20 { // map order varies
+		if got := basicScheme(d); got != "a_sc" {
+			t.Fatalf("got %q", got)
+		}
+	}
+}

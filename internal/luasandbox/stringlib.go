@@ -26,7 +26,7 @@ func bound(L *lua.LState) {
 	}
 	str.RawSetString("rep", L.NewFunction(func(L *lua.LState) int {
 		text, n := checkString(L, 1), L.CheckInt(2)
-		if n > 0 && int64(len(text))*int64(n) > maxRep {
+		if len(text) > 0 && n > maxRep/len(text) { // no overflow, unlike len*n
 			L.RaiseError("string.rep: result longer than %d bytes", maxRep)
 		}
 		L.Push(lua.LString(strings.Repeat(text, max(n, 0))))
@@ -79,10 +79,22 @@ func numberString(n lua.LNumber) string {
 	return strconv.FormatFloat(f, 'g', 14, 64)
 }
 
+// luaString gives a string or a number as a string, the number written as
+// Lua 5.1 does.
+func luaString(v lua.LValue) (string, bool) {
+	switch v := v.(type) {
+	case lua.LString:
+		return string(v), true
+	case lua.LNumber:
+		return numberString(v), true
+	}
+	return "", false
+}
+
 // checkString is L.CheckString, but writes a number as Lua 5.1 does.
 func checkString(L *lua.LState, n int) string {
-	if v, ok := L.Get(n).(lua.LNumber); ok {
-		return numberString(v)
+	if s, ok := luaString(L.Get(n)); ok {
+		return s
 	}
 	return L.CheckString(n)
 }
@@ -266,12 +278,6 @@ func gsub(L *lua.LState) int {
 		}
 		return lua.LString(subject[m.Capture(2*i):m.Capture(2*i+1)])
 	}
-	toString := func(v lua.LValue) string {
-		if n, ok := v.(lua.LNumber); ok {
-			return numberString(n)
-		}
-		return v.String()
-	}
 	last := 0
 	for _, m := range matches {
 		checkTime(L) // a Go function as the replacement runs without the VM
@@ -287,7 +293,8 @@ func gsub(L *lua.LState) int {
 				if c != '%' || i+1 == len(r) {
 					part.WriteByte(c)
 				} else if i++; r[i] >= '0' && r[i] <= '9' {
-					part.WriteString(toString(capture(m, int(r[i]-'0'))))
+					text, _ := luaString(capture(m, int(r[i]-'0')))
+					part.WriteString(text)
 				} else {
 					part.WriteByte(r[i]) // %% and %x give the character
 				}
@@ -309,13 +316,11 @@ func gsub(L *lua.LState) int {
 			v = L.Get(-1)
 			L.Pop(1)
 		}
-		switch v := v.(type) {
-		case lua.LString, lua.LNumber:
-			add(toString(v))
-		default:
-			if lua.LVAsBool(v) {
-				L.RaiseError("string.gsub: invalid replacement value (a %s)", v.Type())
-			}
+		if text, ok := luaString(v); ok {
+			add(text)
+		} else if lua.LVAsBool(v) {
+			L.RaiseError("string.gsub: invalid replacement value (a %s)", v.Type())
+		} else {
 			add(subject[start:end]) // nil or false keeps the match
 		}
 	}
@@ -342,6 +347,7 @@ func format(L *lua.LState) int {
 			b.WriteByte('%')
 			continue
 		}
+		checkTime(L) // %s calls __tostring, which can be a Go function
 		spec := i
 		for i < len(f) && strings.IndexByte("-+ #0", f[i]) >= 0 {
 			i++
@@ -364,47 +370,58 @@ func format(L *lua.LState) int {
 		}
 		// Go's fmt pads numbers as C does; strings are padded here, since
 		// Go counts characters and C bytes.
-		num := "%" + flags
-		if width >= 0 {
-			num += strconv.Itoa(width)
-		}
-		if precision >= 0 {
-			num += "." + strconv.Itoa(precision)
+		verb := func(flags string, c byte) string {
+			v := "%" + flags
+			if width >= 0 {
+				v += strconv.Itoa(width)
+			}
+			if precision >= 0 {
+				v += "." + strconv.Itoa(precision)
+			}
+			return v + string(c)
 		}
 		var text string
 		switch c := f[i]; c {
 		case 'c':
-			b.WriteString(pad(string([]byte{byte(int64(L.CheckNumber(arg)))}), flags, width))
-			continue
+			text = pad(string([]byte{byte(integer(L, arg, false))}), flags, width)
 		case 'd', 'i':
-			text = fmt.Sprintf(num+"d", int64(L.CheckNumber(arg)))
+			text = fmt.Sprintf(verb(flags, 'd'), integer(L, arg, false))
 		case 'o', 'u', 'x', 'X':
-			verb := string(c)
-			if c == 'u' {
-				verb = "d"
+			n := uint64(integer(L, arg, true))
+			// C ignores the sign flags of unsigned numbers and writes 0 without 0x.
+			flags = strings.NewReplacer("+", "", " ", "").Replace(flags)
+			if n == 0 {
+				flags = strings.ReplaceAll(flags, "#", "")
 			}
-			text = fmt.Sprintf(num+verb, uint64(int64(L.CheckNumber(arg))))
+			if c == 'u' {
+				c = 'd'
+			}
+			text = fmt.Sprintf(verb(flags, c), n)
 		case 'e', 'E', 'f', 'g', 'G':
 			n := float64(L.CheckNumber(arg))
 			if math.IsNaN(n) || math.IsInf(n, 0) {
-				text = pad(numberString(lua.LNumber(n)), flags, width)
+				s := numberString(lua.LNumber(n))
+				if s[0] != '-' && strings.Contains(flags, "+") {
+					s = "+" + s
+				} else if s[0] != '-' && strings.Contains(flags, " ") {
+					s = " " + s
+				}
+				if c == 'E' || c == 'G' {
+					s = strings.ToUpper(s)
+				}
+				text = pad(s, flags, width)
 				break
 			}
 			if precision < 0 {
-				num += ".6" // C's default; Go's %g writes the shortest form
+				precision = 6 // C's default; Go's %g writes the shortest form
 			}
-			text = fmt.Sprintf(num+string(c), n)
+			text = fmt.Sprintf(verb(flags, c), n)
 		case 'q':
 			text = quote(checkString(L, arg))
 		case 's':
-			var s string
-			switch v := L.Get(arg).(type) {
-			case lua.LNumber:
-				s = numberString(v)
-			case lua.LString:
-				s = string(v)
-			default:
-				s = L.ToStringMeta(v).String()
+			s, ok := luaString(L.Get(arg))
+			if !ok {
+				s = L.ToStringMeta(L.Get(arg)).String()
 			}
 			if precision >= 0 && precision < len(s) {
 				s = s[:precision]
@@ -418,6 +435,22 @@ func format(L *lua.LState) int {
 	}
 	L.Push(lua.LString(b.String()))
 	return 1
+}
+
+// integer gives argument arg of an integer directive, its fraction cut off
+// as Lua 5.1 does. A number without an integer value is an error, as in Lua
+// 5.4: Go's conversion of NaN, infinities and numbers out of range depends
+// on the CPU. unsigned also accepts [2^63, 2^64), which C writes unsigned.
+func integer(L *lua.LState, arg int, unsigned bool) int64 {
+	n := math.Trunc(float64(L.CheckNumber(arg)))
+	switch {
+	case n >= -(1<<63) && n < 1<<63:
+		return int64(n)
+	case unsigned && n >= 1<<63 && n < 1<<64:
+		return int64(uint64(n))
+	}
+	L.RaiseError("string.format: bad argument #%d (number has no integer representation)", arg)
+	return 0
 }
 
 // digits reads up to two digits of a width or precision, or gives -1.
@@ -479,13 +512,8 @@ func concat(L *lua.LState) int {
 	from, to := L.OptInt(3, 1), L.OptInt(4, t.Len())
 	var b strings.Builder
 	for i := from; i <= to; i++ {
-		var s string
-		switch v := t.RawGetInt(i).(type) {
-		case lua.LNumber:
-			s = numberString(v)
-		case lua.LString:
-			s = string(v)
-		default:
+		s, ok := luaString(t.RawGetInt(i))
+		if !ok {
 			L.RaiseError("table.concat: invalid value (at index %d) in table for 'concat'", i)
 		}
 		if i > from {

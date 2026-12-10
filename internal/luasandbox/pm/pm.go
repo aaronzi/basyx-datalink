@@ -533,8 +533,6 @@ func compilePattern(p pattern, ps ...*iptr) []inst {
 
 /* VM {{{ */
 
-// Simple recursive virtual machine based on the
-// "Regular Expression Matching: the Virtual Machine Approach" (https://swtch.com/~rsc/regexp/regexp2.html)
 // Budget bounds the work of one call. DataLink: new.
 type Budget struct {
 	Steps int
@@ -567,6 +565,8 @@ func (b *Budget) check() {
 	}
 }
 
+// Simple recursive virtual machine based on the
+// "Regular Expression Matching: the Virtual Machine Approach" (https://swtch.com/~rsc/regexp/regexp2.html)
 func recursiveVM(src []byte, insts []inst, pc, sp, recLevel int, budget *Budget, ms ...*MatchData) (bool, int, *MatchData) {
 	recLevel++
 	if recLevel > maxRecursionLevel {
@@ -661,8 +661,6 @@ redo:
 
 /* API {{{ */
 
-// Find gives the matches of the pattern in src from offset, at most limit
-// of them if limit is not negative, within steps matching steps.
 // Pattern is a compiled pattern. DataLink: Find is split into Compile and
 // Pattern.Find, so that gmatch compiles once and matches lazily.
 type Pattern struct {

@@ -457,16 +457,18 @@ The sandbox:
   captures by recursion, `%f`, which gopher-lua reads as the letter f rather
   than as a frontier, and a pattern that ends in `%`. `gmatch` finds one
   match per step of the loop, and `^` is no anchor there, as in Lua 5.1.
-  The string functions, `gsub` per replacement and `table.sort` per
-  comparison also check the time limit, since a Go function as the
-  replacement or the comparator, such as `table.sort(t, string.find)`, runs
-  without the VM.
+  `find`, `match`, `gmatch`, `gsub` per replacement, `string.format` per
+  directive and `table.sort` per comparison also check the time limit,
+  since a Go function as the replacement, the comparator or `__tostring`,
+  such as `table.sort(t, string.upper)`, runs without the VM.
 * DataLink's `gsub` is linear and follows Lua 5.1: a count below 1 replaces
   nothing, and a number is accepted as the replacement. gopher-lua's copies
   the whole string for every match. DataLink's `string.format` formats each
   directive as Lua 5.1 does: numeric strings are numbers, `%d` truncates,
   `%x` of a negative number is its two's complement, `%g` has six digits,
-  and `%c` is one byte. It accepts only Lua 5.1's directives, with at most
+  and `%c` is one byte. As in Lua 5.4 and so in Studio's preview, an
+  integer directive with NaN, an infinity or a number out of range is an
+  error; Go would write a value that depends on the CPU. It accepts only Lua 5.1's directives, with at most
   two digits of width and of precision, and needs an argument for each.
   gopher-lua hands the format to Go's `fmt`, which also takes argument
   indexes, `*` and verbs such as `%v`, and formats a string given for `%f`
