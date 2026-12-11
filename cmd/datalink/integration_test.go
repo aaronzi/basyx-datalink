@@ -12,12 +12,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,11 +40,16 @@ import (
 const (
 	aimcID      = "urn:studio:test:sm:asset-interfaces:aimc"
 	operational = "urn:studio:test:sm:asset-interfaces:operational-data"
+	aidID       = "urn:studio:test:sm:asset-interfaces:aid"
 )
 
 // basyx starts PostgreSQL, the schema migrations and the BaSyx Go AAS
 // environment with the PM-200 demo and the event feed, and gives its URL.
-func basyx(t *testing.T) string {
+// With registries, the environment registers its shells and submodels in
+// its registries, and the URL is a proxy to it whose address the endpoints
+// of the descriptors have: Docker picks the port on the host only at the
+// start.
+func basyx(t *testing.T, registries bool) string {
 	t.Helper()
 	ctx := context.Background()
 	nw, err := network.New(ctx)
@@ -74,6 +84,18 @@ func basyx(t *testing.T) string {
 	for k, v := range env {
 		server[k] = v
 	}
+	var target atomic.Pointer[url.URL]
+	var proxy *httptest.Server
+	if registries {
+		proxy = httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target.Load())
+			r.Out.Host = r.In.Host // so that BaSyx Go's links stay on the proxy
+		}})
+		t.Cleanup(proxy.Close)
+		server["GENERAL_AASREGISTRYINTEGRATION"] = "true"
+		server["GENERAL_SUBMODELREGISTRYINTEGRATION"] = "true"
+		server["GENERAL_EXTERNALURL"] = proxy.URL
+	}
 	c := start("eclipsebasyx/aasenvironment-go:1.1.6", nil,
 		testcontainers.WithCmd("/app/aasenvironmentservice"),
 		testcontainers.WithEnv(server),
@@ -82,11 +104,19 @@ func basyx(t *testing.T) string {
 		}),
 		testcontainers.WithExposedPorts("5004/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForHTTP("/description").WithPort("5004/tcp").WithStartupTimeout(2*time.Minute)))
-	url, err := c.PortEndpoint(ctx, "5004/tcp", "http")
+	endpoint, err := c.PortEndpoint(ctx, "5004/tcp", "http")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return url
+	if proxy == nil {
+		return endpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Store(u)
+	return proxy.URL
 }
 
 // logs collects DataLink's JSON log records.
@@ -146,10 +176,10 @@ func (l *logs) settle(t *testing.T, msg string) {
 	}
 }
 
-func TestEventsReconfigure(t *testing.T) {
-	url := basyx(t)
+// startDataLink runs DataLink with the configuration until the test ends.
+func startDataLink(t *testing.T, config string) *logs {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
-	config := fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: feed\n  feed:\n    interval: 200ms\n  resync: 10m\n", url)
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +195,94 @@ func TestEventsReconfigure(t *testing.T) {
 			t.Errorf("DataLink stopped: %v", err)
 		}
 	})
+	return out
+}
+
+// TestRegistries: DataLink finds the AIMCs through BaSyx Go's registries,
+// reads them at the endpoints of their descriptors, writes sinks there, and
+// follows the feed.
+func TestRegistries(t *testing.T) {
+	url := basyx(t, true)
+	// The PM-200's voltages, at a device in the test that the AID points to.
+	device := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("230"))
+	}))
+	t.Cleanup(device.Close)
+	ctx := context.Background()
+	server := client.Server{HTTPClient: http.DefaultClient, BaseURL: url}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		// BaSyx Go imports the demo after it answers.
+		if _, err := submodelrepository.GetSubmodelByID(ctx, server, aidID, nil); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+	aid := getJSON(t, url, aidID)
+	b, err := json.Marshal(aid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(strings.ReplaceAll(string(b), "http://pm-200.local:8080/api/", device.URL+"/api/")), &aid); err != nil {
+		t.Fatal(err)
+	}
+	putJSON(t, url, aidID, aid)
+
+	t.Setenv("PM200_USER", "user")
+	t.Setenv("PM200_PASSWORD", "password")
+	out := startDataLink(t, fmt.Sprintf(`aas:
+  aasRegistry: %[1]s
+  submodelRegistry: %[1]s
+allowlist:
+  - 127.0.0.1
+credentials:
+  - aid: %[2]s
+    interface: InterfaceHTTP
+    scheme: basic_sc
+    origin: %[3]s
+    username: { env: PM200_USER }
+    password: { env: PM200_PASSWORD }
+events:
+  source: feed
+  feed:
+    url: %[1]s
+    interval: 200ms
+  resync: 10m
+`, url, aidID, device.URL))
+	plan0, plan1 := aimcID+"#0", aimcID+"#1"
+	out.waitFor(t, "plan started", plan0, 1)
+	out.waitFor(t, "plan started", plan1, 1)
+	if n := out.count("plan is invalid and does not run", aimcID+"#0") + out.count("plan is invalid and does not run", aimcID+"#1"); n != 0 {
+		t.Errorf("%d invalid plans", n)
+	}
+
+	// The voltage mapping writes the average to the sink at its endpoint.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		v, err := submodelrepository.GetSubmodelElementByPathValueOnly(ctx, server, operational, "Voltage.Average", nil)
+		if err == nil && fmt.Sprint(v) == "230" {
+			break
+		}
+		if time.Now().After(deadline) {
+			out.mu.Lock()
+			log := out.buf.String()
+			out.mu.Unlock()
+			t.Fatalf("Voltage.Average is %v (%v); log:\n%s", v, err, log)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {
+		t.Fatal(err)
+	}
+	out.waitFor(t, "plan stopped", plan0, 1)
+	out.waitFor(t, "plan stopped", plan1, 1)
+}
+
+func TestEventsReconfigure(t *testing.T) {
+	url := basyx(t, false)
+	out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: feed\n  feed:\n    interval: 200ms\n  resync: 10m\n", url))
+	ctx := context.Background()
 
 	plan0, plan1 := aimcID+"#0", aimcID+"#1"
 	out.waitFor(t, "plan started", plan0, 1)
@@ -253,8 +371,9 @@ func putJSON(t *testing.T, base, id string, sm map[string]any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
-		t.Fatalf("PUT %s: %s", id, resp.Status)
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("PUT %s: %s %s", id, resp.Status, body)
 	}
 }

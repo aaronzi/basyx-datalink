@@ -136,13 +136,14 @@ allowlist and the credential bindings live only in the file.
 
 ```yaml
 aas:
-  # Where the AIMC submodels are found (see Discovery). Either registries or
-  # one repository.
+  # Where the AIMC submodels are found (see Discovery). Either registries,
+  # one or both, or one repository.
   aasRegistry: https://aas.example.com/aas-registry
   submodelRegistry: https://aas.example.com/sm-registry
   # submodelRepository: https://aas.example.com/submodels
   # Origins DataLink may send its AAS credentials to. Endpoints from
-  # descriptors outside these origins are refused.
+  # descriptors outside these origins are refused. Without this list, the
+  # origins of the registries.
   origins:
     - https://aas.example.com
   auth:
@@ -198,18 +199,41 @@ DataLink finds the AIMC submodels by their semantic ID
 `https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/Submodel`.
 Patch versions such as 2.0.1 share it.
 
-* With registries, DataLink lists the shell descriptors and the submodel
-  descriptors, keeps those with the AIMC semantic ID, and reads each submodel
-  from the descriptor's `SUBMODEL-3.2` endpoint with the package `submodel`
-  of [aas-client3.2-golang][aas-client]. Part 2 has no semantic ID filter on
-  the registries, so the filter runs in DataLink. Submodel descriptors are
-  deduplicated by submodel ID, since a submodel can be registered on its own
-  and referenced by several shells.
+* With registries, DataLink lists the shell descriptors of the AAS registry
+  and the descriptors of the submodel registry, either of which may be left
+  out, keeps those with the AIMC semantic ID, and reads each submodel at its
+  descriptor's endpoint with the package `submodel` of
+  [aas-client3.2-golang][aas-client]. Part 2 has no semantic ID filter on
+  the registries, so the filter runs in DataLink. A submodel can be
+  registered on its own and referenced by several shells. Every semantic ID
+  of its descriptors counts, but the submodel registry's descriptor decides
+  the endpoint: BaSyx Go writes the descriptors in shells without the
+  semantic ID and with the endpoint of the AAS repository, also for
+  submodels another repository holds. A descriptor in a shell gives the
+  endpoint only of a submodel the submodel registry does not list. With
+  only an AAS registry, BaSyx Go's descriptors give no AIMC, and DataLink
+  logs a warning. DataLink calls the first endpoint with an interface
+  `SUBMODEL-3.x`, whose operations it uses are the same in 3.0 to 3.2, no
+  subprotocol, an allowed origin, and no query, fragment or user info,
+  which would pin every request to one resource. A submodel read at the
+  endpoint must have the ID of the descriptor, and before DataLink reads or
+  writes an element at an endpoint that has not served the submodel yet,
+  it checks the ID with `$metadata`. A descriptor's semantic ID only
+  selects which submodels to read; the submodel's own decides whether it is
+  an AIMC. It remembers the endpoints until the next listing, so
+  that the AAS sources and sinks of the running plans are read and written
+  there too. A submodel the listing did not see, such as an AIMC created
+  since, is looked up in the submodel registry. One that the registries do
+  not list is treated as deleted; one they list without a usable endpoint
+  is an error of the mappings that reference it.
 * With one repository, DataLink calls `GetAllSubmodelsReference` with the
   semantic ID filter and `GetSubmodelByID` for each result. This is the setup of the spike and of small installations.
 
 Endpoints from descriptors are content. DataLink calls them only if their
-origin is in `aas.origins`, and its AAS credentials go only to those origins.
+origin is in `aas.origins`, by default the origins of the registries, and
+follows redirects only within those origins, so its AAS credentials go only
+there. A descriptor that points elsewhere fails only the mappings that need
+it.
 
 AIMC submodels with the semantic ID of 1.0 are reported in the status as
 unsupported and not run. Until the status exists, DataLink logs each of them
@@ -220,9 +244,13 @@ and reads each one with `GetSubmodelByID`, so that one submodel that does not
 deserialize fails only its own mappings, not the listing. A submodel that the
 repository refuses (403, 404, a body that does not deserialize) is an error
 of the mappings that reference it. Only a failed connection, a server error,
-a 401 or 407 for DataLink's own identity, a 408 or a 429 fail the whole
-discovery, which leaves running plans as they are and is retried with backoff
-from one second up to `events.resync`. So does a discovery that takes longer
+a 401 or 407 for DataLink's own identity, a 408 or a 429 count as an outage
+of that server. DataLink asks it nothing more in that discovery. The AIMCs
+that need a submodel there keep their running plans, the others are applied,
+and the discovery is retried with backoff from one second up to
+`events.resync`. With one repository, that is every AIMC not read before the
+outage. A registry that can not be listed fails the whole discovery, which
+leaves all running plans as they are. So does a discovery that takes longer
 than `events.resync`, such as a listing whose pages do not end. AIMC
 submodels are read with `extent=withBlobValue`, also when another AIMC
 references one; all other submodels without Blob values, since sink and
@@ -630,9 +658,13 @@ submodel is created, updated or deleted. The event source is one of:
 All four deliver the event's ID, type, subject (the submodel or shell ID) and
 the submodel's semantic ID. Events are deduplicated by ID, since every
 transport can deliver an event twice; DataLink remembers the last 10,000
-IDs. With one repository, DataLink follows submodel events only: it finds
-AIMCs by their semantic ID, not through shells. Shell events matter with
-registries.
+IDs. DataLink follows submodel events only: it finds AIMCs by their
+semantic ID, not through shells, and a new AIMC brings its own event. With
+registries, `events.feed.url` names the BaSyx Go service whose feed is read,
+since there is no repository to default to. BaSyx Go's registries publish
+no events, so a changed descriptor, such as a new endpoint, takes effect at
+the next resync. So does an AIMC that only a shell descriptor lists, if it
+is created after the last listing.
 
 At startup, DataLink first starts following events, then runs a full
 discovery. An event that arrives during discovery is applied after it. This
@@ -665,13 +697,11 @@ next resync.
   depend on it, except an update of a submodel in the second index.
 * A created or deleted submodel in the second index recompiles the AIMCs
   whose plans use it, such as after a sink submodel was deleted.
-* An event for a shell rediscovers that shell's submodels (an AIMC can be
-  added to a shell by reference).
 * Any other event is dropped without a read.
 
 Events are collected for 500 ms after the first one and applied together,
 each AIMC recompiled once, since one save in Studio can produce several.
-If the repository can not be read for a recompile, the running plans stay,
+If a server can not be read for a recompile, the running plans stay,
 the remaining AIMCs are left out, and a full discovery follows, retried
 with backoff.
 
@@ -894,6 +924,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/config` | DataLink's configuration file and environment |
 | `internal/aimc` | AIMC 2.0 submodel → mapping model |
 | `internal/aid` | AID 1.2 interfaces and property definitions |
+| `internal/aasclient` | reaching submodels in a repository or at the endpoints of their descriptors |
 | `internal/discovery` | finding AIMC submodels in registries or a repository |
 | `internal/plan` | compiling a mapping into a plan, fingerprints |
 | `internal/aasutil` | children, semantic IDs and reference targets of submodel elements |
@@ -967,7 +998,9 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   They have the build tag `integration` and run in their own CI job
   (`go test -tags integration ./cmd/...`). The first one runs DataLink
   against BaSyx Go with the feed: writes to sinks restart nothing, a changed
-  mapping restarts only its plan, and a deleted AIMC stops its plans. The
+  mapping restarts only its plan, and a deleted AIMC stops its plans.
+  Another runs it against BaSyx Go's registries, behind a proxy in the test
+  whose address the descriptors' endpoints have. The
   MQTT client is tested against a minimal broker in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and

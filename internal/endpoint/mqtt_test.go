@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -150,7 +150,7 @@ func TestSubscribeMQTT(t *testing.T) {
 	t.Cleanup(func() { subscribeRetry = 30 * time.Second })
 	b := newBroker(t, "pm200/refused")
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, client.Server{}, quiet)
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{}, quiet)
 	source := func(topic string) plan.Source {
 		return plan.Source{ID: topic, Device: &aid.Property{
 			Binding: aid.BindingMQTT, Base: "mqtt://" + b.addr, Href: topic, Type: "number",
@@ -245,7 +245,7 @@ func TestOneRetryPerRefusedTopic(t *testing.T) {
 	subscribeRetry = 50 * time.Millisecond
 	t.Cleanup(func() { subscribeRetry = 30 * time.Second })
 	b := newBroker(t, "pm200/refused")
-	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, client.Server{},
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	stop, err := pool.Subscribe(context.Background(), plan.Source{ID: "x", Device: &aid.Property{
 		Binding: aid.BindingMQTT, Base: "mqtt://" + b.addr, Href: "pm200/refused", Type: "number",
@@ -288,7 +288,7 @@ func TestCredentialIsReadOnEachConnect(t *testing.T) {
 		AID: "urn:aid", Interface: "InterfaceMQTT", Scheme: "basic_sc", Origin: "mqtt://" + b.addr,
 		Username: secrets.Secret{Env: "MQTT_USER"}, Password: secrets.Secret{Env: "MQTT_PASSWORD"},
 	}}
-	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{},
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, aasclient.Repository{},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	got := make(chan delivery, 16)
 	stop, err := pool.Subscribe(context.Background(), plan.Source{ID: "x", Device: &aid.Property{
@@ -325,7 +325,7 @@ func TestConnectionPerBinding(t *testing.T) {
 			Username: secrets.Secret{Env: "MQTT_USER"}, Password: secrets.Secret{Env: "MQTT_PASSWORD"},
 		})
 	}
-	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{},
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, aasclient.Repository{},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for i, security := range []map[string]string{{"basic_sc": "basic"}, {"basic_sc": "basic"}, {"nosec_sc": "nosec"}} {
 		stop, err := pool.Subscribe(context.Background(), plan.Source{ID: "x", Device: &aid.Property{

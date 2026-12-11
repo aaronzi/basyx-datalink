@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
+	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
@@ -28,6 +29,7 @@ type fake struct {
 	reads    map[string][]string
 	uses     map[string][]string
 	down     bool
+	unread   []string // AIMCs whose submodels All can not read
 	all, one []string // calls, for the test
 	block    chan struct{}
 }
@@ -56,9 +58,12 @@ func (f *fake) All(ctx context.Context) (map[string][]plan.Plan, error) {
 	}
 	out := map[string][]plan.Plan{}
 	for id := range f.version {
-		if p := f.plans(id); p != nil {
+		if p := f.plans(id); p != nil && !slices.Contains(f.unread, id) {
 			out[id] = p
 		}
+	}
+	if f.unread != nil {
+		return out, &discovery.Unreadable{AIMCs: f.unread, Err: errors.New("down")}
 	}
 	return out, nil
 }
@@ -184,6 +189,36 @@ func TestEventForAnAIMCRecompilesOnlyIt(t *testing.T) {
 	}
 	if all, one := h.calls(); len(all) != 1 || !slices.Equal(one, []string{"urn:aimc:a"}) {
 		t.Fatalf("calls %v %v", all, one)
+	}
+}
+
+// TestUnreadableAIMCKeepsItsPlans: an AIMC whose submodels can not be read
+// keeps its running plans, the others are applied, and the discovery is
+// retried sooner. At the start, the others run.
+func TestUnreadableAIMCKeepsItsPlans(t *testing.T) {
+	f := newFake()
+	h := startWith(t, f, time.Hour)
+	h.wait(1)
+	f.mu.Lock()
+	f.version["urn:aimc:a"], f.version["urn:aimc:b"], f.unread = 2, 2, []string{"urn:aimc:a"}
+	f.mu.Unlock()
+	h.lost <- struct{}{}
+	if got := h.wait(2); !slices.Equal(got, []string{"urn:aimc:a@1", "urn:aimc:b@2"}) {
+		t.Fatalf("after a partial discovery %v", got)
+	}
+	h.waitAll(3) // retried after 1s, not after the resync of an hour
+	f.mu.Lock()
+	f.unread = nil
+	f.mu.Unlock()
+	h.waitAll(4)
+	if got := h.wait(4); !slices.Equal(got, []string{"urn:aimc:a@2", "urn:aimc:b@2"}) {
+		t.Fatalf("once readable %v", got)
+	}
+
+	g := newFake()
+	g.unread = []string{"urn:aimc:a"}
+	if got := start(t, g).wait(1); !slices.Equal(got, []string{"urn:aimc:b@1"}) {
+		t.Fatalf("at the start %v", got)
 	}
 }
 

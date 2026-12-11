@@ -4,7 +4,7 @@
 
 // Package endpoint reads the sources of plans: devices over HTTP, MQTT,
 // Modbus TCP and OPC UA through the allowlist, and AAS elements from the
-// repository. It owns the connections and shares them between plans.
+// repository or the endpoints of the registries. It owns the connections and shares them between plans.
 package endpoint
 
 import (
@@ -28,12 +28,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/eclipse-aascw/aas-client3.2-golang/client"
-	"github.com/eclipse-aascw/aas-client3.2-golang/submodelrepository"
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -58,7 +57,7 @@ var reconnectBackoff = autopaho.DefaultExponentialBackoff()
 type Pool struct {
 	guard   *netguard.Guard
 	secrets secrets.Store
-	aas     client.Server
+	aas     aasclient.Submodels
 	http    *http.Client
 	log     *slog.Logger
 
@@ -68,8 +67,8 @@ type Pool struct {
 	opcua   map[string]*opcuaSession // by endpoint URL
 }
 
-// NewPool creates a pool. aas is the repository for AAS sources.
-func NewPool(guard *netguard.Guard, store secrets.Store, aas client.Server, log *slog.Logger) *Pool {
+// NewPool creates a pool. aas reads the AAS sources.
+func NewPool(guard *netguard.Guard, store secrets.Store, aas aasclient.Submodels, log *slog.Logger) *Pool {
 	transport := &http.Transport{
 		DialContext:         guard.DialContext,
 		MaxIdleConnsPerHost: 4,
@@ -95,7 +94,7 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas client.Server, log 
 // Read reads a polled source once.
 func (p *Pool) Read(ctx context.Context, src plan.Source) (any, error) {
 	if src.Device == nil {
-		v, err := submodelrepository.GetSubmodelElementByPathValueOnly(ctx, p.aas, src.Submodel, src.Path, nil)
+		v, err := p.aas.Value(ctx, src.Submodel, src.Path)
 		if err != nil {
 			return nil, err
 		}

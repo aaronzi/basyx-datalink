@@ -9,12 +9,14 @@ package reconfig
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
+	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
@@ -71,10 +73,11 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case <-lost:
 			full.Reset(0)
 		case <-full.C:
-			if l.discover(ctx) {
+			applied, complete := l.discover(ctx)
+			ready = ready || applied
+			if complete {
 				retry = min(time.Second, l.Resync)
 				full.Reset(l.Resync)
-				ready = true
 			} else {
 				// After a failure, retry sooner, from 1s doubling up to the resync.
 				l.Log.Warn("running plans continue", "retry", retry.String())
@@ -125,20 +128,33 @@ func (l *Loop) concerns(e events.Event) []string {
 	return slices.Compact(ids)
 }
 
-func (l *Loop) discover(ctx context.Context) bool {
+// discover runs a full discovery. It tells whether it applied plans, and
+// whether it read every AIMC. AIMCs whose submodels could not be read keep
+// their running plans.
+func (l *Loop) discover(ctx context.Context) (applied, complete bool) {
 	// A server that pages without end must not stop the resyncs.
 	dctx, cancel := context.WithTimeout(ctx, l.Resync)
 	plans, err := l.Load.All(dctx)
 	cancel()
-	if err != nil {
+	var partial *discovery.Unreadable
+	switch {
+	case errors.As(err, &partial):
+		for _, id := range partial.AIMCs {
+			if running, ok := l.plans[id]; ok {
+				plans[id] = running
+			}
+		}
+		l.Log.Warn("the submodels of some AIMCs could not be read; their running plans continue",
+			"aimcs", partial.AIMCs, "error", partial.Err)
+	case err != nil:
 		if ctx.Err() == nil {
 			l.Log.Warn("discovery failed", "error", err)
 		}
-		return false
+		return false, false
 	}
 	l.plans = plans
 	l.apply(ctx)
-	return true
+	return true, partial == nil
 }
 
 // recompile compiles the AIMCs again and applies the result. It gives false,

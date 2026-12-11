@@ -17,6 +17,7 @@ import (
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
@@ -56,7 +57,7 @@ func (r *recorder) got() []string {
 }
 
 func newWriter(r *recorder) *Writer {
-	w := New(client.Server{}, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w := New(aasclient.Repository{}, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w.patch = r.patch
 	w.backoff = 10 * time.Millisecond
 	return w
@@ -197,7 +198,13 @@ func TestRetry(t *testing.T) {
 }
 
 func TestPermanentErrorIsNotRetried(t *testing.T) {
-	r := &recorder{fail: 1, failWith: fmt.Errorf("patch: %w", client.ErrForbidden)}
+	for _, err := range []error{client.ErrForbidden, aasclient.ErrNoEndpoint, aasclient.ErrNotRegistered} {
+		t.Run(err.Error(), func(t *testing.T) { testPermanent(t, err) })
+	}
+}
+
+func testPermanent(t *testing.T, cause error) {
+	r := &recorder{fail: 1, failWith: fmt.Errorf("patch: %w", cause)}
 	w := newWriter(r)
 	run(t, w)
 	_ = write(w, p, sink, 7.0)

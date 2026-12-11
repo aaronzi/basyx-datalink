@@ -20,6 +20,7 @@ import (
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
@@ -64,9 +65,16 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	// more than the default transport's two idle connections per host.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 32
-	aas := client.Server{
-		HTTPClient: &http.Client{Timeout: 30 * time.Second, Transport: transport},
-		BaseURL:    cfg.AAS.SubmodelRepository,
+	httpClient := &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	var aas aasclient.Submodels = aasclient.Repository{Server: client.Server{HTTPClient: httpClient, BaseURL: cfg.AAS.SubmodelRepository}}
+	if cfg.AAS.SubmodelRepository == "" {
+		aas = &aasclient.Registries{
+			AAS:        client.Server{HTTPClient: httpClient, BaseURL: cfg.AAS.AASRegistry},
+			Submodel:   client.Server{HTTPClient: httpClient, BaseURL: cfg.AAS.SubmodelRegistry},
+			HTTPClient: httpClient,
+			Origins:    cfg.AAS.Origins,
+			Log:        log,
+		}
 	}
 	if len(cfg.Allowlist) == 0 {
 		log.Warn("the allowlist is empty, so no device can be reached")
@@ -97,6 +105,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		log.Info("the admin API is off, since admin.token is not set")
 	}
 	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository,
+		"aasRegistry", cfg.AAS.AASRegistry, "submodelRegistry", cfg.AAS.SubmodelRegistry,
 		"events", cfg.Events.Source, "resync", cfg.Events.Resync.String())
 
 	// The feed starts before the first discovery, so that no change between
@@ -104,7 +113,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	in := make(chan events.Event, 1024)
 	lost := make(chan struct{}, 1)
 	if cfg.Events.Source == "feed" {
-		feed := &events.Feed{URL: cfg.Events.Feed.URL, Interval: cfg.Events.Feed.Interval, Client: aas.HTTPClient, Log: log}
+		feed := &events.Feed{URL: cfg.Events.Feed.URL, Interval: cfg.Events.Feed.Interval, Client: httpClient, Log: log}
 		go feed.Run(ctx, time.Now(),
 			func(e events.Event) {
 				select {
@@ -165,16 +174,16 @@ func serveAdmin(cfg *config.Config, pool *endpoint.Pool, log *slog.Logger) (stri
 	}, nil
 }
 
-// loader reads the plans from the repository.
+// loader reads the plans from the repository or through the registries.
 type loader struct {
-	server  client.Server
+	aas     aasclient.Submodels
 	options plan.Options
 }
 
 func (l loader) All(ctx context.Context) (map[string][]plan.Plan, error) {
-	return discovery.Plans(ctx, l.server, l.options)
+	return discovery.Plans(ctx, l.aas, l.options)
 }
 
 func (l loader) One(ctx context.Context, id string) ([]plan.Plan, error) {
-	return discovery.AIMC(ctx, l.server, id, l.options)
+	return discovery.AIMC(ctx, l.aas, id, l.options)
 }

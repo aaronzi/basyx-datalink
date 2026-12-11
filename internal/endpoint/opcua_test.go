@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/gopcua/opcua"
 	"github.com/gopcua/opcua/id"
 	"github.com/gopcua/opcua/ua"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/opcuasim"
@@ -194,7 +194,7 @@ func waitClosed(t *testing.T, session *opcuaSession) {
 
 func TestOPCUAAllowlist(t *testing.T) {
 	_, host := opcuaServer(t)
-	denied := NewPool(netguard.New(nil), nil, client.Server{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	denied := NewPool(netguard.New(nil), nil, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	src := opcuaSource(host, "ns=2;s=X", "number")
 	if _, err := denied.Read(context.Background(), src); !errors.Is(err, netguard.ErrDenied) {
 		t.Fatalf("read: got %v, want ErrDenied", err)

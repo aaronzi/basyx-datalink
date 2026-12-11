@@ -7,6 +7,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -84,17 +85,39 @@ func TestAdminTokenFromEnvironment(t *testing.T) {
 	}
 }
 
+// TestRegistryOrigins: without aas.origins, the registries' origins are
+// allowed; set ones are normalized.
+func TestRegistryOrigins(t *testing.T) {
+	for text, want := range map[string][]string{
+		"aas:\n  aasRegistry: https://AAS.example:443/aas-registry\n  submodelRegistry: http://sm.example:8082/x\n": {"https://aas.example", "http://sm.example:8082"},
+		"aas:\n  submodelRegistry: http://r\n  origins: [\"HTTP://Repo:80\"]\n":                                     {"http://repo"},
+	} {
+		path := filepath.Join(t.TempDir(), "datalink.yaml")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil || !slices.Equal(c.AAS.Origins, want) {
+			t.Errorf("%q: %v, %v", text, c, err)
+		}
+	}
+}
+
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
-		"NaN writes":               "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
-		"too many writes":          "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: 2e9\n",
-		"origin without a scheme":  "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
-		"origin with a path":       "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
-		"binding without origin":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
-		"unknown event source":     "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
-		"no feed interval":         "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
-		"admin token env and file": "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T, file: /f }\n",
-		"secret from env and file": "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
+		"NaN writes":                "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
+		"too many writes":           "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: 2e9\n",
+		"origin without a scheme":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
+		"origin with a path":        "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
+		"binding without origin":    "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
+		"unknown event source":      "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
+		"no feed interval":          "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
+		"admin token env and file":  "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T, file: /f }\n",
+		"no AAS":                    "events:\n  source: none\n",
+		"registries and repository": "aas:\n  submodelRepository: http://x\n  submodelRegistry: http://r\n",
+		"origin of another scheme":  "aas:\n  submodelRegistry: http://r\n  origins: [\"mqtt://r\"]\n",
+		"registry feed without URL": "aas:\n  submodelRegistry: http://r\nevents:\n  source: feed\n",
+		"secret from env and file":  "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
