@@ -21,10 +21,7 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-var (
-	reconnectBackoff = autopaho.DefaultExponentialBackoff()
-	rootCAs          *x509.CertPool // the system's if nil; set by tests
-)
+var reconnectBackoff = autopaho.DefaultExponentialBackoff()
 
 // maxPacket is far above an event, whose data is the submodel's ID, the IDs
 // of its assets and its semantic ID.
@@ -35,7 +32,8 @@ const maxPacket = 64 << 10
 type MQTT struct {
 	Broker      *url.URL // mqtt://, or mqtts:// or tls:// for TLS; with a port
 	TopicPrefix string
-	ClientID    string // datalink- and a random suffix if empty
+	ClientID    string         // datalink- and a random suffix if empty
+	RootCAs     *x509.CertPool // to check the broker's certificate; the system's if nil
 	// Credential gives the user name and password, read at each connection
 	// so that a rotated secret is used on the next one.
 	Credential func() (user, password string, err error)
@@ -109,7 +107,7 @@ func (m *MQTT) Run(ctx context.Context, deliver func(Event), lost func()) {
 		},
 	}
 	if m.Broker.Scheme != "mqtt" {
-		cfg.TlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: m.Broker.Hostname(), RootCAs: rootCAs}
+		cfg.TlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: m.Broker.Hostname(), RootCAs: m.RootCAs}
 	}
 	cm, err := autopaho.NewConnection(ctx, cfg)
 	if err != nil {

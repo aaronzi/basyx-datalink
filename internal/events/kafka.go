@@ -7,6 +7,7 @@ package events
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"time"
@@ -27,6 +28,7 @@ type Kafka struct {
 	Brokers []string // host:port
 	Topic   string
 	TLS     bool
+	RootCAs *x509.CertPool // to check the brokers' certificates; the system's if nil
 	// SASL is PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512, or empty for none.
 	SASL string
 	// Credential gives the user name and password for SASL, read at each
@@ -50,7 +52,7 @@ func (k *Kafka) Run(ctx context.Context, start time.Time, deliver func(Event), l
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtEnd()),
 	}
 	if k.TLS {
-		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: rootCAs}))
+		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: k.RootCAs}))
 	}
 	if k.SASL != "" {
 		opts = append(opts, kgo.SASL(k.mechanism()))

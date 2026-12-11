@@ -7,6 +7,7 @@ package events
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"log/slog"
 	"net/url"
 	"time"
@@ -18,9 +19,10 @@ import (
 // AMQP 1.0 (BASYX_EVENTING_SINKS=amqp). Consumers of one queue share its
 // messages, so DataLink needs a queue of its own.
 type AMQP struct {
-	Broker   *url.URL // amqp://, or amqps:// for TLS; with a port
-	Address  string   // the source address, such as /queues/datalink.events
-	HostName string   // the connection's hostname, such as vhost:basyx; the broker's host if empty
+	Broker   *url.URL       // amqp://, or amqps:// for TLS; with a port
+	Address  string         // the source address, such as /queues/datalink.events
+	HostName string         // the connection's hostname, such as vhost:basyx; the broker's host if empty
+	RootCAs  *x509.CertPool // to check the broker's certificate; the system's if nil
 	// Credential gives the user name and password for SASL PLAIN, read at
 	// each connection so that a rotated secret is used on the next one.
 	// Without a user name, no SASL is used.
@@ -67,7 +69,7 @@ func (a *AMQP) receive(ctx context.Context, deliver func(Event), lost func()) er
 		}
 	}
 	if a.Broker.Scheme == "amqps" {
-		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: a.Broker.Hostname(), RootCAs: rootCAs}
+		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: a.Broker.Hostname(), RootCAs: a.RootCAs}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

@@ -5,9 +5,16 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -174,4 +181,77 @@ func TestAASIdentity(t *testing.T) {
 	if parameters != "a urn:r" {
 		t.Fatalf("audience and resource %q", parameters)
 	}
+}
+
+func TestCertificates(t *testing.T) {
+	if pool, err := certificates("x.ca", ""); pool != nil || err != nil {
+		t.Fatalf("no file: %v, %v", pool, err)
+	}
+	dir := t.TempDir()
+	ca, cert, _ := testCertificates(t, dir, "broker")
+	if pool, err := certificates("x.ca", ca); pool == nil || err != nil {
+		t.Fatalf("a CA: %v", err)
+	}
+	if _, err := certificates("x.ca", cert); err != nil {
+		t.Fatalf("a server certificate: %v", err)
+	}
+	notPEM := filepath.Join(dir, "not.pem")
+	if err := os.WriteFile(notPEM, []byte("no certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{notPEM, filepath.Join(dir, "missing.pem")} {
+		if _, err := certificates("x.ca", path); err == nil || !strings.Contains(err.Error(), "x.ca: ") {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+}
+
+// testCertificates writes a CA (ca.pem) and a server certificate for hosts,
+// localhost and 127.0.0.1 that it signed (cert.pem), and its key in PKCS #8
+// (key.pem), as Kafka needs it. The files can be read by any user, since
+// brokers in containers run as their own.
+func testCertificates(t *testing.T, dir string, hosts ...string) (ca, cert, key string) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTemplate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "DataLink test CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2),
+		Subject: pkix.Name{CommonName: "broker"}, DNSNames: append(hosts, "localhost"), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}},
+		caCert, &serverKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(serverKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, cert, key = filepath.Join(dir, "ca.pem"), filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	for path, data := range map[string][]byte{
+		ca:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}),
+		cert: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverDER}),
+		key:  pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+	} {
+		if err := os.WriteFile(path, data, 0o644); err != nil { // #nosec G306 -- read by the broker's user in its container
+			t.Fatal(err)
+		}
+	}
+	return ca, cert, key
 }

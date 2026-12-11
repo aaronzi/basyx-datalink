@@ -192,12 +192,14 @@ events:
     username: { env: DATALINK_MQTT_USER }
     password: { file: /run/secrets/datalink-mqtt-password }
     # clientId: datalink-<random> by default, must be unique per instance
+    # ca: /etc/datalink/broker-ca.pem   # PEM, CAs to trust instead of the system's
   amqp:             # the broker of BASYX_EVENTING_SINKS=amqp
     broker: amqps://rabbitmq.example.com   # port 5672 or 5671 by default
     address: /queues/datalink.events       # DataLink's own queue
     # hostName: vhost:basyx
     username: { env: DATALINK_AMQP_USER }
     password: { file: /run/secrets/datalink-amqp-password }
+    # ca: /etc/datalink/broker-ca.pem
   kafka:            # the cluster of BASYX_EVENTING_SINKS=kafka
     brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
     topic: basyx.events
@@ -205,6 +207,7 @@ events:
     sasl: SCRAM-SHA-512   # PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512; none if empty
     username: { env: DATALINK_KAFKA_USER }
     password: { file: /run/secrets/datalink-kafka-password }
+    # ca: /etc/datalink/broker-ca.pem   # needs tls
   resync: 10m       # full rediscovery as a safety net
 
 lua:
@@ -710,6 +713,8 @@ submodel is created, updated or deleted. The event source is one of:
   each submodel, change and semantic ID, such as one for all of DataLink's
   writes to a submodel. Past 10,000 of them, an event is dropped and runs
   a full discovery. A refused subscription is retried every 10 seconds.
+  With `mqtts` or `tls`, TLS 1.2 or later checks the broker's certificate
+  against the system's roots, or against the CAs in the PEM file `ca`.
   Two instances with the same `clientId` take over each other's session
   in a loop, so the ID is random unless it is set.
 * `amqp`: a receiver on a queue to which BaSyx Go publishes over AMQP 1.0
@@ -728,7 +733,8 @@ submodel is created, updated or deleted. The event source is one of:
   attached, since a queue that is not durable loses messages meanwhile. A
   failed connection is tried again every 10 seconds, with the credential
   read anew. SASL PLAIN is used with a user name; with `amqps`, TLS 1.2 or
-  later with the system's roots.
+  later checks the certificate against the broker's host, not `hostName`,
+  with the system's roots or the CAs of `ca`.
 * `kafka`: a client that reads all partitions of BaSyx Go's topic with
   `BASYX_EVENTING_SINKS=kafka`, without a consumer group: every DataLink
   instance needs every event, and nothing is committed. Like the feed, it
@@ -743,8 +749,9 @@ submodel is created, updated or deleted. The event source is one of:
   too. If the broker lost data, the client resumes at the newest record
   and DataLink runs a full discovery. Each record is a CloudEvent in the
   structured JSON format; the events of shells and PCN records on the same
-  topic are skipped. TLS uses TLS 1.2 or later with the system's roots,
-  and SASL PLAIN or SCRAM reads the credential at each connection.
+  topic are skipped. TLS uses TLS 1.2 or later with the system's roots or
+  the CAs of `ca`, and SASL PLAIN or SCRAM reads the credential at each
+  connection.
   franz-go's warnings and errors, such as a refused login, are logged.
 * `none`: only the periodic resync.
 
@@ -1133,9 +1140,10 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   whose address the descriptors' endpoints have, and another with BaSyx Go
   publishing its events to each broker it supports, with the versions of
   its examples: Mosquitto, RabbitMQ 4.2 through an exchange to DataLink's
-  own queue, with a user for each side, and Kafka 4.1 with three
-  partitions. Kafka over TLS or SASL and AMQP over TLS are not tested in
-  containers. The MQTT clients are tested against
+  own queue in a virtual host, with a user for each side, and Kafka 4.1
+  with three partitions. Each broker runs a second time with DataLink
+  connecting over TLS, trusting a CA that the test generates, and to Kafka
+  with SCRAM-SHA-512. The MQTT clients are tested against
   `internal/mqtttest`, a minimal broker in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and

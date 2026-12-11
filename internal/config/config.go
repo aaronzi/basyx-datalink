@@ -87,6 +87,7 @@ type Config struct {
 			Broker      string         `yaml:"broker"`      // mqtt://host:1883, or mqtts:// or tls:// with 8883 by default
 			TopicPrefix string         `yaml:"topicPrefix"` // BASYX_EVENTING_TOPIC_PREFIX, basyx by default
 			ClientID    string         `yaml:"clientId"`    // datalink- and a random suffix if empty
+			CA          string         `yaml:"ca"`          // PEM file of the CAs to trust instead of the system's
 			Username    secrets.Secret `yaml:"username"`
 			Password    secrets.Secret `yaml:"password"`
 		} `yaml:"mqtt"`
@@ -96,6 +97,7 @@ type Config struct {
 			Broker   string         `yaml:"broker"`   // amqp://host:5672, or amqps:// with 5671 by default
 			Address  string         `yaml:"address"`  // the queue, such as /queues/datalink.events
 			HostName string         `yaml:"hostName"` // such as vhost:basyx; the broker's host if empty
+			CA       string         `yaml:"ca"`       // PEM file of the CAs to trust instead of the system's
 			Username secrets.Secret `yaml:"username"`
 			Password secrets.Secret `yaml:"password"`
 		} `yaml:"amqp"`
@@ -105,6 +107,7 @@ type Config struct {
 			Brokers  []string       `yaml:"brokers"` // host:port
 			Topic    string         `yaml:"topic"`   // basyx.events by default
 			TLS      bool           `yaml:"tls"`
+			CA       string         `yaml:"ca"`   // PEM file of the CAs to trust instead of the system's; needs tls
 			SASL     string         `yaml:"sasl"` // PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512; none if empty
 			Username secrets.Secret `yaml:"username"`
 			Password secrets.Secret `yaml:"password"`
@@ -239,6 +242,9 @@ func (c *Config) check() error {
 		if m.Username.Env != "" && m.Username.File != "" || m.Password.Env != "" && m.Password.File != "" {
 			problems = append(problems, "events.mqtt.username and password need either env or file, not both")
 		}
+		if m.CA != "" && !strings.HasPrefix(m.Broker, "mqtts:") && !strings.HasPrefix(m.Broker, "tls:") {
+			problems = append(problems, "events.mqtt.ca needs mqtts:// or tls://")
+		}
 	case "amqp":
 		a := &c.Events.AMQP
 		u, err := url.Parse(a.Broker)
@@ -260,6 +266,9 @@ func (c *Config) check() error {
 			problems = append(problems, "events.amqp.address is required, such as /queues/datalink.events")
 		}
 		problems = append(problems, credentialProblems("events.amqp", a.Username, a.Password, a.Username != (secrets.Secret{}) || a.Password != (secrets.Secret{}))...)
+		if a.CA != "" && !strings.HasPrefix(a.Broker, "amqps:") {
+			problems = append(problems, "events.amqp.ca needs amqps://")
+		}
 	case "kafka":
 		k := &c.Events.Kafka
 		if len(k.Brokers) == 0 {
@@ -280,6 +289,9 @@ func (c *Config) check() error {
 		problems = append(problems, credentialProblems("events.kafka", k.Username, k.Password, k.SASL != "")...)
 		if k.SASL == "" && (k.Username != (secrets.Secret{}) || k.Password != (secrets.Secret{})) {
 			problems = append(problems, "events.kafka.username and password need events.kafka.sasl")
+		}
+		if k.CA != "" && !k.TLS {
+			problems = append(problems, "events.kafka.ca needs events.kafka.tls")
 		}
 	default:
 		problems = append(problems, fmt.Sprintf("events.source %q is not supported; use feed, mqtt, amqp, kafka or none", c.Events.Source))

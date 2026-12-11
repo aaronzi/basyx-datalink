@@ -144,9 +144,7 @@ func TestMQTTTLS(t *testing.T) {
 	for _, scheme := range []string{"mqtts", "tls"} {
 		t.Run(scheme, func(t *testing.T) {
 			b, pool := mqtttest.NewTLS(t, "")
-			rootCAs = pool
-			t.Cleanup(func() { rootCAs = nil })
-			_, lost := runWith(t, &MQTT{Broker: &url.URL{Scheme: scheme, Host: b.Addr}})
+			_, lost := runWith(t, &MQTT{Broker: &url.URL{Scheme: scheme, Host: b.Addr}, RootCAs: pool})
 			subscribed(t, b)
 			eventually(t, "no lost after the subscription", func() bool { return lost.Load() == 1 })
 		})
