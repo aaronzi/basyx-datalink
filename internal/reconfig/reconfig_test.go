@@ -32,6 +32,7 @@ type fake struct {
 	unread   []string // AIMCs whose submodels All can not read
 	all, one []string // calls, for the test
 	block    chan struct{}
+	delay    time.Duration // of All
 }
 
 func (f *fake) plans(id string) []plan.Plan {
@@ -43,6 +44,7 @@ func (f *fake) plans(id string) []plan.Plan {
 }
 
 func (f *fake) All(ctx context.Context) (map[string][]plan.Plan, error) {
+	time.Sleep(f.delay)
 	if f.block != nil {
 		select {
 		case <-f.block:
@@ -385,6 +387,46 @@ func TestResyncAndRetry(t *testing.T) {
 	h.waitAll(len(all) + 1)
 	if got := h.wait(2); !slices.Equal(got, []string{"urn:aimc:a@1", "urn:aimc:b@2"}) {
 		t.Fatalf("after the resync %v", got)
+	}
+}
+
+// TestSteadyWritesDuringSlowDiscoveries: DataLink's own writes keep
+// coming from an MQTT broker through events.Coalesce while discoveries are
+// slow. They wait as one event, so a discovery does not start the next one,
+// and an event for an AIMC still applies.
+func TestSteadyWritesDuringSlowDiscoveries(t *testing.T) {
+	f := newFake()
+	f.delay = 200 * time.Millisecond
+	h := start(t, f)
+	h.wait(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	missed := func() {
+		select {
+		case h.lost <- struct{}{}:
+		default:
+		}
+	}
+	deliver := events.Coalesce(ctx, h.in, 100, missed)
+	missed() // a reconnection
+	for i, begin := 0, time.Now(); time.Since(begin) < time.Second; i++ {
+		deliver(events.Event{ID: fmt.Sprint("w", i), Type: events.SubmodelUpdated, Subject: "urn:operational-data"})
+		if i%50 == 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	// The first and the reconnection's; dropping would give one per 200ms.
+	if all, _ := h.calls(); len(all) > 3 {
+		t.Fatalf("%d discoveries", len(all))
+	}
+	f.set("urn:aimc:a", 2)
+	deliver(events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: "urn:aimc:a", SemanticID: aimc.SemanticID})
+	deadline := time.Now().Add(5 * time.Second)
+	for _, one := h.calls(); !slices.Contains(one, "urn:aimc:a"); _, one = h.calls() {
+		if time.Now().After(deadline) {
+			t.Fatal("the AIMC was not recompiled")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

@@ -6,6 +6,7 @@ package events
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/url"
@@ -22,13 +23,18 @@ const topic = "basyx/submodelrepository/submodel/+"
 
 func runMQTT(t *testing.T, b *mqtttest.Broker, password string) (chan Event, *atomic.Int32) {
 	t.Helper()
+	return runWith(t, &MQTT{Broker: &url.URL{Scheme: "mqtt", Host: b.Addr},
+		Credential: func() (string, string, error) { return "datalink", password, nil }})
+}
+
+// runWith runs m with the topic prefix basyx and short delays.
+func runWith(t *testing.T, m *MQTT) (chan Event, *atomic.Int32) {
+	t.Helper()
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
 	t.Cleanup(func() { reconnectBackoff = autopaho.DefaultExponentialBackoff() })
 	got := make(chan Event, 16)
 	var lost atomic.Int32
-	m := &MQTT{Broker: &url.URL{Scheme: "mqtt", Host: b.Addr}, TopicPrefix: "basyx", Retry: 20 * time.Millisecond,
-		Credential: func() (string, string, error) { return "datalink", password, nil },
-		Log:        slog.New(slog.NewTextHandler(io.Discard, nil))}
+	m.TopicPrefix, m.Retry, m.Log = "basyx", 20*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { m.Run(ctx, func(e Event) { got <- e }, func() { lost.Add(1) }); close(done) }()
@@ -129,5 +135,49 @@ func TestMQTTRefused(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if n := lost.Load(); n != 1 {
 		t.Fatalf("lost %d times", n)
+	}
+}
+
+// TestMQTTTLS: mqtts:// and tls:// connect over TLS and check the broker's
+// certificate.
+func TestMQTTTLS(t *testing.T) {
+	for _, scheme := range []string{"mqtts", "tls"} {
+		t.Run(scheme, func(t *testing.T) {
+			b, pool := mqtttest.NewTLS(t, "")
+			rootCAs = pool
+			t.Cleanup(func() { rootCAs = nil })
+			_, lost := runWith(t, &MQTT{Broker: &url.URL{Scheme: scheme, Host: b.Addr}})
+			subscribed(t, b)
+			eventually(t, "no lost after the subscription", func() bool { return lost.Load() == 1 })
+		})
+	}
+	t.Run("unknown authority", func(t *testing.T) {
+		b, _ := mqtttest.NewTLS(t, "")
+		runWith(t, &MQTT{Broker: &url.URL{Scheme: "mqtts", Host: b.Addr}})
+		time.Sleep(300 * time.Millisecond) // about 15 attempts
+		if n := b.Connects(); n != 0 {
+			t.Fatalf("%d connections", n)
+		}
+	})
+}
+
+// TestMQTTCredential: a credential that can not be read yet stops the
+// connection, and the next attempt reads it again.
+func TestMQTTCredential(t *testing.T) {
+	b := mqtttest.New(t, "")
+	var calls atomic.Int32
+	runWith(t, &MQTT{Broker: &url.URL{Scheme: "mqtt", Host: b.Addr},
+		Credential: func() (string, string, error) {
+			if calls.Add(1) < 3 {
+				return "", "", errors.New("the secret file is missing")
+			}
+			return "datalink", "secret", nil
+		}})
+	subscribed(t, b)
+	if n := calls.Load(); n < 3 {
+		t.Fatalf("connected after %d reads", n)
+	}
+	if n := b.Connects(); n != 1 {
+		t.Fatalf("%d connections", n)
 	}
 }

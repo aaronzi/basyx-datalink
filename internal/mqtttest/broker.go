@@ -6,7 +6,10 @@
 package mqtttest
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"net"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -35,6 +38,27 @@ func New(t testing.TB, refused string) *Broker {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serve(t, ln, refused)
+}
+
+// NewTLS starts a broker with TLS until the test ends. Its certificate is
+// for 127.0.0.1, signed by the authority in the pool.
+func NewTLS(t testing.TB, refused string) (*Broker, *x509.CertPool) {
+	t.Helper()
+	// httptest has a certificate ready.
+	srv := httptest.NewTLSServer(nil)
+	cert := srv.TLS.Certificates[0]
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	srv.Close()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serve(t, ln, refused), pool
+}
+
+func serve(t testing.TB, ln net.Listener, refused string) *Broker {
 	t.Cleanup(func() { _ = ln.Close() })
 	b := &Broker{Addr: ln.Addr().String(), refused: refused, Subscribed: make(chan string, 16), subscribes: map[string]int{}, qos: map[string]byte{}}
 	go func() {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,10 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-var reconnectBackoff = autopaho.DefaultExponentialBackoff()
+var (
+	reconnectBackoff = autopaho.DefaultExponentialBackoff()
+	rootCAs          *x509.CertPool // the system's if nil; set by tests
+)
 
 // maxPacket is far above an event, whose data is the submodel's ID, the IDs
 // of its assets and its semantic ID.
@@ -105,7 +109,7 @@ func (m *MQTT) Run(ctx context.Context, deliver func(Event), lost func()) {
 		},
 	}
 	if m.Broker.Scheme != "mqtt" {
-		cfg.TlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: m.Broker.Hostname()}
+		cfg.TlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: m.Broker.Hostname(), RootCAs: rootCAs}
 	}
 	cm, err := autopaho.NewConnection(ctx, cfg)
 	if err != nil {
