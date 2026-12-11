@@ -48,6 +48,18 @@ credentials:
 	}
 }
 
+func TestFeedDefaults(t *testing.T) {
+	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://basyx:5004")
+	t.Setenv("DATALINK_EVENTS_SOURCE", "feed")
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Events.Feed.URL != "http://basyx:5004" || c.Events.Feed.Interval != 2*time.Second {
+		t.Fatalf("got %+v", c.Events)
+	}
+}
+
 func TestUnknownSetting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
 	if err := os.WriteFile(path, []byte("aas:\n  submodelRepositroy: http://x\n"), 0o600); err != nil {
@@ -65,6 +77,8 @@ func TestInvalidValues(t *testing.T) {
 		"origin without a scheme":  "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
 		"origin with a path":       "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
 		"binding without origin":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
+		"unknown event source":     "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
+		"no feed interval":         "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
 		"secret from env and file": "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
 	}
 	for name, text := range cases {

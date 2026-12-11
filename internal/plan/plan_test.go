@@ -7,7 +7,9 @@ package plan_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -408,4 +410,67 @@ func dig(v any, path ...any) any {
 		}
 	}
 	return v
+}
+
+func TestReads(t *testing.T) {
+	const aid = "urn:studio:test:sm:asset-interfaces:aid"
+	const sinks = "urn:studio:test:sm:asset-interfaces:operational-data"
+	// The AIMC and the AID, also of the bindings that are not supported yet,
+	// so that fixing the AID recompiles the plan. The sink submodel that
+	// DataLink writes to is only used.
+	for _, p := range compile(t, nil) {
+		if !slices.Equal(p.Reads, []string{aimcID, aid}) || !slices.Equal(p.Uses, []string{sinks}) {
+			t.Errorf("%s reads %v, uses %v", p.ID, p.Reads, p.Uses)
+		}
+	}
+	// Mapping 1 reads its first source from the sink submodel instead.
+	source := func(path ...string) func(env map[string]any) {
+		return func(env map[string]any) {
+			ref := dig(mapping(env, 1), "value", "Sources", "value", 0, "value", "Source", "value").(map[string]any)
+			keys := []any{map[string]any{"type": "Submodel", "value": sinks}}
+			for _, idShort := range path {
+				keys = append(keys, map[string]any{"type": "SubmodelElementCollection", "value": idShort})
+			}
+			keys[len(keys)-1].(map[string]any)["type"] = "Property"
+			ref["keys"] = keys
+		}
+	}
+	cases := []struct {
+		name   string
+		change func(env map[string]any)
+		valid  bool
+		reads  []string
+		uses   []string
+	}{
+		{"sink submodel missing", func(env map[string]any) {
+			dig(env, "submodels", 3).(map[string]any)["id"] = "urn:elsewhere"
+		}, false, []string{aimcID, aid, sinks}, nil},
+		{"sink not a Property", func(env map[string]any) {
+			average := dig(env, "submodels", 3, "submodelElements", "Voltage", "value", "Average").(map[string]any)
+			average["modelType"] = "Range"
+			delete(average, "value")
+		}, false, []string{aimcID, aid, sinks}, []string{sinks}},
+		{"AAS source", source("Voltage", "Average"), true, []string{aimcID, aid}, []string{sinks}},
+		{"AAS source in another submodel", func(env map[string]any) {
+			source("Voltage", "Average")(env)
+			ref := dig(mapping(env, 1), "value", "Sources", "value", 0, "value", "Source", "value", "keys", 0).(map[string]any)
+			ref["value"] = "urn:other"
+			other := maps.Clone(dig(env, "submodels", 3).(map[string]any))
+			other["id"] = "urn:other"
+			env["submodels"] = append(env["submodels"].([]any), other)
+		}, true, []string{aimcID, aid}, []string{"urn:other", sinks}},
+		{"AAS source element missing", source("Voltage", "Missing"), false, []string{aimcID, sinks, aid}, []string{sinks}},
+		{"source submodel missing", func(env map[string]any) {
+			source("Voltage", "Average")(env)
+			dig(env, "submodels", 3).(map[string]any)["id"] = "urn:elsewhere"
+		}, false, []string{aimcID, sinks, aid}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := edited(t, c.change)[1]
+			if (len(p.Findings) == 0) != c.valid || !slices.Equal(p.Reads, c.reads) || !slices.Equal(p.Uses, c.uses) {
+				t.Errorf("reads %v, uses %v, findings %v", p.Reads, p.Uses, p.Findings)
+			}
+		})
+	}
 }

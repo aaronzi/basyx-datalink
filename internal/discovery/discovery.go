@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Package discovery finds the AIMC submodels and compiles them into plans.
-// The spike reads them from one submodel repository; registries follow in
-// milestone 2.
+// Package discovery finds the AIMC submodels and compiles them into plans,
+// all of them or one after an event. It reads them from one submodel
+// repository; registries follow later in milestone 2.
 package discovery
 
 import (
@@ -17,16 +17,18 @@ import (
 	"github.com/eclipse-aascw/aas-client3.2-golang/submodelrepository"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasutil"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
-// Plans lists the AIMC submodels of the repository and compiles them. It
-// fails, rather than giving plans with findings, if the repository can not
-// be read, so that an outage of the AAS server does not stop running plans.
-// A submodel that can be read but not used gives findings to the mappings
-// that reference it, or to all mappings of an AIMC that can not be used.
-func Plans(ctx context.Context, server client.Server, options plan.Options) ([]plan.Plan, error) {
+// Plans lists the AIMC submodels of the repository and compiles them, by
+// AIMC ID. It fails, rather than giving plans with findings, if the
+// repository can not be read, so that an outage of the AAS server does not
+// stop running plans. A submodel that can be read but not used gives
+// findings to the mappings that reference it, or to all mappings of an AIMC
+// that can not be used.
+func Plans(ctx context.Context, server client.Server, options plan.Options) (map[string][]plan.Plan, error) {
 	// References only, so that one submodel that does not deserialize does
 	// not fail the whole listing.
 	ids, err := list(ctx, server, aimc.SemanticID)
@@ -37,62 +39,117 @@ func Plans(ctx context.Context, server client.Server, options plan.Options) ([]p
 	if err != nil {
 		return nil, err
 	}
+	r := newReader(ctx, server, ids)
+	byAIMC := map[string][]plan.Plan{}
+	for _, id := range ids {
+		sm, err := r.get(id)
+		if err != nil {
+			byAIMC[id] = []plan.Plan{invalid(id, err)}
+			continue
+		}
+		byAIMC[id] = r.compile(sm, options)
+	}
+	if r.down != nil {
+		return nil, fmt.Errorf("reading submodels: %w", r.down)
+	}
+	for _, id := range old {
+		byAIMC[id] = []plan.Plan{unsupported(id)}
+	}
+	return byAIMC, nil
+}
 
-	cache := map[string]types.ISubmodel{}
-	failed := map[string]error{}
-	var down error
+// AIMC reads one submodel and compiles it if it is an AIMC, after an event
+// for it. It gives no plans if the submodel is gone or is no AIMC (any more),
+// and fails like Plans if the repository can not be read.
+func AIMC(ctx context.Context, server client.Server, id string, options plan.Options) ([]plan.Plan, error) {
+	r := newReader(ctx, server, []string{id})
+	sm, err := r.get(id)
+	switch {
+	case r.down != nil:
+		return nil, fmt.Errorf("reading submodel %s: %w", id, r.down)
+	case notFound(err):
+		return nil, nil
+	case err != nil:
+		return []plan.Plan{invalid(id, err)}, nil
+	}
+	var plans []plan.Plan
+	switch aasutil.SemanticID(sm) {
+	case aimc.SemanticID:
+		plans = r.compile(sm, options)
+	case aimc.SemanticID10:
+		plans = []plan.Plan{unsupported(id)}
+	}
+	if r.down != nil {
+		return nil, fmt.Errorf("reading submodels: %w", r.down)
+	}
+	return plans, nil
+}
+
+// reader reads each submodel once and remembers whether the repository
+// could not be read.
+type reader struct {
+	ctx    context.Context
+	server client.Server
+	isAIMC map[string]bool
+	cache  map[string]types.ISubmodel
+	failed map[string]error
+	down   error
+}
+
+func newReader(ctx context.Context, server client.Server, aimcs []string) *reader {
+	r := &reader{ctx: ctx, server: server, isAIMC: map[string]bool{},
+		cache: map[string]types.ISubmodel{}, failed: map[string]error{}}
+	for _, id := range aimcs {
+		r.isAIMC[id] = true
+	}
+	return r
+}
+
+func (r *reader) get(id string) (types.ISubmodel, error) {
+	if sm, ok := r.cache[id]; ok {
+		return sm, nil
+	}
+	if r.down != nil {
+		return nil, r.down // no more requests to a repository that is down
+	}
+	if err, ok := r.failed[id]; ok {
+		return nil, err
+	}
 	// The transformation is a Blob, whose value servers leave out unless
 	// asked for it. Only AIMCs are read with Blob values, also when another
 	// AIMC references one; sink and source submodels can hold large Blobs.
-	withBlobs := &submodelrepository.GetSubmodelByIDOptions{Extent: new(types.ExtentWithBlobValue)}
-	isAIMC := map[string]bool{}
-	for _, id := range ids {
-		isAIMC[id] = true
+	var options *submodelrepository.GetSubmodelByIDOptions
+	if r.isAIMC[id] {
+		options = &submodelrepository.GetSubmodelByIDOptions{Extent: new(types.ExtentWithBlobValue)}
 	}
-	get := func(id string) (types.ISubmodel, error) {
-		if sm, ok := cache[id]; ok {
-			return sm, nil
+	sm, err := submodelrepository.GetSubmodelByID(r.ctx, r.server, id, options)
+	if err != nil {
+		if unavailable(err) {
+			r.down = err
 		}
-		if err, ok := failed[id]; ok {
-			return nil, err
-		}
-		var options *submodelrepository.GetSubmodelByIDOptions
-		if isAIMC[id] {
-			options = withBlobs
-		}
-		sm, err := submodelrepository.GetSubmodelByID(ctx, server, id, options)
-		if err != nil {
-			if unavailable(err) {
-				down = err
-			}
-			failed[id] = err
-			return nil, err
-		}
-		cache[id] = sm
-		return sm, nil
+		r.failed[id] = err
+		return nil, err
 	}
+	r.cache[id] = sm
+	return sm, nil
+}
 
-	var plans []plan.Plan
-	for _, id := range ids {
-		sm, err := get(id)
-		if err == nil {
-			var compiled []plan.Plan
-			if compiled, err = plan.Compile(sm, get, options); err == nil {
-				plans = append(plans, compiled...)
-				continue
-			}
-		}
-		plans = append(plans, plan.Plan{ID: id, Fingerprint: "invalid:" + id, Findings: []string{err.Error()}})
+func (r *reader) compile(sm types.ISubmodel, options plan.Options) []plan.Plan {
+	plans, err := plan.Compile(sm, r.get, options)
+	if err != nil {
+		return []plan.Plan{invalid(sm.ID(), err)}
 	}
-	if down != nil {
-		return nil, fmt.Errorf("reading submodels: %w", down)
-	}
-	// Reported once by the supervisor, like any invalid plan.
-	for _, id := range old {
-		plans = append(plans, plan.Plan{ID: id, Fingerprint: "aimc-1.0:" + id,
-			Findings: []string{"AIMC 1.0 is not supported; DataLink runs AIMC 2.0"}})
-	}
-	return plans, nil
+	return plans
+}
+
+func invalid(id string, err error) plan.Plan {
+	return plan.Plan{ID: id, Fingerprint: "invalid:" + id, Findings: []string{err.Error()}, Reads: []string{id}}
+}
+
+// unsupported is reported once by the supervisor, like any invalid plan.
+func unsupported(id string) plan.Plan {
+	return plan.Plan{ID: id, Fingerprint: "aimc-1.0:" + id, Reads: []string{id},
+		Findings: []string{"AIMC 1.0 is not supported; DataLink runs AIMC 2.0"}}
 }
 
 // list gives the IDs of the submodels with the semantic ID.
@@ -135,4 +192,13 @@ func unavailable(err error) bool {
 		return unexpected.StatusCode >= 500
 	}
 	return !errors.Is(err, client.ErrInvalidArgument)
+}
+
+func notFound(err error) bool {
+	var status *client.HTTPError
+	if errors.As(err, &status) {
+		return status.StatusCode == http.StatusNotFound
+	}
+	var unexpected *client.UnexpectedResponseError
+	return errors.As(err, &unexpected) && unexpected.StatusCode == http.StatusNotFound
 }

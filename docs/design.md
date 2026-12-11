@@ -550,14 +550,23 @@ submodel is created, updated or deleted. The event source is one of:
 * `feed`: the event feed of BaSyx Go (`GET /events`), polled at
   `events.feed.interval`, filtered with
   `rsql:event.type=in=(io.admin-shell.submodel.created.v1,…)`, following the
-  `cursor` of each page and resuming with `lastEventId`.
+  `cursor` of each page, at most 100 pages per poll, and resuming with
+  `lastEventId`. The `COMPACT` presentation is enough: it carries the last
+  key of the submodel's semantic ID. BaSyx Go serves the feed only with
+  `BASYX_EVENTING_FEED_ENABLED=true`. When the feed answers 400 to a
+  `lastEventId`, such as after the event expired, DataLink starts again
+  from the current time and runs a full discovery. A rejected cursor is
+  dropped, and the next poll resumes with `lastEventId`.
 * `mqtt`, `amqp`, `kafka`: subscriptions to BaSyx Go's topics, such as
   `basyx/submodelrepository/submodel/+` with the configured prefix.
 * `none`: only the periodic resync.
 
 All four deliver the event's ID, type, subject (the submodel or shell ID) and
 the submodel's semantic ID. Events are deduplicated by ID, since every
-transport can deliver an event twice.
+transport can deliver an event twice; DataLink remembers the last 10,000
+IDs. With one repository, DataLink follows submodel events only: it finds
+AIMCs by their semantic ID, not through shells. Shell events matter with
+registries.
 
 At startup, DataLink first starts following events, then runs a full
 discovery. An event that arrives during discovery is applied after it. This
@@ -571,20 +580,34 @@ events, retention gaps and registries that publish no events.
 
 ### Applying an Event
 
-The supervisor keeps an index from submodel IDs to the plans that depend on
-them: the AIMC submodel itself and every submodel that a source or sink of
-the plan points into.
+DataLink keeps an index from submodel IDs to the AIMCs whose plans read
+them: the AIMC submodel itself, the AID of each device source, and the
+submodel of each source or sink that could not be resolved, so that
+creating the missing element or submodel makes the plan valid. The
+submodels of AAS sources and sinks that resolve are in a second index,
+which only the creation and deletion of a submodel consult: their values
+are not part of a plan, and updates to them are most often DataLink's own
+writes. An update of such a submodel recompiles no plan, also not one that
+reads it because a target in it could not be resolved: that plan would be
+recompiled on every own write. Fixing such a target takes effect at the
+next resync.
 
 * An event for a submodel with the AIMC semantic ID recompiles that AIMC.
-  A deleted AIMC stops its plans.
+  A deleted AIMC stops its plans, and so does an AIMC whose semantic ID
+  changed.
 * An event for a submodel in the index recompiles the AIMCs whose plans
-  depend on it.
+  depend on it, except an update of a submodel in the second index.
+* A created or deleted submodel in the second index recompiles the AIMCs
+  whose plans use it, such as after a sink submodel was deleted.
 * An event for a shell rediscovers that shell's submodels (an AIMC can be
   added to a shell by reference).
 * Any other event is dropped without a read.
 
-Events for the same submodel are debounced for 500 ms, since one save in
-Studio can produce several.
+Events are collected for 500 ms after the first one and applied together,
+each AIMC recompiled once, since one save in Studio can produce several.
+If the repository can not be read for a recompile, the running plans stay,
+the remaining AIMCs are left out, and a full discovery follows, retried
+with backoff.
 
 After recompiling, the supervisor compares fingerprints. Plans whose
 fingerprint is unchanged keep running. Plans with a new fingerprint start,
@@ -594,16 +617,16 @@ plan uses any more.
 ### DataLink's Own Writes
 
 DataLink's value writes produce `submodel.updated` events for the sink
-submodels. Most sink submodels are neither AIMC nor AID, are only in the
-index as sinks, and recompiling them yields the same fingerprints, because
-values are not part of a fingerprint. So own writes never restart a plan,
-without DataLink having to recognise its own events. To avoid the needless
-recompile, a sink-only dependency does not trigger one: only AIMC submodels
-and submodels that sources point into do.
+submodels. Updates of sink submodels recompile nothing, so own writes never
+restart a plan, without DataLink having to recognise its own events. Even a recompile
+would yield the same fingerprints, because values are not part of a
+fingerprint.
 
 An AAS source in a sink submodel of another plan is the one case where an
 own write matters: the value changed, and the reading plan should see it.
-It does, through polling of the AAS source.
+It does, through polling of the AAS source. A change in place to an AAS
+source or a sink, such as a deleted or renamed element or a new value
+type, is picked up at the next resync.
 
 ## Errors and Status
 
@@ -773,7 +796,8 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/endpoint/http`, `…/mqtt`, `…/modbus`, `…/opcua`, `…/aas` | one per binding |
 | `internal/luasandbox` | compiling and running `aimc_main` |
 | `internal/writer` | writes to the AAS with coalescing and rate limits |
-| `internal/events` | event sources and deduplication |
+| `internal/events` | event sources |
+| `internal/reconfig` | discovery, resync and events applied to the supervisor, deduplication |
 | `internal/netguard` | the allowlist dialer |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API (milestone 3) |
@@ -827,9 +851,11 @@ brokers. HTTP uses `net/http`.
   Mosquitto, an HTTP mock, and from milestone 2 a Modbus simulator and an OPC
   UA demo server. They check the acceptance criteria of #1, such as values
   arriving within one polling interval and reconfiguration without restart.
-  They come in milestone 2. In the spike the Docker Compose demo is the
-  end-to-end check, and the MQTT client is tested against a minimal broker
-  in the test.
+  They have the build tag `integration` and run in their own CI job
+  (`go test -tags integration ./cmd/...`). The first one runs DataLink
+  against BaSyx Go with the feed: writes to sinks restart nothing, a changed
+  mapping restarts only its plan, and a deleted AIMC stops its plans. The
+  MQTT client is tested against a minimal broker in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and
   `go test` fail on a module without packages.

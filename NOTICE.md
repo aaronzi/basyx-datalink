@@ -64,6 +64,11 @@ the Paho client uses:
 * https://github.com/gorilla/websocket
 * https://cs.opensource.google/go/x/net
 
+Testcontainers for Go (MIT), used only by the integration tests and not
+part of the binary:
+
+* https://github.com/testcontainers/testcontainers-go
+
 ## Cryptography
 
 Content may contain encryption software. The country in which you are
