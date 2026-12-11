@@ -9,8 +9,9 @@ SPDX-License-Identifier: MIT
 ## Unreleased
 
 * Read Modbus TCP device sources: coils, discrete inputs, holding and input
-  registers, decoded by `modv_type` and the byte and word order. The PM-200
-  demo runs its Modbus mapping.
+  registers, decoded by `modv_type` and the byte and word order. A device
+  that fails is retried with backoff from one second to 30 seconds. The
+  PM-200 demo runs its Modbus mapping.
 * Apply changes to AIMCs and AIDs within seconds from the event feed of
   BaSyx Go (`events.source: feed`; BaSyx Go needs
   `BASYX_EVENTING_FEED_ENABLED=true`). Without it, changes take effect at

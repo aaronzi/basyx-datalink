@@ -11,10 +11,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -25,13 +25,22 @@ import (
 // that a device no plan reads any more is disconnected. A variable for tests.
 var modbusIdle = time.Minute
 
+// After a failed connection or read, a device is not dialed again for a
+// backoff from modbusBackoff, doubled up to 30 seconds. A variable for tests.
+var modbusBackoff = time.Second
+
 // modbusConn is the connection to one host and unit. Its reads are
 // serialized, as most devices handle one request at a time.
 type modbusConn struct {
-	mu   sync.Mutex
-	conn net.Conn
-	id   uint16 // the last transaction ID
-	idle *time.Timer
+	// lock is held by the running read. Unlike a mutex, a read whose plan
+	// stops can give up waiting for it.
+	lock  chan struct{}
+	conn  net.Conn
+	id    uint16 // the last transaction ID
+	idle  *time.Timer
+	wait  time.Duration // the current backoff, 0 after a read that worked
+	retry time.Time     // no dial before
+	err   error         // the failure that started the backoff
 }
 
 // ModbusException is an exception response of the device, such as for an
@@ -53,7 +62,7 @@ func (p *Pool) readModbus(ctx context.Context, d *aid.Property) (any, error) {
 	p.mu.Lock()
 	c := p.modbus[key]
 	if c == nil {
-		c = &modbusConn{}
+		c = &modbusConn{lock: make(chan struct{}, 1)}
 		p.modbus[key] = c
 	}
 	p.mu.Unlock()
@@ -69,10 +78,15 @@ func (p *Pool) readModbus(ctx context.Context, d *aid.Property) (any, error) {
 }
 
 // read sends one read request and gives the data bytes of the response. A
-// connection that fails is closed and dialed again on the next read.
+// connection that fails is closed and dialed again after the backoff; until
+// then reads fail at once with the error that started it.
 func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Modbus) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	select {
+	case c.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-c.lock }()
 	if err := ctx.Err(); err != nil { // a stopped plan sends nothing more
 		return nil, err
 	}
@@ -86,10 +100,17 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 		deadline = d
 	}
 	if c.conn == nil {
+		if time.Now().Before(c.retry) {
+			return nil, c.err
+		}
 		dctx, cancel := context.WithDeadline(ctx, deadline)
 		conn, err := guard.DialContext(dctx, "tcp", m.Host)
 		cancel()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
+			c.fail(err)
 			return nil, err
 		}
 		c.conn = conn
@@ -114,13 +135,24 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		c.fail(err)
+		return nil, err
 	}
+	c.wait = 0
 	return data, err
 }
 
+// fail starts or doubles the backoff, with jitter so that the plans of
+// many devices do not dial again at the same moment.
+func (c *modbusConn) fail(err error) {
+	c.wait = min(max(2*c.wait, modbusBackoff), 30*time.Second)
+	c.retry = time.Now().Add(c.wait/2 + rand.N(c.wait/2+1))
+	c.err = err
+}
+
 func (c *modbusConn) close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.lock <- struct{}{}
+	defer func() { <-c.lock }()
 	if c.conn != nil {
 		_ = c.conn.Close()
 		c.conn = nil

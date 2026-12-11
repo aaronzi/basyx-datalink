@@ -402,9 +402,11 @@ binding, address and credential, and counts the plans that use them:
   each connection attempt. Subscriptions of all plans are multiplexed on it,
   and a topic is unsubscribed when its last plan stops.
 * Modbus TCP: one connection per host, port and unit. Requests on it are
-  serialized, as most devices handle one request at a time. A connection
-  that fails is dialed again on the next poll, and one that no poll used
-  for a minute is closed.
+  serialized, as most devices handle one request at a time; a plan that
+  stops does not wait for another plan's read. After a failed connection
+  or read, the device is dialed again only after a backoff from one second
+  to 30 seconds, with jitter. Until then its reads fail at once with that
+  error. A connection that no poll used for a minute is closed.
 * OPC UA: one session per endpoint and credential, with one subscription that
   carries the monitored items of all plans.
 * AAS sources and sinks: the `client.Server` of the AAS side.
@@ -413,7 +415,8 @@ A connection is closed when its last plan stops. Reconnects use exponential
 backoff with jitter. Each endpoint has a circuit breaker: after consecutive
 failures it fails fast for the backoff period instead of letting every poll
 wait for a timeout, and the plans that use it report the endpoint's error.
-The circuit breakers come in milestone 2, together with the scheduler.
+The circuit breakers come in milestone 2, together with the scheduler;
+the Modbus backoff above is already one for Modbus.
 
 Values reach a runner without waiting for it: the runner keeps the newest
 value per source and evaluates when it is free. A busy plan therefore never

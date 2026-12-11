@@ -13,6 +13,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,17 +150,119 @@ func TestModbusReconnects(t *testing.T) {
 	if _, err := pool.Read(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
+	defer func(d time.Duration) { modbusBackoff = d }(modbusBackoff)
+	modbusBackoff = 50 * time.Millisecond
 	// The connection breaks (closed here on DataLink's side); the next read
-	// fails, the one after dials again.
+	// fails, and reads fail at once until the backoff ends.
 	c := pool.modbus[host+"/1"]
-	c.mu.Lock()
+	c.lock <- struct{}{}
 	_ = c.conn.Close()
-	c.mu.Unlock()
-	if _, err := pool.Read(context.Background(), src); err == nil {
+	<-c.lock
+	_, failed := pool.Read(context.Background(), src)
+	if failed == nil {
 		t.Fatal("a read on the broken connection succeeded")
 	}
-	if v, err := pool.Read(context.Background(), src); err != nil || v != 7.0 {
-		t.Fatalf("after a reconnect: %v, %v", v, err)
+	if _, err := pool.Read(context.Background(), src); err == nil || err.Error() != failed.Error() || s.Requests() != 1 {
+		t.Fatalf("during the backoff: %v, %d requests", err, s.Requests())
+	}
+	start := time.Now()
+	for {
+		v, err := pool.Read(context.Background(), src)
+		if err == nil && v == 7.0 {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("after the backoff: %v, %v", v, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d := time.Since(start); d < 20*time.Millisecond || c.wait != 0 {
+		t.Fatalf("dialed again after %v, backoff %v", d, c.wait)
+	}
+}
+
+func TestModbusBackoffDoubles(t *testing.T) {
+	// A device that accepts and closes every connection.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = conn.Close()
+		}
+	}()
+	defer func(d time.Duration) { modbusBackoff = d }(modbusBackoff)
+	modbusBackoff = time.Second
+	pool := localPool()
+	src := modbusSource(l.Addr().String(), aid.Modbus{Function: aid.ReadHoldingRegisters, Address: 1, Quantity: 1}, "")
+	for range 5 {
+		if _, err := pool.Read(context.Background(), src); err == nil {
+			t.Fatal("no error")
+		}
+	}
+	c := pool.modbus[l.Addr().String()+"/1"]
+	if n := accepted.Load(); n != 1 || c.wait != time.Second {
+		t.Fatalf("%d connections, backoff %v", n, c.wait)
+	}
+	for range 10 {
+		c.retry = time.Time{} // as if the backoff had ended
+		_, _ = pool.Read(context.Background(), src)
+	}
+	if n := accepted.Load(); n != 11 || c.wait != 30*time.Second || time.Until(c.retry) < 15*time.Second {
+		t.Fatalf("%d connections, backoff %v, retry in %v", n, c.wait, time.Until(c.retry))
+	}
+}
+
+func TestModbusStopWhileWaiting(t *testing.T) {
+	// One plan reads a device that does not answer; another plan of the same
+	// device stops while it waits for that read.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+		}
+	}()
+	pool := localPool()
+	src := modbusSource(l.Addr().String(), aid.Modbus{Function: aid.ReadHoldingRegisters, Address: 1, Quantity: 1, Timeout: time.Minute}, "")
+	first, stopFirst := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = pool.Read(first, src)
+	}()
+	defer func() { stopFirst(); <-done }()
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		pool.mu.Lock()
+		c := pool.modbus[l.Addr().String()+"/1"]
+		pool.mu.Unlock()
+		if c != nil && len(c.lock) == 1 {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the first read did not start")
+		}
+	}
+	second, stop := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, stop)
+	start := time.Now()
+	if _, err := pool.Read(second, src); !errors.Is(err, context.Canceled) || time.Since(start) > 5*time.Second {
+		t.Fatalf("got %v after %v, want context.Canceled at once", err, time.Since(start))
 	}
 }
 
@@ -200,9 +303,9 @@ func TestModbusTimeoutAndIdle(t *testing.T) {
 			t.Fatal("the idle connection is still open")
 		}
 		time.Sleep(time.Millisecond)
-		c.mu.Lock()
+		c.lock <- struct{}{}
 		open = c.conn != nil
-		c.mu.Unlock()
+		<-c.lock
 	}
 }
 
@@ -289,6 +392,10 @@ func TestModbusAllowlist(t *testing.T) {
 	src := modbusSource(host, aid.Modbus{Function: aid.ReadHoldingRegisters, Address: 1, Quantity: 1}, "")
 	if _, err := denied.Read(context.Background(), src); !errors.Is(err, netguard.ErrDenied) {
 		t.Fatalf("got %v, want ErrDenied", err)
+	}
+	// A failed dial starts the backoff too, and reads give its error.
+	if _, err := denied.Read(context.Background(), src); !errors.Is(err, netguard.ErrDenied) || denied.modbus[host+"/1"].wait == 0 {
+		t.Fatalf("got %v and no backoff", err)
 	}
 }
 
