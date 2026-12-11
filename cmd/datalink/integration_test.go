@@ -14,10 +14,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,7 +43,11 @@ const (
 
 // basyx starts PostgreSQL, the schema migrations and the BaSyx Go AAS
 // environment with the PM-200 demo and the event feed, and gives its URL.
-func basyx(t *testing.T) string {
+// With registries, the environment registers its shells and submodels in
+// its registries, and the URL is a proxy to it whose address the endpoints
+// of the descriptors have: Docker picks the port on the host only at the
+// start.
+func basyx(t *testing.T, registries bool) string {
 	t.Helper()
 	ctx := context.Background()
 	nw, err := network.New(ctx)
@@ -74,6 +82,18 @@ func basyx(t *testing.T) string {
 	for k, v := range env {
 		server[k] = v
 	}
+	var target atomic.Pointer[url.URL]
+	var proxy *httptest.Server
+	if registries {
+		proxy = httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target.Load())
+			r.Out.Host = r.In.Host // so that BaSyx Go's links stay on the proxy
+		}})
+		t.Cleanup(proxy.Close)
+		server["GENERAL_AASREGISTRYINTEGRATION"] = "true"
+		server["GENERAL_SUBMODELREGISTRYINTEGRATION"] = "true"
+		server["GENERAL_EXTERNALURL"] = proxy.URL
+	}
 	c := start("eclipsebasyx/aasenvironment-go:1.1.6", nil,
 		testcontainers.WithCmd("/app/aasenvironmentservice"),
 		testcontainers.WithEnv(server),
@@ -82,11 +102,19 @@ func basyx(t *testing.T) string {
 		}),
 		testcontainers.WithExposedPorts("5004/tcp"),
 		testcontainers.WithWaitStrategy(wait.ForHTTP("/description").WithPort("5004/tcp").WithStartupTimeout(2*time.Minute)))
-	url, err := c.PortEndpoint(ctx, "5004/tcp", "http")
+	endpoint, err := c.PortEndpoint(ctx, "5004/tcp", "http")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return url
+	if proxy == nil {
+		return endpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Store(u)
+	return proxy.URL
 }
 
 // logs collects DataLink's JSON log records.
@@ -146,10 +174,10 @@ func (l *logs) settle(t *testing.T, msg string) {
 	}
 }
 
-func TestEventsReconfigure(t *testing.T) {
-	url := basyx(t)
+// startDataLink runs DataLink with the configuration until the test ends.
+func startDataLink(t *testing.T, config string) *logs {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
-	config := fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: feed\n  feed:\n    interval: 200ms\n  resync: 10m\n", url)
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +193,32 @@ func TestEventsReconfigure(t *testing.T) {
 			t.Errorf("DataLink stopped: %v", err)
 		}
 	})
+	return out
+}
+
+// TestRegistries: DataLink finds the AIMCs through BaSyx Go's registries,
+// reads them at the endpoints of their descriptors, and follows the feed.
+func TestRegistries(t *testing.T) {
+	url := basyx(t, true)
+	out := startDataLink(t, fmt.Sprintf("aas:\n  aasRegistry: %[1]s\n  submodelRegistry: %[1]s\nevents:\n  source: feed\n  feed:\n    url: %[1]s\n    interval: 200ms\n  resync: 10m\n", url))
+	plan0, plan1 := aimcID+"#0", aimcID+"#1"
+	out.waitFor(t, "plan started", plan0, 1)
+	out.waitFor(t, "plan started", plan1, 1)
+	if n := out.count("plan is invalid and does not run", aimcID+"#0") + out.count("plan is invalid and does not run", aimcID+"#1"); n != 0 {
+		t.Errorf("%d invalid plans", n)
+	}
+	server := client.Server{HTTPClient: http.DefaultClient, BaseURL: url}
+	if err := submodelrepository.DeleteSubmodelByID(context.Background(), server, aimcID); err != nil {
+		t.Fatal(err)
+	}
+	out.waitFor(t, "plan stopped", plan0, 1)
+	out.waitFor(t, "plan stopped", plan1, 1)
+}
+
+func TestEventsReconfigure(t *testing.T) {
+	url := basyx(t, false)
+	out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: feed\n  feed:\n    interval: 200ms\n  resync: 10m\n", url))
+	ctx := context.Background()
 
 	plan0, plan1 := aimcID+"#0", aimcID+"#1"
 	out.waitFor(t, "plan started", plan0, 1)

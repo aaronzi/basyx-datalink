@@ -16,8 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eclipse-aascw/aas-client3.2-golang/client"
-
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
@@ -25,7 +24,7 @@ import (
 
 func TestServeAdmin(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	pool := endpoint.NewPool(netguard.New(nil), nil, client.Server{}, log)
+	pool := endpoint.NewPool(netguard.New(nil), nil, aasclient.Repository{}, log)
 	file := filepath.Join(t.TempDir(), "token")
 	cfg := &config.Config{}
 	cfg.Admin.Listen, cfg.Admin.Token.File = "127.0.0.1:0", file
@@ -86,7 +85,7 @@ func TestStopAdmin(t *testing.T) {
 	}()
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	pool := endpoint.NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), nil, client.Server{}, log)
+	pool := endpoint.NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), nil, aasclient.Repository{}, log)
 	defer pool.Close()
 	cfg := &config.Config{}
 	cfg.Admin.Listen, cfg.Admin.Token.File = "127.0.0.1:0", filepath.Join(t.TempDir(), "token")

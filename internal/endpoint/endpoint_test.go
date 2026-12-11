@@ -15,8 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/eclipse-aascw/aas-client3.2-golang/client"
-
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -46,13 +45,13 @@ func TestReadHTTP(t *testing.T) {
 	}}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	allowed := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{}, quiet)
+	allowed := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, aasclient.Repository{}, quiet)
 	v, err := allowed.Read(context.Background(), src)
 	if err != nil || v != "running" {
 		t.Fatalf("got %v, %v", v, err)
 	}
 
-	denied := NewPool(netguard.New(nil), store, client.Server{}, quiet)
+	denied := NewPool(netguard.New(nil), store, aasclient.Repository{}, quiet)
 	if _, err := denied.Read(context.Background(), src); !errors.Is(err, netguard.ErrDenied) {
 		t.Fatalf("got %v, want ErrDenied", err)
 	}
@@ -80,7 +79,7 @@ func TestCredentialStaysAtItsOrigin(t *testing.T) {
 		Username: secrets.Secret{Env: "PM_USER"}, Password: secrets.Secret{Env: "PM_PASSWORD"},
 	}}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, client.Server{}, quiet)
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, aasclient.Repository{}, quiet)
 	read := func(href string) error {
 		_, err := pool.Read(context.Background(), plan.Source{ID: "x", Device: &aid.Property{
 			AIDSubmodelID: "urn:aid", Interface: "InterfaceHTTP", Binding: aid.BindingHTTP,

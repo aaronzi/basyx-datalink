@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
-	"github.com/eclipse-aascw/aas-client3.2-golang/submodelrepository"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 	"github.com/eclipse-aascw/aas-core3.2-golang/verification"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
@@ -37,7 +37,6 @@ type item struct {
 
 // Writer writes sink values. Run must be running for writes to happen.
 type Writer struct {
-	server   client.Server
 	interval time.Duration
 	backoff  time.Duration // the first delay after a failure; doubles up to 30s
 	log      *slog.Logger
@@ -54,9 +53,8 @@ type Writer struct {
 }
 
 // New creates a writer that sends at most maxPerSecond writes per second.
-func New(server client.Server, maxPerSecond float64, log *slog.Logger) *Writer {
+func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Writer {
 	w := &Writer{
-		server:   server,
 		interval: time.Duration(float64(time.Second) / maxPerSecond),
 		backoff:  time.Second,
 		log:      log,
@@ -68,7 +66,7 @@ func New(server client.Server, maxPerSecond float64, log *slog.Logger) *Writer {
 		wake:     make(chan struct{}, 1),
 	}
 	w.patch = func(ctx context.Context, sink plan.Sink, p types.IProperty) error {
-		return submodelrepository.PatchSubmodelElementByPathValueOnly(ctx, w.server, sink.Submodel, sink.Path, p)
+		return aas.Patch(ctx, sink.Submodel, sink.Path, p)
 	}
 	return w
 }
@@ -214,7 +212,7 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	if permanent(err) {
 		// Retrying the same value would fail again; a new value is tried.
 		w.last[k] = it.lexical
-		w.log.Warn("the repository refused a value", "plan", it.planID, "sink", it.sink.ID, "path", it.sink.Path, "error", err)
+		w.log.Warn("the AAS server refused a value", "plan", it.planID, "sink", it.sink.ID, "path", it.sink.Path, "error", err)
 		return
 	}
 	w.log.Warn("writing a value failed; retrying", "plan", it.planID, "sink", it.sink.ID, "path", it.sink.Path, "in", delay.String(), "error", err)
@@ -228,7 +226,8 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 // permanent tells whether the error would come again for the same value.
 func permanent(err error) bool {
 	for _, e := range []error{client.ErrInvalidArgument, client.ErrBadRequest, client.ErrForbidden,
-		client.ErrNotFound, client.ErrMethodNotAllowed, client.ErrConflict, client.ErrNotImplementedByServer} {
+		client.ErrNotFound, client.ErrMethodNotAllowed, client.ErrConflict, client.ErrNotImplementedByServer,
+		aasclient.ErrNoEndpoint, aasclient.ErrNotRegistered} {
 		if errors.Is(err, e) {
 			return true
 		}

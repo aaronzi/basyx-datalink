@@ -17,8 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eclipse-aascw/aas-client3.2-golang/client"
-
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/modbussim"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
@@ -46,7 +45,7 @@ func modbusSource(host string, m aid.Modbus, typ string) plan.Source {
 }
 
 func localPool() *Pool {
-	return NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), nil, client.Server{},
+	return NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), nil, aasclient.Repository{},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
@@ -379,7 +378,7 @@ func TestModbusConcurrentReads(t *testing.T) {
 
 func TestModbusAllowlist(t *testing.T) {
 	_, host := modbusServer(t)
-	denied := NewPool(netguard.New(nil), nil, client.Server{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	denied := NewPool(netguard.New(nil), nil, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	src := modbusSource(host, aid.Modbus{Function: aid.ReadHoldingRegisters, Address: 1, Quantity: 1}, "")
 	if _, err := denied.Read(context.Background(), src); !errors.Is(err, netguard.ErrDenied) {
 		t.Fatalf("got %v, want ErrDenied", err)

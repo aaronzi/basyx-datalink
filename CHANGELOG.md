@@ -8,6 +8,14 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Find the AIMC submodels through an AAS registry, a submodel registry or
+  both (`aas.aasRegistry`, `aas.submodelRegistry`) instead of one
+  repository. DataLink reads and writes each submodel at the endpoint of its
+  descriptor, and only at origins in `aas.origins`, by default those of the
+  registries. With registries and the event feed, `events.feed.url` is
+  required. BaSyx Go needs `aas.submodelRegistry`: the descriptors in its
+  shells have no semantic ID. An AIMC whose submodels are on a server that
+  can not be reached keeps its running plans, and the others are applied.
 * Add the first slice of the admin API: `POST /browse` lists the objects
   and variables below a node of an OPC UA server, with the href, browse
   path, access and AID type of each variable, for Studio. It needs a static bearer token of at

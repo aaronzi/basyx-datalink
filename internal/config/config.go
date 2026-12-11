@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,10 +27,15 @@ import (
 // Config is DataLink's configuration.
 type Config struct {
 	AAS struct {
-		// SubmodelRepository is the base URL of the repository that holds the
-		// AIMC submodels and everything they refer to.
+		// Either the registries, one or both, through which DataLink finds
+		// the submodels, or one repository that holds them all.
+		AASRegistry        string `yaml:"aasRegistry"`
+		SubmodelRegistry   string `yaml:"submodelRegistry"`
 		SubmodelRepository string `yaml:"submodelRepository"`
-		Writes             struct {
+		// Origins are the origins of the submodel endpoints from descriptors
+		// that DataLink calls; by default those of the registries.
+		Origins []string `yaml:"origins"`
+		Writes  struct {
 			MaxPerSecond float64 `yaml:"maxPerSecond"`
 		} `yaml:"writes"`
 	} `yaml:"aas"`
@@ -46,7 +52,8 @@ type Config struct {
 		Source string `yaml:"source"` // feed or none
 		Feed   struct {
 			// URL is the API base of the BaSyx Go service whose event feed
-			// is read; aas.submodelRepository if empty.
+			// is read; aas.submodelRepository if empty, and required with
+			// registries.
 			URL      string        `yaml:"url"`
 			Interval time.Duration `yaml:"interval"`
 		} `yaml:"feed"`
@@ -101,14 +108,34 @@ func Load(path string) (*Config, error) {
 
 func (c *Config) check() error {
 	var problems []string
-	if c.AAS.SubmodelRepository == "" {
-		problems = append(problems, "aas.submodelRepository is required")
+	registries := c.AAS.AASRegistry != "" || c.AAS.SubmodelRegistry != ""
+	switch {
+	case registries && c.AAS.SubmodelRepository != "":
+		problems = append(problems, "aas needs either registries or submodelRepository, not both")
+	case !registries && c.AAS.SubmodelRepository == "":
+		problems = append(problems, "aas needs aasRegistry, submodelRegistry or both, or submodelRepository")
+	case registries && len(c.AAS.Origins) == 0:
+		for _, u := range []string{c.AAS.AASRegistry, c.AAS.SubmodelRegistry} {
+			if o := secrets.Origin(u); o != "" && !slices.Contains(c.AAS.Origins, o) {
+				c.AAS.Origins = append(c.AAS.Origins, o)
+			}
+		}
+	}
+	for i, o := range c.AAS.Origins {
+		if err := secrets.CheckOrigin(o); err != nil || !strings.HasPrefix(strings.ToLower(o), "http") {
+			problems = append(problems, fmt.Sprintf("aas.origins[%d] %q must be http(s)://host[:port]", i, o))
+			continue
+		}
+		c.AAS.Origins[i] = secrets.Origin(o)
 	}
 	switch c.Events.Source {
 	case "none":
 	case "feed":
 		if c.Events.Feed.URL == "" {
 			c.Events.Feed.URL = c.AAS.SubmodelRepository
+		}
+		if c.Events.Feed.URL == "" {
+			problems = append(problems, "events.feed.url is required with registries")
 		}
 		if c.Events.Feed.Interval <= 0 {
 			problems = append(problems, "events.feed.interval must be positive")
