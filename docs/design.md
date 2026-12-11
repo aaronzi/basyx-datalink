@@ -192,6 +192,19 @@ events:
     username: { env: DATALINK_MQTT_USER }
     password: { file: /run/secrets/datalink-mqtt-password }
     # clientId: datalink-<random> by default, must be unique per instance
+  amqp:             # the broker of BASYX_EVENTING_SINKS=amqp
+    broker: amqps://rabbitmq.example.com   # port 5672 or 5671 by default
+    address: /queues/datalink.events       # DataLink's own queue
+    # hostName: vhost:basyx
+    username: { env: DATALINK_AMQP_USER }
+    password: { file: /run/secrets/datalink-amqp-password }
+  kafka:            # the cluster of BASYX_EVENTING_SINKS=kafka
+    brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
+    topic: basyx.events
+    tls: true
+    sasl: SCRAM-SHA-512   # PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512; none if empty
+    username: { env: DATALINK_KAFKA_USER }
+    password: { file: /run/secrets/datalink-kafka-password }
   resync: 10m       # full rediscovery as a safety net
 
 lua:
@@ -699,7 +712,40 @@ submodel is created, updated or deleted. The event source is one of:
   a full discovery. A refused subscription is retried every 10 seconds.
   Two instances with the same `clientId` take over each other's session
   in a loop, so the ID is random unless it is set.
-* `amqp`, `kafka`: subscriptions to BaSyx Go's queues and topics.
+* `amqp`: a receiver on a queue to which BaSyx Go publishes over AMQP 1.0
+  with `BASYX_EVENTING_SINKS=amqp`. The consumers of a queue share its
+  messages, so DataLink needs a queue of its own: BaSyx Go publishes to an
+  exchange (`/exchanges/basyx.events/events`), to which the operator binds
+  DataLink's queue (`/queues/datalink.events`); DataLink needs only read
+  access to it. Each message is a CloudEvent like those of MQTT, in the
+  structured JSON format; the queue also carries the events of shells and
+  PCN records, which DataLink accepts and skips, and may be as large as
+  the broker allows. A message that is no CloudEvent is rejected, so the
+  broker can dead-letter it. The receiver takes 10 messages at a time, so
+  it holds at most 10 times the broker's maximum message size (16 MiB in
+  RabbitMQ), and accepts each after delivering it; the broker waits while
+  a discovery runs. Each connection runs a full discovery once the receiver is
+  attached, since a queue that is not durable loses messages meanwhile. A
+  failed connection is tried again every 10 seconds, with the credential
+  read anew. SASL PLAIN is used with a user name; with `amqps`, TLS 1.2 or
+  later with the system's roots.
+* `kafka`: a client that reads all partitions of BaSyx Go's topic with
+  `BASYX_EVENTING_SINKS=kafka`, without a consumer group: every DataLink
+  instance needs every event, and nothing is committed. Like the feed, it
+  starts at the offsets of one minute before its start, so no event
+  between the subscription and the first discovery is missed. It logs
+  that it follows the events once a broker has described the topic, and
+  until then tries again every 10 seconds. The client reconnects on its
+  own and continues at its offsets. franz-go moves past records that
+  retention deleted before they were read without an error, so DataLink
+  runs a full discovery when the offsets of a partition skip; the topic
+  must not be compacted or written in transactions, whose offsets skip
+  too. If the broker lost data, the client resumes at the newest record
+  and DataLink runs a full discovery. Each record is a CloudEvent in the
+  structured JSON format; the events of shells and PCN records on the same
+  topic are skipped. TLS uses TLS 1.2 or later with the system's roots,
+  and SASL PLAIN or SCRAM reads the credential at each connection.
+  franz-go's warnings and errors, such as a refused login, are logged.
 * `none`: only the periodic resync.
 
 All four deliver the event's ID, type, subject (the submodel or shell ID) and
@@ -1085,7 +1131,11 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   mapping restarts only its plan, and a deleted AIMC stops its plans.
   Another runs it against BaSyx Go's registries, behind a proxy in the test
   whose address the descriptors' endpoints have, and another with BaSyx Go
-  publishing its events to Mosquitto. The MQTT clients are tested against
+  publishing its events to each broker it supports, with the versions of
+  its examples: Mosquitto, RabbitMQ 4.2 through an exchange to DataLink's
+  own queue, with a user for each side, and Kafka 4.1 with three
+  partitions. Kafka over TLS or SASL and AMQP over TLS are not tested in
+  containers. The MQTT clients are tested against
   `internal/mqtttest`, a minimal broker in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and

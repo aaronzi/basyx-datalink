@@ -71,6 +71,7 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case <-ctx.Done():
 			return
 		case <-lost:
+			l.Log.Debug("events may be missing; running a full discovery")
 			full.Reset(0)
 		case <-full.C:
 			applied, complete := l.discover(ctx)

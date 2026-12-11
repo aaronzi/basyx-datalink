@@ -148,13 +148,27 @@ func (m *MQTT) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, to
 }
 
 func (m *MQTT) receive(p *paho.Publish, deliver func(Event)) {
-	var r record
-	if err := json.Unmarshal(p.Payload, &r); err != nil || r.ID == "" || r.Subject == "" {
+	e, ok, err := parse(p.Payload)
+	if err != nil {
 		m.Log.Warn("an MQTT message is no event of a submodel", "topic", p.Topic, "error", err)
-		return
+	} else if ok {
+		deliver(e)
+	}
+}
+
+// parse reads a CloudEvent in the structured JSON format in which BaSyx Go
+// publishes to brokers. ok is false for an event of a kind DataLink does
+// not follow, such as a change of a shell.
+func parse(payload []byte) (e Event, ok bool, err error) {
+	var r record
+	if err := json.Unmarshal(payload, &r); err != nil {
+		return Event{}, false, err
 	}
 	if r.Type != SubmodelCreated && r.Type != SubmodelUpdated && r.Type != SubmodelDeleted {
-		return
+		return Event{}, false, nil
 	}
-	deliver(r.event())
+	if r.ID == "" || r.Subject == "" {
+		return Event{}, false, errors.New("the event has no id or subject")
+	}
+	return r.event(), true, nil
 }

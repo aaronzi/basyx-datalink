@@ -181,3 +181,20 @@ func TestMQTTCredential(t *testing.T) {
 		t.Fatalf("%d connections", n)
 	}
 }
+
+// TestParse: the structured CloudEvents of all brokers.
+func TestParse(t *testing.T) {
+	e, ok, err := parse([]byte(`{"specversion":"1.0","id":"e1","type":"` + SubmodelUpdated + `","subject":"urn:sm",` +
+		`"datacontenttype":"application/json","data":{"semanticId":{"keys":[{"value":"urn:aimc"}]}}}`))
+	if err != nil || !ok || e != (Event{ID: "e1", Type: SubmodelUpdated, Subject: "urn:sm", SemanticID: "urn:aimc"}) {
+		t.Fatalf("got %+v, %v, %v", e, ok, err)
+	}
+	if _, ok, err := parse([]byte(`{"id":"e2","type":"io.admin-shell.aas.created.v1","subject":"urn:aas"}`)); ok || err != nil {
+		t.Fatalf("a shell event: %v, %v", ok, err)
+	}
+	for _, bad := range []string{`{`, `{"type":"` + SubmodelCreated + `","subject":"urn:sm"}`, `{"id":"e3","type":"` + SubmodelDeleted + `"}`} {
+		if _, ok, err := parse([]byte(bad)); ok || err == nil {
+			t.Fatalf("%s: %v, %v", bad, ok, err)
+		}
+	}
+}

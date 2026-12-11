@@ -63,6 +63,18 @@ the AAS servers:
 
 * https://cs.opensource.google/go/x/oauth2
 
+go-amqp (MIT), the AMQP 1.0 client for the `amqp` event source:
+
+* https://github.com/Azure/go-amqp
+
+franz-go (BSD-3-Clause), the Kafka client for the `kafka` event source,
+and the compression libraries it uses, klauspost/compress (BSD-3-Clause,
+Apache-2.0 and MIT) and lz4 (BSD-3-Clause):
+
+* https://github.com/twmb/franz-go
+* https://github.com/klauspost/compress
+* https://github.com/pierrec/lz4
+
 Gorilla WebSocket (BSD-2-Clause) and golang.org/x/net (BSD-3-Clause), which
 the Paho client uses:
 

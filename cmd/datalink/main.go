@@ -133,21 +133,25 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 			return fmt.Errorf("events.mqtt.broker: %w", err)
 		}
 		source := &events.MQTT{Broker: broker, TopicPrefix: m.TopicPrefix, ClientID: m.ClientID, Log: log,
-			Credential: func() (string, string, error) {
-				user, err := m.Username.Read()
-				if err != nil {
-					return "", "", fmt.Errorf("events.mqtt.username: %w", err)
-				}
-				password, err := m.Password.Read()
-				if err != nil {
-					return "", "", fmt.Errorf("events.mqtt.password: %w", err)
-				}
-				return user, password, nil
-			}}
+			Credential: credential("events.mqtt", m.Username, m.Password)}
 		// The broker keeps sending while a discovery runs. The queue keeps
 		// one event per submodel and change; past that, a full discovery
 		// covers the dropped events.
 		go source.Run(ctx, events.Coalesce(ctx, in, 10000, missed), missed)
+	case "amqp":
+		a := cfg.Events.AMQP
+		broker, err := url.Parse(a.Broker)
+		if err != nil {
+			return fmt.Errorf("events.amqp.broker: %w", err)
+		}
+		source := &events.AMQP{Broker: broker, Address: a.Address, HostName: a.HostName, Log: log,
+			Credential: credential("events.amqp", a.Username, a.Password)}
+		go source.Run(ctx, deliver, missed)
+	case "kafka":
+		k := cfg.Events.Kafka
+		source := &events.Kafka{Brokers: k.Brokers, Topic: k.Topic, TLS: k.TLS, SASL: k.SASL, Log: log,
+			Credential: credential("events.kafka", k.Username, k.Password)}
+		go source.Run(ctx, time.Now(), deliver, missed)
 	}
 	loop := &reconfig.Loop{
 		Load:     loader{aas, options},
@@ -243,4 +247,19 @@ func aasOrigins(cfg *config.Config) []string {
 		}
 	}
 	return out
+}
+
+// credential reads a broker's user name and password, at each connection.
+func credential(section string, user, password secrets.Secret) func() (string, string, error) {
+	return func() (string, string, error) {
+		u, err := user.Read()
+		if err != nil {
+			return "", "", fmt.Errorf("%s.username: %w", section, err)
+		}
+		p, err := password.Read()
+		if err != nil {
+			return "", "", fmt.Errorf("%s.password: %w", section, err)
+		}
+		return u, p, nil
+	}
 }

@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // Package events follows the CloudEvents that BaSyx Go publishes when a
-// submodel is created, updated or deleted, from its event feed or an MQTT
-// broker.
+// submodel is created, updated or deleted, from its event feed or from an
+// MQTT, AMQP or Kafka broker.
 package events
 
 import (
