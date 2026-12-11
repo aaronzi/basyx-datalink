@@ -150,8 +150,6 @@ func TestModbusReconnects(t *testing.T) {
 	if _, err := pool.Read(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
-	defer func(d time.Duration) { modbusBackoff = d }(modbusBackoff)
-	modbusBackoff = 50 * time.Millisecond
 	// The connection breaks (closed here on DataLink's side); the next read
 	// fails, and reads fail at once until the backoff ends.
 	c := pool.modbus[host+"/1"]
@@ -162,22 +160,15 @@ func TestModbusReconnects(t *testing.T) {
 	if failed == nil {
 		t.Fatal("a read on the broken connection succeeded")
 	}
+	if c.wait != modbusBackoff || time.Until(c.retry) < modbusBackoff/4 {
+		t.Fatalf("backoff %v, retry in %v", c.wait, time.Until(c.retry))
+	}
 	if _, err := pool.Read(context.Background(), src); err == nil || err.Error() != failed.Error() || s.Requests() != 1 {
 		t.Fatalf("during the backoff: %v, %d requests", err, s.Requests())
 	}
-	start := time.Now()
-	for {
-		v, err := pool.Read(context.Background(), src)
-		if err == nil && v == 7.0 {
-			break
-		}
-		if time.Since(start) > 5*time.Second {
-			t.Fatalf("after the backoff: %v, %v", v, err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if d := time.Since(start); d < 20*time.Millisecond || c.wait != 0 {
-		t.Fatalf("dialed again after %v, backoff %v", d, c.wait)
+	c.retry = time.Time{} // as if the backoff had ended
+	if v, err := pool.Read(context.Background(), src); err != nil || v != 7.0 || c.wait != 0 {
+		t.Fatalf("after the backoff: %v, %v, backoff %v", v, err, c.wait)
 	}
 }
 

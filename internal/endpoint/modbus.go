@@ -107,6 +107,9 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 		conn, err := guard.DialContext(dctx, "tcp", m.Host)
 		cancel()
 		if ctx.Err() != nil {
+			if conn != nil { // dialed just before the cancel
+				_ = conn.Close()
+			}
 			return nil, ctx.Err()
 		}
 		if err != nil {
