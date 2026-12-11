@@ -30,11 +30,12 @@ Modbus TCP and OPC UA device sources, AAS sources and Lua transformations,
 and writes the results to Property sinks. With `events.source: feed` or
 `mqtt`, changes to an AIMC or an AID take effect within seconds through
 BaSyx Go's event feed or MQTT broker; otherwise at the next resync
-(`events.resync`). The
+(`events.resync`). Toward the AAS servers, DataLink can authenticate with
+OIDC client credentials (`aas.auth.oidc`). The
 first slice of the admin API lists the nodes of an OPC UA server for
 Studio (`POST /browse`), behind a static token. OPC UA security, browsing
 MQTT, the AMQP and Kafka event sources, the rest of the
-admin API and OIDC follow, tracked in
+admin API with OIDC, and mTLS toward the AAS follow, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
 ## Try It

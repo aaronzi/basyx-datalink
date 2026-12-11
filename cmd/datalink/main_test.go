@@ -5,10 +5,12 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -121,5 +123,50 @@ func TestStopAdmin(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("stopping took %v", d)
+	}
+}
+
+// TestAASIdentity: the token goes to the configured AAS servers and the
+// feed, and to nothing else.
+func TestAASIdentity(t *testing.T) {
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"t","token_type":"Bearer","expires_in":3600}`)
+	}))
+	defer tokens.Close()
+	got := map[string]string{}
+	server := func(name string) *httptest.Server {
+		s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			got[name] = r.Header.Get("Authorization")
+		}))
+		t.Cleanup(s.Close)
+		return s
+	}
+	registry, endpoint, feed, other := server("registry"), server("endpoint"), server("feed"), server("other")
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	text := fmt.Sprintf("aas:\n  submodelRegistry: %s/api\n  origins: [%s]\n  auth:\n    oidc: { tokenUrl: %s, clientId: d, clientSecret: { file: %s } }\nevents:\n  source: feed\n  feed: { url: %s }\n",
+		registry.URL, endpoint.URL, tokens.URL, secret, feed.URL)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := aasHTTPClient(cfg)
+	for _, s := range []*httptest.Server{registry, endpoint, feed, other} {
+		resp, err := c.Get(s.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	want := map[string]string{"registry": "Bearer t", "endpoint": "Bearer t", "feed": "Bearer t", "other": ""}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

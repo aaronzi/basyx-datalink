@@ -150,7 +150,9 @@ aas:
     oidc:
       tokenUrl: https://login.example.com/realms/basyx/protocol/openid-connect/token
       clientId: datalink
-      clientSecretFile: /run/secrets/datalink-client-secret
+      clientSecret:
+        file: /run/secrets/datalink-client-secret
+      # scopes: [aas]   # if the identity provider asks for one
   writes:
     maxPerSecond: 50
 
@@ -818,8 +820,9 @@ since all of them go through the pool.
 
 AAS endpoints from descriptors are a second path for content to choose a
 host. They are restricted to `aas.origins`, and the AAS credentials are
-attached only for those origins (the client's `BearerTransport` adds a token
-only for its own origin).
+attached only for those origins and those of the configured registries,
+repository and event feed. A redirect to any other host, such as to the
+external file of a File element, goes without the token.
 
 ### Credentials
 
@@ -845,8 +848,18 @@ by the admin API.
 ### AAS Side
 
 DataLink authenticates to the AAS servers with OIDC client credentials
-(`golang.org/x/oauth2/clientcredentials` as the token source of the client's
-`BearerTransport`) or with mutual TLS. Its identity needs read access to the
+(`aas.auth.oidc`) or with mutual TLS. The client credentials grant comes
+from `golang.org/x/oauth2/clientcredentials`, in a transport that follows
+the recipe of the AAS client's design: it sends the token only to the AAS
+origins, fetches a new one shortly before the old one expires, and fetches
+one more and repeats the request once after a 401, since the identity
+provider may revoke a token at any time. Requests share one token request
+at a time, and each waits for it no longer than its own deadline, so a
+stalled identity provider does not hold up requests past theirs. The client
+secret goes in the `Authorization` header only (`client_secret_basic`), and
+a redirect of the token endpoint is not followed, so the secret reaches no
+other host. It is read again for every new token, so a rotated secret needs
+no restart. mTLS follows. Its identity needs read access to the
 AIMC, AID and source submodels and write access to the sink elements. With
 ABAC on BaSyx Go, the operator can restrict writes to exactly the sinks.
 DataLink can not do more than its identity allows, whatever an AIMC says.
@@ -961,7 +974,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/config` | DataLink's configuration file and environment |
 | `internal/aimc` | AIMC 2.0 submodel → mapping model |
 | `internal/aid` | AID 1.2 interfaces and property definitions |
-| `internal/aasclient` | reaching submodels in a repository or at the endpoints of their descriptors |
+| `internal/aasclient` | reaching submodels in a repository or at the endpoints of their descriptors, OIDC toward them |
 | `internal/discovery` | finding AIMC submodels in registries or a repository |
 | `internal/plan` | compiling a mapping into a plan, fingerprints |
 | `internal/aasutil` | children, semantic IDs and reference targets of submodel elements |

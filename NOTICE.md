@@ -58,6 +58,11 @@ go.yaml.in/yaml/v3 (MIT AND Apache-2.0)
 
 * https://github.com/yaml/go-yaml
 
+golang.org/x/oauth2 (BSD-3-Clause), for the OIDC client credentials toward
+the AAS servers:
+
+* https://cs.opensource.google/go/x/oauth2
+
 Gorilla WebSocket (BSD-2-Clause) and golang.org/x/net (BSD-3-Clause), which
 the Paho client uses:
 

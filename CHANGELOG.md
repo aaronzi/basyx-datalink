@@ -8,6 +8,12 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Authenticate to the AAS servers with OIDC client credentials. Set
+  `aas.auth.oidc` with `tokenUrl`, `clientId`, `clientSecret` (`env` or
+  `file`) and, if the identity provider needs them, `scopes`. The client
+  authenticates with `client_secret_basic`. DataLink sends the token only to
+  the origins of the configured registries, repository, event feed and
+  `aas.origins`, and fetches a new token after a 401.
 * Send a polled request once per tick for all sources that share it. Sources
   with the same endpoint, form, credential and interval, such as several
   mappings that read the same HTTP resource or Modbus registers, now cause

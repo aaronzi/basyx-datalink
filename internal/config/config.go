@@ -37,7 +37,18 @@ type Config struct {
 		// Origins are the origins of the submodel endpoints from descriptors
 		// that DataLink calls; by default those of the registries.
 		Origins []string `yaml:"origins"`
-		Writes  struct {
+		// Auth is DataLink's identity toward the AAS servers; without it,
+		// DataLink sends no credentials to them.
+		Auth struct {
+			// OIDC gets tokens with the client credentials grant.
+			OIDC struct {
+				TokenURL     string         `yaml:"tokenUrl"`
+				ClientID     string         `yaml:"clientId"`
+				ClientSecret secrets.Secret `yaml:"clientSecret"`
+				Scopes       []string       `yaml:"scopes"`
+			} `yaml:"oidc"`
+		} `yaml:"auth"`
+		Writes struct {
 			MaxPerSecond float64 `yaml:"maxPerSecond"`
 		} `yaml:"writes"`
 	} `yaml:"aas"`
@@ -139,6 +150,18 @@ func (c *Config) check() error {
 			continue
 		}
 		c.AAS.Origins[i] = secrets.Origin(o)
+	}
+	if o := c.AAS.Auth.OIDC; o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != (secrets.Secret{}) {
+		u, err := url.Parse(o.TokenURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			problems = append(problems, "aas.auth.oidc.tokenUrl must be an http(s) URL")
+		}
+		if o.ClientID == "" {
+			problems = append(problems, "aas.auth.oidc.clientId is required")
+		}
+		if (o.ClientSecret.Env == "") == (o.ClientSecret.File == "") {
+			problems = append(problems, "aas.auth.oidc.clientSecret needs either env or file")
+		}
 	}
 	switch c.Events.Source {
 	case "none":

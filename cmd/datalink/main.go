@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -62,11 +63,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		return fmt.Errorf("configuration: %w", err)
 	}
 
-	// Runners poll AAS sources and the writer patches sinks on one server,
-	// more than the default transport's two idle connections per host.
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = 32
-	httpClient := &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	httpClient := aasHTTPClient(cfg)
 	var aas aasclient.Submodels = aasclient.Repository{Server: client.Server{HTTPClient: httpClient, BaseURL: cfg.AAS.SubmodelRepository}}
 	if cfg.AAS.SubmodelRepository == "" {
 		aas = &aasclient.Registries{
@@ -210,4 +207,34 @@ func (l loader) All(ctx context.Context) (map[string][]plan.Plan, error) {
 
 func (l loader) One(ctx context.Context, id string) ([]plan.Plan, error) {
 	return discovery.AIMC(ctx, l.aas, id, l.options)
+}
+
+// aasHTTPClient is the client toward the AAS servers and the event feed,
+// with DataLink's identity if one is configured.
+func aasHTTPClient(cfg *config.Config) *http.Client {
+	// Runners poll AAS sources and the writer patches sinks on one server,
+	// more than the default transport's two idle connections per host.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 32
+	c := &http.Client{Timeout: 30 * time.Second, Transport: transport}
+	if o := cfg.AAS.Auth.OIDC; o.TokenURL != "" {
+		c.Transport = &aasclient.OIDC{Base: transport, Origins: aasOrigins(cfg), TokenURL: o.TokenURL,
+			ClientID: o.ClientID, Scopes: o.Scopes, Secret: o.ClientSecret.Read,
+			TokenClient: &http.Client{Timeout: 30 * time.Second, Transport: transport}}
+	}
+	return c
+}
+
+// aasOrigins are the origins DataLink sends its AAS identity to: those of
+// the configured servers, the event feed and aas.origins, never one taken
+// from AAS content alone.
+func aasOrigins(cfg *config.Config) []string {
+	var out []string
+	for _, u := range append([]string{cfg.AAS.SubmodelRepository, cfg.AAS.AASRegistry, cfg.AAS.SubmodelRegistry,
+		cfg.Events.Feed.URL}, cfg.AAS.Origins...) {
+		if o := secrets.Origin(u); o != "" && !slices.Contains(out, o) {
+			out = append(out, o)
+		}
+	}
+	return out
 }
