@@ -92,6 +92,9 @@ services:
     environment:
       PM200_USER: meter
       PM200_PASSWORD: pm200-demo
+      PM200_ADMIN_TOKEN: pm200-demo-admin-token
+    ports:
+      - "127.0.0.1:18081:8081"
     volumes:
       - ./datalink.yaml:/etc/datalink/datalink.yaml:ro
     depends_on:

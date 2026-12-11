@@ -13,7 +13,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"reflect"
 	"strconv"
+	"time"
 
 	"github.com/gopcua/opcua/id"
 	"github.com/gopcua/opcua/server"
@@ -60,9 +62,70 @@ func (s *Server) Set(name string, value any) {
 		_ = n.SetAttribute(ua.AttributeIDValue, dv)
 	} else {
 		n := s.ns.AddNewVariableStringNode(name, value)
+		// gopcua's server gives every variable the wrong data type and no
+		// value rank; real servers give both.
+		dataType, rank := dataTypeOf(value)
+		_ = n.SetAttribute(ua.AttributeIDDataType, server.DataValueFromValue(ua.NewNumericNodeID(0, dataType)))
+		_ = n.SetAttribute(ua.AttributeIDValueRank, server.DataValueFromValue(rank))
+		for _, a := range []ua.AttributeID{ua.AttributeIDAccessLevel, ua.AttributeIDUserAccessLevel} {
+			_ = n.SetAttribute(a, server.DataValueFromValue(uint8(ua.AccessLevelTypeCurrentRead)))
+		}
 		s.ns.Objects().AddRef(n, id.HasComponent, true)
 	}
 	s.srv.ChangeNotification(nodeID)
+}
+
+// SetAttribute sets an attribute of a variable that Set added, such as a
+// data type other than the one Set gave it, or another access level.
+func (s *Server) SetAttribute(name string, attr ua.AttributeID, value any) {
+	if n := s.ns.Node(ua.NewStringNodeID(s.ns.ID(), name)); n != nil {
+		_ = n.SetAttribute(attr, server.DataValueFromValue(value))
+	}
+}
+
+// dataTypeOf gives the OPC UA data type and value rank of a Go value.
+func dataTypeOf(v any) (uint32, int32) {
+	t := reflect.TypeOf(v)
+	rank := int32(-1) // scalar
+	if t != nil && t.Kind() == reflect.Slice && t.Elem().Kind() != reflect.Uint8 {
+		t, rank = t.Elem(), 1
+	}
+	if t == nil {
+		return id.BaseDataType, rank
+	}
+	switch t {
+	case reflect.TypeFor[time.Time]():
+		return id.DateTime, rank
+	case reflect.TypeFor[[]byte]():
+		return id.ByteString, rank
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return id.Boolean, rank
+	case reflect.Int8:
+		return id.SByte, rank
+	case reflect.Uint8:
+		return id.Byte, rank
+	case reflect.Int16:
+		return id.Int16, rank
+	case reflect.Uint16:
+		return id.UInt16, rank
+	case reflect.Int32:
+		return id.Int32, rank
+	case reflect.Uint32:
+		return id.UInt32, rank
+	case reflect.Int64:
+		return id.Int64, rank
+	case reflect.Uint64:
+		return id.UInt64, rank
+	case reflect.Float32:
+		return id.Float, rank
+	case reflect.Float64:
+		return id.Double, rank
+	case reflect.String:
+		return id.String, rank
+	}
+	return id.BaseDataType, rank
 }
 
 // Close stops the server.

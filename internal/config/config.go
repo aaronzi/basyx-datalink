@@ -53,6 +53,13 @@ type Config struct {
 		Resync time.Duration `yaml:"resync"`
 	} `yaml:"events"`
 
+	// Admin is the admin API. Until OIDC, its one caller is whoever has
+	// the static token, with the device role; without a token it is off.
+	Admin struct {
+		Listen string         `yaml:"listen"`
+		Token  secrets.Secret `yaml:"token"`
+	} `yaml:"admin"`
+
 	Lua struct {
 		Timeout         time.Duration `yaml:"timeout"`
 		CallStackSize   int           `yaml:"callStackSize"`
@@ -70,6 +77,7 @@ func Load(path string) (*Config, error) {
 	c.Events.Source = "none"
 	c.Events.Feed.Interval = 2 * time.Second
 	c.Events.Resync = 10 * time.Minute
+	c.Admin.Listen = ":8081"
 	c.Lua.Timeout = 100 * time.Millisecond
 	c.Lua.CallStackSize = 256
 	c.Lua.RegistryMaxSize = 65536
@@ -116,6 +124,9 @@ func (c *Config) check() error {
 	}
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	if c.Admin.Token.Env != "" && c.Admin.Token.File != "" {
+		problems = append(problems, "admin.token needs either env or file, not both")
 	}
 	for i, b := range c.Credentials {
 		if b.AID == "" || b.Interface == "" || b.Scheme == "" {

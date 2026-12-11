@@ -10,6 +10,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/gopcua/opcua"
+	"github.com/gopcua/opcua/id"
 	"github.com/gopcua/opcua/ua"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -522,5 +525,176 @@ func expect(t *testing.T, got chan any, want any) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("nothing delivered")
+	}
+}
+
+func TestBrowseOPCUA(t *testing.T) {
+	s, host := opcuaServer(t)
+	s.Set("Device.Temperature", 41.5)
+	s.Set("Count", int64(3))
+	s.Set("Running", true)
+	s.Set("Text", "a")
+	s.Set("Array", []float64{1, 2})
+	s.Set("Tank#1 & 2+", 1.0)
+	for _, name := range []string{"Duration", "State", "Vendor", "Guid", "WriteOnly"} {
+		s.Set(name, 1.0)
+	}
+	s.SetAttribute("Duration", ua.AttributeIDDataType, ua.NewNumericNodeID(0, id.Duration)) // a Double
+	s.SetAttribute("State", ua.AttributeIDDataType, ua.NewNumericNodeID(0, id.ServerState)) // an enumeration
+	s.SetAttribute("Vendor", ua.AttributeIDDataType, ua.NewNumericNodeID(2, 3001))          // not on the server
+	s.SetAttribute("Guid", ua.AttributeIDDataType, ua.NewNumericNodeID(0, id.GUID))
+	s.SetAttribute("WriteOnly", ua.AttributeIDUserAccessLevel, uint8(ua.AccessLevelTypeCurrentWrite))
+	pool := localPool()
+	t.Cleanup(pool.Close)
+	server := opcuaSource(host, "i=85", "").Device.OPCUA
+
+	// The Objects folder has the simulator's folder.
+	objects, truncated, err := pool.BrowseOPCUA(context.Background(), server, "i=85", "/Objects")
+	if err != nil || truncated {
+		t.Fatal(err, truncated)
+	}
+	i := slices.IndexFunc(objects, func(n Node) bool { return n.NodeID == "ns=2;i=85" })
+	if i < 0 || objects[i].NodeClass != "Object" || objects[i].Type != "" || objects[i].Readable != nil ||
+		objects[i].BrowseName != "0:urn:datalink:opcuasim" || objects[i].BrowsePath != "/Objects/urn&:datalink&:opcuasim" {
+		t.Fatalf("objects: %+v", objects)
+	}
+
+	nodes, _, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;i=85", "/Objects/Sim")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Node{}
+	for _, n := range nodes {
+		got[n.DisplayName] = n
+	}
+	yes, no := true, false
+	want := map[string]Node{
+		"Device.Temperature": {NodeID: "ns=2;s=Device.Temperature", Href: "?id=ns=2;s=Device.Temperature", DataType: "Double", Type: "number"},
+		"Count":              {NodeID: "ns=2;s=Count", Href: "?id=ns=2;s=Count", DataType: "Int64", Type: "integer"},
+		"Running":            {NodeID: "ns=2;s=Running", Href: "?id=ns=2;s=Running", DataType: "Boolean", Type: "boolean"},
+		"Text":               {NodeID: "ns=2;s=Text", Href: "?id=ns=2;s=Text", DataType: "String", Type: "string"},
+		"Array":              {NodeID: "ns=2;s=Array", Href: "?id=ns=2;s=Array", DataType: "Double", Type: "array"},
+		"Tank#1 & 2+":        {NodeID: "ns=2;s=Tank#1 & 2+", Href: "?id=ns=2;s=Tank%231%20%26%202%2B", DataType: "Double", Type: "number"},
+		"Duration":           {NodeID: "ns=2;s=Duration", Href: "?id=ns=2;s=Duration", DataType: "Duration", Type: "number"},
+		"State":              {NodeID: "ns=2;s=State", Href: "?id=ns=2;s=State", DataType: "ServerState", Type: "integer"},
+		"Vendor":             {NodeID: "ns=2;s=Vendor", Href: "?id=ns=2;s=Vendor", DataType: "ns=2;i=3001"},
+		"Guid":               {NodeID: "ns=2;s=Guid", Href: "?id=ns=2;s=Guid", DataType: "Guid"},
+		"WriteOnly":          {NodeID: "ns=2;s=WriteOnly", Href: "?id=ns=2;s=WriteOnly", DataType: "Double", Readable: &no, Writable: &yes},
+	}
+	for name, w := range want {
+		g := got[name]
+		w.DisplayName, w.NodeClass = name, "Variable"
+		w.BrowseName = "0:" + name
+		w.BrowsePath = "/Objects/Sim/" + pathElement(&ua.QualifiedName{Name: name})
+		if w.Readable == nil {
+			w.Readable, w.Writable = &yes, &no
+		}
+		if g.Readable == nil || g.Writable == nil || *g.Readable != *w.Readable || *g.Writable != *w.Writable {
+			t.Errorf("%s: access %v %v", name, g.Readable, g.Writable)
+			continue
+		}
+		g.Readable, g.Writable = w.Readable, w.Writable
+		if g != w {
+			t.Errorf("%s: got %+v, want %+v", name, g, w)
+		}
+	}
+	if got["Device.Temperature"].BrowsePath != "/Objects/Sim/Device&.Temperature" {
+		t.Errorf("browse path %q", got["Device.Temperature"].BrowsePath)
+	}
+
+	// A node reached through two references is listed once.
+	server2, _, err := pool.BrowseOPCUA(context.Background(), server, "i=2253", "")
+	seen := map[string]bool{}
+	for _, n := range server2 {
+		if seen[n.NodeID] {
+			t.Errorf("%s twice", n.NodeID)
+		}
+		seen[n.NodeID] = true
+	}
+	if err != nil || len(seen) == 0 {
+		t.Errorf("server object: %v", err)
+	}
+
+	if _, _, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;s=Missing", ""); !errors.Is(err, ErrUnknownNode) {
+		t.Errorf("unknown node: %v", err)
+	}
+
+	// The server's list comes in pages, the attributes in several reads,
+	// and the list stops at maxBrowse nodes.
+	defer func(n, page, chunk int) { maxBrowse, browsePage, readChunk = n, page, chunk }(maxBrowse, browsePage, readChunk)
+	browsePage, readChunk = 2, 4
+	paged, truncated, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;i=85", "/Objects/Sim")
+	slices.SortFunc(paged, func(a, b Node) int { return strings.Compare(a.NodeID, b.NodeID) })
+	slices.SortFunc(nodes, func(a, b Node) int { return strings.Compare(a.NodeID, b.NodeID) })
+	if !slices.EqualFunc(paged, nodes, func(a, b Node) bool { return a.NodeID == b.NodeID && a.Type == b.Type && a.DataType == b.DataType }) || truncated || err != nil {
+		t.Errorf("paged: %+v, truncated %v, %v", paged, truncated, err)
+	}
+	maxBrowse = 3
+	if limited, truncated, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;i=85", ""); len(limited) > 3 || !truncated || err != nil {
+		t.Errorf("limited: %d nodes, truncated %v, %v", len(limited), truncated, err)
+	}
+	browsePage = 1000
+	if limited, truncated, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;i=85", ""); len(limited) != 3 || !truncated || err != nil {
+		t.Errorf("limited by DataLink: %d nodes, truncated %v, %v", len(limited), truncated, err)
+	}
+
+}
+
+// TestBrowseSessions: browsing uses a plan's session, else one of its own
+// that it closes, so that it adds none to the pool.
+func TestBrowseSessions(t *testing.T) {
+	s, host := opcuaServer(t)
+	s.Set("X", 1.0)
+	pool := localPool()
+	t.Cleanup(pool.Close)
+	server := opcuaSource(host, "i=85", "").Device.OPCUA
+	denied := opcuaSource("127.0.0.1:1", "i=85", "").Device.OPCUA
+	if _, _, err := pool.BrowseOPCUA(context.Background(), server, "i=85", ""); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = pool.BrowseOPCUA(context.Background(), denied, "i=85", "")
+	if len(pool.opcua) != 0 {
+		t.Fatalf("%d sessions in the pool after browsing", len(pool.opcua))
+	}
+	stop, err := pool.Subscribe(context.Background(), opcuaSource(host, "ns=2;s=X", "number"), func(any, error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	session := pool.opcua["opc.tcp://"+host]
+	if _, _, err := pool.BrowseOPCUA(context.Background(), server, "i=85", ""); err != nil {
+		t.Fatal(err)
+	}
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if len(pool.opcua) != 1 || session.client == nil {
+		t.Fatal("browsing changed the plan's session")
+	}
+}
+
+func TestHrefEscape(t *testing.T) {
+	for _, id := range []string{"ns=2;s=a\tb\nc", "ns=2;s=100% #1 & 2+3", "ns=2;s=ä/?;=\"x\"", "ns=2;s=\x7f"} {
+		href := hrefEscape(id)
+		u, err := url.Parse("opc.tcp://h?id=" + href)
+		if err != nil {
+			t.Errorf("%q: %v", id, err)
+			continue
+		}
+		raw, _ := strings.CutPrefix(u.RawQuery, "id=")
+		if got, err := url.PathUnescape(raw); err != nil || got != id || strings.ContainsAny(raw, "&#+ ") {
+			t.Errorf("%q: %q gives %q, %v", id, href, got, err)
+		}
+	}
+}
+
+func TestPathElement(t *testing.T) {
+	for q, want := range map[ua.QualifiedName]string{
+		{Name: "Objects"}:                        "Objects",
+		{NamespaceIndex: 2, Name: "Device.Temp"}: "2:Device&.Temp",
+		{Name: "a/b<c>d:e#f!g&h"}:                "a&/b&<c&>d&:e&#f&!g&&h",
+	} {
+		if got := pathElement(&q); got != want {
+			t.Errorf("%v: got %q, want %q", q, got, want)
+		}
 	}
 }

@@ -28,8 +28,10 @@ AIMC submodels from one submodel repository, runs mappings with HTTP, MQTT,
 Modbus TCP and OPC UA device sources, AAS sources and Lua transformations,
 and writes the results to Property sinks. With `events.source: feed`,
 changes to an AIMC or an AID take effect within seconds through the event
-feed of BaSyx Go; otherwise at the next resync (`events.resync`). OPC UA
-security, browsing, registries, the MQTT, AMQP and Kafka event sources, the
+feed of BaSyx Go; otherwise at the next resync (`events.resync`). The
+first slice of the admin API lists the nodes of an OPC UA server for
+Studio (`POST /browse`), behind a static token. OPC UA security, browsing
+MQTT, registries, the MQTT, AMQP and Kafka event sources, the rest of the
 admin API and OIDC follow, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
@@ -48,6 +50,16 @@ DataLink writes them: power and energy from MQTT, the average voltage and
 its imbalance computed in Lua from three HTTP readings, the currents and
 the frequency from Modbus TCP registers, and the device temperature from an
 OPC UA subscription.
+
+The demo's admin API lists the nodes of the simulator's OPC UA server.
+Without a `node` it lists the Objects folder, which has the simulator's
+folder `ns=2;i=85`:
+
+```bash
+curl -H "Authorization: Bearer pm200-demo-admin-token" -d '{"base": "opc.tcp://pm-200.local:4840", "node": "ns=2;i=85", "browsePath": "/Objects/urn&:datalink&:opcuasim"}' http://localhost:18081/browse
+```
+
+Its OpenAPI description is at `http://localhost:18081/openapi.yaml`.
 
 [examples/pm-200/datalink.yaml](examples/pm-200/datalink.yaml) is a
 complete configuration.

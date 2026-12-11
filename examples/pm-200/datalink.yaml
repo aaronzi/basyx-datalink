@@ -21,6 +21,11 @@ credentials:
     username: { env: PM200_USER }
     password: { env: PM200_PASSWORD }
 
+# The admin API, for browsing the OPC UA server (POST /browse).
+admin:
+  listen: ":8081"
+  token: { env: PM200_ADMIN_TOKEN }
+
 # Changes to the AIMC and AID take effect within a few seconds through the
 # event feed of BaSyx Go; a full discovery runs every 10 minutes.
 events:
