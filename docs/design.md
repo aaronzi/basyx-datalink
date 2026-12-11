@@ -152,6 +152,11 @@ aas:
       clientId: datalink
       clientSecret:
         file: /run/secrets/datalink-client-secret
+      # Or, instead of the secret, a key that signs an assertion
+      # (private_key_jwt), with its kid at the provider:
+      # clientKey: { file: /run/secrets/datalink-key.pem }
+      # keyId: datalink-1
+      # assertionAudience: https://login.example.com/realms/basyx  # Keycloak 26
       # Only if the identity provider asks for them:
       # scopes: [aas]                          # Entra ID: [api://<app>/.default]
       # audience: https://aas.example.com/api  # Auth0
@@ -852,10 +857,16 @@ by the admin API.
 
 DataLink authenticates to the AAS servers with OIDC client credentials
 (`aas.auth.oidc`) or with mutual TLS. Any identity provider with a token
-endpoint for the client credentials grant and `client_secret_basic` works,
-such as Keycloak, Microsoft Entra ID, Okta, Auth0 or ADFS; `scopes`,
-`audience` and `resource` cover what some of them ask for in the token
-request. The client credentials grant comes
+endpoint for the client credentials grant works, such as Keycloak, Ory
+Hydra, Microsoft Entra ID, Okta, Auth0 or ADFS; `scopes`, `audience` and
+`resource` cover what some of them ask for in the token request. The client
+authenticates with a secret (`client_secret_basic`) or with a key that
+signs an assertion (`private_key_jwt`, RFC 7523), an RSA key with RS256 or
+a P-256 key with ES256. The assertion's audience is the token endpoint, as
+RFC 7523 says and Okta and Entra ID expect, or `assertionAudience`, such as
+the issuer for Keycloak 26, which follows the update of RFC 7523. Entra ID
+identifies a certificate by its thumbprint (`x5t`) rather than a `kid`,
+which DataLink does not send yet. The client credentials grant comes
 from `golang.org/x/oauth2/clientcredentials`, in a transport that follows
 the recipe of the AAS client's design: it sends the token only to the AAS
 origins, fetches a new one shortly before the old one expires, and fetches
@@ -865,8 +876,9 @@ at a time, and each waits for it no longer than its own deadline, so a
 stalled identity provider does not hold up requests past theirs. The client
 secret goes in the `Authorization` header only (`client_secret_basic`), and
 a redirect of the token endpoint is not followed, so the secret reaches no
-other host. It is read again for every new token, so a rotated secret needs
-no restart. mTLS follows. Its identity needs read access to the
+other host. The secret or key is read again for every new token, so a
+rotated one needs no restart. mTLS toward the AAS, and client certificates
+toward the identity provider (RFC 8705), follow. Its identity needs read access to the
 AIMC, AID and source submodels and write access to the sink elements. With
 ABAC on BaSyx Go, the operator can restrict writes to exactly the sinks.
 DataLink can not do more than its identity allows, whatever an AIMC says.
@@ -1047,8 +1059,13 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   checks that something does not happen, such as a retry within a window,
   it waits for that window.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
-  Mosquitto and an HTTP mock, and once BaSyx Go with ABAC behind a Keycloak
-  realm, which DataLink reaches with OIDC client credentials. The Modbus and OPC UA clients are tested
+  Mosquitto and an HTTP mock, and BaSyx Go with ABAC behind each identity
+  provider of BaSyx Go's examples that runs in a container: Keycloak, with
+  a client secret and with a client key, and Ory Hydra. Their tokens expire
+  after 15 seconds, so the tests see DataLink replace them before BaSyx Go
+  refuses one, and a proxy refuses one write with 401 to see DataLink get a
+  new token and send it again. Entra ID, the third provider of the
+  examples, needs a tenant and is not tested. The Modbus and OPC UA clients are tested
   against `internal/modbussim` and `internal/opcuasim`, servers in the test
   itself. A restarting or hanging device is a proxy in the test that cuts
   the connection or stops forwarding. They check the acceptance criteria
