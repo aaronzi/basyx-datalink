@@ -7,11 +7,14 @@ package main
 import (
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 
@@ -64,5 +67,60 @@ func TestServeAdmin(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Errorf("token %q: %d, want %d", auth, resp.StatusCode, want)
 		}
+	}
+}
+
+// TestStopAdmin: stopping the admin API ends a browse that still runs, here
+// on a server that accepts the connection and never answers.
+func TestStopAdmin(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = silent.Close() }()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if c, err := silent.Accept(); err == nil {
+			accepted <- c
+		}
+	}()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	pool := endpoint.NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), nil, client.Server{}, log)
+	defer pool.Close()
+	cfg := &config.Config{}
+	cfg.Admin.Listen, cfg.Admin.Token.File = "127.0.0.1:0", filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(cfg.Admin.Token.File, []byte("0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr, stop, err := serveAdmin(cfg, pool, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, "http://"+addr+"/browse", strings.NewReader(`{"base": "opc.tcp://`+silent.Addr().String()+`"}`))
+		req.Header.Set("Authorization", "Bearer 0123456789abcdef")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+		close(done)
+	}()
+	select {
+	case c := <-accepted:
+		defer func() { _ = c.Close() }()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the browse did not connect")
+	}
+
+	start := time.Now()
+	stop()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the browse still runs")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("stopping took %v", d)
 	}
 }
