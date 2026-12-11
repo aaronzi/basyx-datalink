@@ -289,12 +289,19 @@ func (p *Pool) opcuaClient(ctx context.Context, server *aid.OPCUA) (*opcua.Clien
 	return c, err
 }
 
+// readOPCUA reads a polled node, through the endpoint's breaker.
 func (p *Pool) readOPCUA(ctx context.Context, d *aid.Property) (any, error) {
-	c, err := p.opcuaClient(ctx, d.OPCUA)
-	if err != nil {
-		return nil, err
-	}
+	return p.guarded(ctx, "opcua "+d.OPCUA.Endpoint, d.Href, func() (any, error) { return p.readNode(ctx, d) })
+}
+
+// readNode reads the node once. Its errors are answers, except those of
+// reaching the server.
+func (p *Pool) readNode(ctx context.Context, d *aid.Property) (any, error) {
 	nodeID, err := ua.ParseNodeID(d.OPCUA.NodeID)
+	if err != nil {
+		return nil, answer{err}
+	}
+	c, err := p.opcuaClient(ctx, d.OPCUA)
 	if err != nil {
 		return nil, err
 	}
@@ -303,12 +310,38 @@ func (p *Pool) readOPCUA(ctx context.Context, d *aid.Property) (any, error) {
 		TimestampsToReturn: ua.TimestampsToReturnNeither,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", d.Href, err)
+		err = fmt.Errorf("%s: %w", d.Href, err)
+		if !unreachable(err) {
+			err = answer{err}
+		}
+		return nil, err
 	}
 	if len(resp.Results) != 1 {
-		return nil, fmt.Errorf("%s: %d results for one node", d.Href, len(resp.Results))
+		return nil, answer{fmt.Errorf("%s: %d results for one node", d.Href, len(resp.Results))}
 	}
-	return opcuaValue(d, resp.Results[0])
+	v, err := opcuaValue(d, resp.Results[0])
+	if err != nil {
+		return nil, answer{err}
+	}
+	return v, nil
+}
+
+// unreachable tells whether a failed request means that the server could
+// not be reached. gopcua gives a service fault of the server as its status
+// code, which is the answer to the request, but uses status codes for its
+// own timeouts and lost connections as well.
+func unreachable(err error) bool {
+	var code ua.StatusCode
+	if !errors.As(err, &code) {
+		return true
+	}
+	switch code {
+	case ua.StatusBadTimeout, ua.StatusBadServerNotConnected, ua.StatusBadConnectionClosed,
+		ua.StatusBadSecureChannelIDInvalid, ua.StatusBadSecureChannelClosed, ua.StatusBadSecureChannelTokenUnknown,
+		ua.StatusBadSessionIDInvalid, ua.StatusBadSessionClosed, ua.StatusBadSessionNotActivated:
+		return true
+	}
+	return false
 }
 
 // subscribeOPCUA monitors the node, which the server samples every
@@ -364,11 +397,17 @@ func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling tim
 		if sampling < s.sampling[key] && s.sub.ModifyMonitorItems(ctx, item) == nil {
 			s.sampling[key] = sampling
 		}
-		// The item exists already, so the new plan reads the value itself.
+		// The item exists already, so the new plan reads the value itself,
+		// past the breaker of the polled reads: the session works.
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), opcuaTimeout)
 			defer cancel()
-			deliver(p.readOPCUA(ctx, d))
+			v, err := p.readNode(ctx, d)
+			var a answer
+			if errors.As(err, &a) {
+				err = a.error
+			}
+			deliver(v, err)
 		}()
 	}
 	return func() {
