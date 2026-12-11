@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -23,7 +22,8 @@ import (
 
 // Sources reads the sources of plans (the endpoint pool).
 type Sources interface {
-	Read(ctx context.Context, src plan.Source) (any, error)
+	// Poll reads the source every src.Interval until stop is called.
+	Poll(src plan.Source, deliver func(any, error)) (stop func())
 	Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error)
 }
 
@@ -214,27 +214,11 @@ func (r *Runner) subscribe(ctx context.Context, src plan.Source) {
 }
 
 func (r *Runner) poll(ctx context.Context, src plan.Source) {
-	// Plans start together; a random offset keeps their polls of one server
-	// from arriving in the same instant, until the shared scheduler exists.
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(rand.N(min(src.Interval, time.Second))):
-	}
-	ticker := time.NewTicker(src.Interval)
-	defer ticker.Stop()
-	for {
-		v, err := r.sources.Read(ctx, src)
-		if ctx.Err() != nil {
-			return
-		}
+	stop := r.sources.Poll(src, func(v any, err error) {
 		r.send(update{source: src.ID, value: v, err: err})
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	})
+	<-ctx.Done()
+	stop()
 }
 
 // evaluate runs the mapping on the values of the sources that have a fresh

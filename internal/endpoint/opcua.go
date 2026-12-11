@@ -289,14 +289,18 @@ func (p *Pool) opcuaClient(ctx context.Context, server *aid.OPCUA) (*opcua.Clien
 	return c, err
 }
 
-// readOPCUA reads a polled node, through the endpoint's breaker.
-func (p *Pool) readOPCUA(ctx context.Context, d *aid.Property) (any, error) {
-	return p.guarded(ctx, "opcua "+d.OPCUA.Endpoint, d.Href, func() (any, error) { return p.readNode(ctx, d) })
+// fetchOPCUA reads a polled node, through the endpoint's breaker.
+func (p *Pool) fetchOPCUA(ctx context.Context, d *aid.Property) (*ua.DataValue, error) {
+	v, err := p.guarded(ctx, "opcua "+d.OPCUA.Endpoint, d.Href, func() (any, error) { return p.readNode(ctx, d) })
+	if err != nil {
+		return nil, err
+	}
+	return v.(*ua.DataValue), nil
 }
 
 // readNode reads the node once. Its errors are answers, except those of
 // reaching the server.
-func (p *Pool) readNode(ctx context.Context, d *aid.Property) (any, error) {
+func (p *Pool) readNode(ctx context.Context, d *aid.Property) (*ua.DataValue, error) {
 	nodeID, err := ua.ParseNodeID(d.OPCUA.NodeID)
 	if err != nil {
 		return nil, answer{err}
@@ -319,11 +323,8 @@ func (p *Pool) readNode(ctx context.Context, d *aid.Property) (any, error) {
 	if len(resp.Results) != 1 {
 		return nil, answer{fmt.Errorf("%s: %d results for one node", d.Href, len(resp.Results))}
 	}
-	v, err := opcuaValue(d, resp.Results[0])
-	if err != nil {
-		return nil, answer{err}
-	}
-	return v, nil
+	// A bad status of the node is an answer too, which decode reports.
+	return resp.Results[0], nil
 }
 
 // unreachable tells whether a failed request means that the server could
@@ -402,12 +403,16 @@ func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling tim
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), opcuaTimeout)
 			defer cancel()
-			v, err := p.readNode(ctx, d)
+			dv, err := p.readNode(ctx, d)
 			var a answer
 			if errors.As(err, &a) {
 				err = a.error
 			}
-			deliver(v, err)
+			if err != nil {
+				deliver(nil, err)
+				return
+			}
+			deliver(opcuaValue(d, dv))
 		}()
 	}
 	return func() {

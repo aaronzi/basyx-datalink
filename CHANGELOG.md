@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Send a polled request once per tick for all sources that share it. Sources
+  with the same endpoint, form, credential and interval, such as several
+  mappings that read the same HTTP resource or Modbus registers, now cause
+  one request instead of one each.
 * Stop polling an HTTP or OPC UA device that can not be reached for a
   while. After three failed reads in a row, the reads of its plans fail at
   once with the last error for a backoff from one second to 30 seconds,

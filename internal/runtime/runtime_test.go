@@ -32,11 +32,25 @@ type fakeSources struct {
 	stopped      bool
 }
 
-func (f *fakeSources) Read(context.Context, plan.Source) (any, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reads++
-	return f.value, f.err
+func (f *fakeSources) Poll(src plan.Source, deliver func(any, error)) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		ticker := time.NewTicker(src.Interval)
+		defer ticker.Stop()
+		for {
+			f.mu.Lock()
+			f.reads++
+			v, err := f.value, f.err
+			f.mu.Unlock()
+			deliver(v, err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	return cancel
 }
 
 func (f *fakeSources) Subscribe(_ context.Context, _ plan.Source, deliver func(any, error)) (func(), error) {

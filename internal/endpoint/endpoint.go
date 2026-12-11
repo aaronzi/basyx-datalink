@@ -31,6 +31,7 @@ import (
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
+	"github.com/gopcua/opcua/ua"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -65,6 +66,7 @@ type Pool struct {
 	brokers  map[string]*broker
 	modbus   map[string]*modbusConn   // by host and unit
 	breakers map[string]*breaker      // of failing HTTP and OPC UA endpoints
+	polls    map[string]*pollGroup    // by request and interval
 	opcua    map[string]*opcuaSession // by endpoint URL
 }
 
@@ -89,29 +91,75 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas aasclient.Submodels
 		brokers:  map[string]*broker{},
 		modbus:   map[string]*modbusConn{},
 		breakers: map[string]*breaker{},
+		polls:    map[string]*pollGroup{},
 		opcua:    map[string]*opcuaSession{},
 	}
 }
 
 // Read reads a polled source once.
 func (p *Pool) Read(ctx context.Context, src plan.Source) (any, error) {
-	if src.Device == nil {
-		v, err := p.aas.Value(ctx, src.Submodel, src.Path)
-		if err != nil {
-			return nil, err
-		}
-		return v, nil
+	raw, err := p.fetch(ctx, src)
+	if err != nil {
+		return nil, err
 	}
-	if src.Device.Modbus != nil {
-		return p.readModbus(ctx, src.Device)
-	}
-	if src.Device.OPCUA != nil {
-		return p.readOPCUA(ctx, src.Device)
-	}
-	return p.readHTTP(ctx, src.Device)
+	return decode(src, raw)
 }
 
-func (p *Pool) readHTTP(ctx context.Context, d *aid.Property) (any, error) {
+// fetch sends the source's request and gives the answer, which sources
+// with the same requestKey share.
+func (p *Pool) fetch(ctx context.Context, src plan.Source) (any, error) {
+	switch d := src.Device; {
+	case d == nil:
+		return p.aas.Value(ctx, src.Submodel, src.Path)
+	case d.Modbus != nil:
+		return p.fetchModbus(ctx, d)
+	case d.OPCUA != nil:
+		return p.fetchOPCUA(ctx, d)
+	default:
+		return p.fetchHTTP(ctx, d)
+	}
+}
+
+// decode gives the source's value in the answer of fetch.
+func decode(src plan.Source, raw any) (any, error) {
+	switch d := src.Device; {
+	case d == nil:
+		return raw, nil
+	case d.Modbus != nil:
+		return decodeModbusValue(d, raw.([]byte))
+	case d.OPCUA != nil:
+		return opcuaValue(d, raw.(*ua.DataValue))
+	default:
+		a := raw.(*httpAnswer)
+		contentType := d.ContentType
+		if contentType == "" {
+			contentType = a.contentType
+		}
+		return Decode(contentType, d.Type, d.Keys, a.body)
+	}
+}
+
+// requestKey is the same for sources whose fetch sends the same request:
+// the same endpoint, form and credential.
+func requestKey(src plan.Source) string {
+	switch d := src.Device; {
+	case d == nil:
+		return "aas\x00" + src.Submodel + "\x00" + src.Path
+	case d.Modbus != nil:
+		m := d.Modbus
+		return fmt.Sprintf("modbus\x00%s\x00%d\x00%d\x00%d\x00%d\x00%s", m.Host, m.Unit, m.Function, m.Address, m.Quantity, m.Timeout)
+	case d.OPCUA != nil:
+		return "opcua\x00" + d.OPCUA.Endpoint + "\x00" + d.OPCUA.NodeID
+	default:
+		credential := ""
+		if name := basicScheme(d); name != "" {
+			credential = d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + name
+		}
+		return "http\x00" + d.Method + "\x00" + d.Href + "\x00" + d.ContentType + "\x00" + credential
+	}
+}
+
+func (p *Pool) fetchHTTP(ctx context.Context, d *aid.Property) (*httpAnswer, error) {
 	req, err := http.NewRequestWithContext(ctx, d.Method, d.Href, nil)
 	if err != nil {
 		return nil, err
@@ -136,29 +184,31 @@ func (p *Pool) readHTTP(ctx context.Context, d *aid.Property) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return httpAnswer{resp, body}, nil
+		return httpResponse{resp, body}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	resp, body := got.(httpAnswer).resp, got.(httpAnswer).body
+	resp, body := got.(httpResponse).resp, got.(httpResponse).body
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("%s %s: %s", d.Method, d.Href, resp.Status)
 	}
 	if len(body) > maxPayload {
 		return nil, fmt.Errorf("%s %s: response larger than %d bytes", d.Method, d.Href, maxPayload)
 	}
-	contentType := d.ContentType
-	if contentType == "" {
-		contentType = resp.Header.Get("Content-Type")
-	}
-	return Decode(contentType, d.Type, d.Keys, body)
+	return &httpAnswer{contentType: resp.Header.Get("Content-Type"), body: body}, nil
 }
 
-// httpAnswer is a response with its body read.
-type httpAnswer struct {
+// httpResponse is a response with its body read.
+type httpResponse struct {
 	resp *http.Response
 	body []byte
+}
+
+// httpAnswer is the part of a response that decode needs.
+type httpAnswer struct {
+	contentType string
+	body        []byte
 }
 
 // credential gives the basic credential if the endpoint's security needs

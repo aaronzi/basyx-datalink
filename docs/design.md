@@ -432,12 +432,17 @@ value, since the plan uses only the newest. Plans that monitor the same
 node share its item, which samples at the shortest of their intervals
 until the last of them stops.
 
-One scheduler serves all polled sources. Polls of the same request (the same
-endpoint, form and credential) that fall due in the same tick are sent once
-and fanned out to every runner that asked for them. This matters when many
-mappings read the same HTTP resource or Modbus registers. In the spike each
-runner still polls its own sources, also with Modbus; the scheduler comes
-later in milestone 2.
+The endpoint pool schedules all polled sources. Sources with the same
+request (the same endpoint, form and credential) and the same interval share
+one ticker: each tick sends the request once, and each source decodes its
+own value from the answer, such as another key of the same JSON response or
+another type of the same registers. This matters when many mappings read
+the same HTTP resource or Modbus registers. A source that joins others gets
+their newest answer at once instead of waiting for the next tick. Sources
+with another interval send their own request, so that no plan is evaluated
+more often than it asked for. Each ticker starts after a random offset of up
+to one second, so that plans that start together do not reach a device in
+the same instant. A ticker stops with its last source.
 
 A pushed source whose subscription fails, such as before a secret file is
 mounted, is subscribed again with backoff from one second to 30 seconds. A
@@ -960,8 +965,8 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/discovery` | finding AIMC submodels in registries or a repository |
 | `internal/plan` | compiling a mapping into a plan, fingerprints |
 | `internal/aasutil` | children, semantic IDs and reference targets of submodel elements |
-| `internal/runtime` | supervisor, runners, scheduler, last values |
-| `internal/endpoint` | the pool, circuit breakers, decoding |
+| `internal/runtime` | supervisor, runners, last values |
+| `internal/endpoint` | the pool, poll scheduler, circuit breakers, decoding |
 | `internal/luasandbox` | compiling and running `aimc_main` |
 | `internal/writer` | writes to the AAS with coalescing and rate limits |
 | `internal/events` | event sources |

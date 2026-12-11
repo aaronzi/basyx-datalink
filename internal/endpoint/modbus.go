@@ -56,7 +56,7 @@ func (e ModbusException) Error() string {
 	return fmt.Sprintf("Modbus exception %d", byte(e))
 }
 
-func (p *Pool) readModbus(ctx context.Context, d *aid.Property) (any, error) {
+func (p *Pool) fetchModbus(ctx context.Context, d *aid.Property) ([]byte, error) {
 	m := d.Modbus
 	key := fmt.Sprintf("%s/%d", m.Host, m.Unit)
 	p.mu.Lock()
@@ -70,7 +70,11 @@ func (p *Pool) readModbus(ctx context.Context, d *aid.Property) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", d.Href, err)
 	}
-	v, err := decodeModbus(m, data)
+	return data, nil
+}
+
+func decodeModbusValue(d *aid.Property, data []byte) (any, error) {
+	v, err := decodeModbus(d.Modbus, data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", d.Href, err)
 	}
