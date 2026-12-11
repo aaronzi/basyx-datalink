@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -49,7 +51,7 @@ type Config struct {
 	Credentials []secrets.Binding `yaml:"credentials"`
 
 	Events struct {
-		Source string `yaml:"source"` // feed or none
+		Source string `yaml:"source"` // feed, mqtt or none
 		Feed   struct {
 			// URL is the API base of the BaSyx Go service whose event feed
 			// is read; aas.submodelRepository if empty, and required with
@@ -57,6 +59,15 @@ type Config struct {
 			URL      string        `yaml:"url"`
 			Interval time.Duration `yaml:"interval"`
 		} `yaml:"feed"`
+		// MQTT is the broker BaSyx Go publishes its events to
+		// (BASYX_EVENTING_SINKS=mqtt).
+		MQTT struct {
+			Broker      string         `yaml:"broker"`      // mqtt://host:1883, or mqtts:// or tls:// with 8883 by default
+			TopicPrefix string         `yaml:"topicPrefix"` // BASYX_EVENTING_TOPIC_PREFIX, basyx by default
+			ClientID    string         `yaml:"clientId"`    // datalink- and a random suffix if empty
+			Username    secrets.Secret `yaml:"username"`
+			Password    secrets.Secret `yaml:"password"`
+		} `yaml:"mqtt"`
 		Resync time.Duration `yaml:"resync"`
 	} `yaml:"events"`
 
@@ -83,6 +94,7 @@ func Load(path string) (*Config, error) {
 	c.Polling.Minimum = 100 * time.Millisecond
 	c.Events.Source = "none"
 	c.Events.Feed.Interval = 2 * time.Second
+	c.Events.MQTT.TopicPrefix = "basyx"
 	c.Events.Resync = 10 * time.Minute
 	c.Admin.Listen = ":8081"
 	c.Lua.Timeout = 100 * time.Millisecond
@@ -140,8 +152,26 @@ func (c *Config) check() error {
 		if c.Events.Feed.Interval <= 0 {
 			problems = append(problems, "events.feed.interval must be positive")
 		}
+	case "mqtt":
+		m := &c.Events.MQTT
+		// tls:// is how BaSyx Go's BASYX_EVENTING_MQTT_BROKER asks for TLS.
+		if u, err := url.Parse(m.Broker); err != nil || !slices.Contains([]string{"mqtt", "mqtts", "tls"}, u.Scheme) || u.Hostname() == "" || u.User != nil || strings.Trim(u.Path, "/") != "" {
+			problems = append(problems, "events.mqtt.broker must be mqtt://host[:port], or mqtts:// or tls:// for TLS")
+		} else if u.Port() == "" {
+			port := "8883"
+			if u.Scheme == "mqtt" {
+				port = "1883"
+			}
+			m.Broker = u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port)
+		}
+		if m.TopicPrefix == "" || strings.ContainsAny(m.TopicPrefix, "+#") || strings.HasSuffix(m.TopicPrefix, "/") {
+			problems = append(problems, "events.mqtt.topicPrefix must be a topic without wildcards or a trailing slash")
+		}
+		if m.Username.Env != "" && m.Username.File != "" || m.Password.Env != "" && m.Password.File != "" {
+			problems = append(problems, "events.mqtt.username and password need either env or file, not both")
+		}
 	default:
-		problems = append(problems, fmt.Sprintf("events.source %q is not supported yet; use feed or none", c.Events.Source))
+		problems = append(problems, fmt.Sprintf("events.source %q is not supported yet; use feed, mqtt or none", c.Events.Source))
 	}
 	if c.Polling.Minimum <= 0 || c.Polling.Default < c.Polling.Minimum {
 		problems = append(problems, "polling.minimum must be positive and not above polling.default")

@@ -61,6 +61,23 @@ func TestFeedDefaults(t *testing.T) {
 	}
 }
 
+func TestMQTTDefaults(t *testing.T) {
+	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://basyx:5004")
+	t.Setenv("DATALINK_EVENTS_SOURCE", "mqtt")
+	t.Setenv("DATALINK_EVENTS_MQTT_BROKER", "tls://broker")
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Events.MQTT.TopicPrefix != "basyx" || c.Events.MQTT.Broker != "tls://broker:8883" {
+		t.Fatalf("got %+v", c.Events.MQTT)
+	}
+	t.Setenv("DATALINK_EVENTS_MQTT_BROKER", "mqtt://broker")
+	if c, err = Load(""); err != nil || c.Events.MQTT.Broker != "mqtt://broker:1883" {
+		t.Fatalf("got %+v, %v", c.Events.MQTT, err)
+	}
+}
+
 func TestUnknownSetting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
 	if err := os.WriteFile(path, []byte("aas:\n  submodelRepositroy: http://x\n"), 0o600); err != nil {
@@ -105,19 +122,27 @@ func TestRegistryOrigins(t *testing.T) {
 
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
-		"NaN writes":                "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
-		"too many writes":           "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: 2e9\n",
-		"origin without a scheme":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
-		"origin with a path":        "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
-		"binding without origin":    "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
-		"unknown event source":      "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
-		"no feed interval":          "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
-		"admin token env and file":  "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T, file: /f }\n",
-		"no AAS":                    "events:\n  source: none\n",
-		"registries and repository": "aas:\n  submodelRepository: http://x\n  submodelRegistry: http://r\n",
-		"origin of another scheme":  "aas:\n  submodelRegistry: http://r\n  origins: [\"mqtt://r\"]\n",
-		"registry feed without URL": "aas:\n  submodelRegistry: http://r\nevents:\n  source: feed\n",
-		"secret from env and file":  "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
+		"NaN writes":                 "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
+		"too many writes":            "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: 2e9\n",
+		"origin without a scheme":    "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
+		"origin with a path":         "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
+		"binding without origin":     "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
+		"unknown event source":       "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
+		"mqtt without broker":        "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n",
+		"mqtt broker over http":      "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: http://b:1883\n",
+		"mqtt broker with a path":    "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b:1883/x\n",
+		"mqtt prefix with wildcard":  "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    topicPrefix: basyx/#\n",
+		"mqtt password env and file": "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    password: { env: P, file: /f }\n",
+		"mqtt username env and file": "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    username: { env: U, file: /f }\n",
+		"mqtt broker with user":      "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://u:p@b\n",
+		"mqtt prefix with slash":     "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    topicPrefix: basyx/\n",
+		"no feed interval":           "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
+		"admin token env and file":   "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T, file: /f }\n",
+		"no AAS":                     "events:\n  source: none\n",
+		"registries and repository":  "aas:\n  submodelRepository: http://x\n  submodelRegistry: http://r\n",
+		"origin of another scheme":   "aas:\n  submodelRegistry: http://r\n  origins: [\"mqtt://r\"]\n",
+		"registry feed without URL":  "aas:\n  submodelRegistry: http://r\nevents:\n  source: feed\n",
+		"secret from env and file":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {

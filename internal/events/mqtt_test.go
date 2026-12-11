@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package events
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/url"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/eclipse/paho.golang/autopaho"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
+)
+
+const topic = "basyx/submodelrepository/submodel/+"
+
+func runMQTT(t *testing.T, b *mqtttest.Broker, password string) (chan Event, *atomic.Int32) {
+	t.Helper()
+	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
+	t.Cleanup(func() { reconnectBackoff = autopaho.DefaultExponentialBackoff() })
+	got := make(chan Event, 16)
+	var lost atomic.Int32
+	m := &MQTT{Broker: &url.URL{Scheme: "mqtt", Host: b.Addr}, TopicPrefix: "basyx", Retry: 20 * time.Millisecond,
+		Credential: func() (string, string, error) { return "datalink", password, nil },
+		Log:        slog.New(slog.NewTextHandler(io.Discard, nil))}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { m.Run(ctx, func(e Event) { got <- e }, func() { lost.Add(1) }); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	return got, &lost
+}
+
+func subscribed(t *testing.T, b *mqtttest.Broker) {
+	t.Helper()
+	select {
+	case got := <-b.Subscribed:
+		if got != topic {
+			t.Fatalf("subscribed to %s", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("not subscribed")
+	}
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+	}
+}
+
+// basyxRecord is what BaSyx Go 1.1.6 publishes for a submodel.
+func basyxRecord(id, change, subject string) string {
+	return `{"specversion":"1.0","id":"` + id + `","type":"io.admin-shell.submodel.` + change + `.v1",
+		"source":"http://basyx:8081/submodels","subject":"` + subject + `","time":"2026-12-11T09:00:00.000001Z",
+		"datacontenttype":"application/json","dataschema":"https://example.com/metamodel-submodelChangeEvent.v1.schema.json",
+		"data":{"submodelId":"` + subject + `","globalAssetIds":["urn:asset"],
+		"semanticId":{"type":"ExternalReference","keys":[{"type":"GlobalReference","value":"urn:aimc"}]}}}`
+}
+
+// TestMQTT: the events of submodels arrive, others are dropped, and every
+// subscription, also after a reconnection, signals that events may be
+// missing.
+func TestMQTT(t *testing.T) {
+	b := mqtttest.New(t, "")
+	b.RequirePassword("secret")
+	got, lost := runMQTT(t, b, "secret")
+	subscribed(t, b)
+	eventually(t, "no lost after the subscription", func() bool { return lost.Load() == 1 })
+	if q := b.QoS(topic); q != 1 {
+		t.Fatalf("subscribed with QoS %d", q)
+	}
+
+	b.Publish("basyx/aasrepository/aas/updated", `{"id":"1","type":"io.admin-shell.aas.updated.v1","subject":"urn:aas"}`)
+	b.Publish("basyx/submodelrepository/submodel/updated", `not json`)
+	b.Publish("basyx/submodelrepository/submodel/updated", `{"id":"","type":"io.admin-shell.submodel.updated.v1","subject":"urn:sm"}`)
+	for i, change := range []string{"created", "updated", "deleted"} {
+		id := string(rune('a' + i))
+		b.Publish("basyx/submodelrepository/submodel/"+change, basyxRecord(id, change, "urn:sm"))
+		select {
+		case e := <-got:
+			if e != (Event{ID: id, Type: "io.admin-shell.submodel." + change + ".v1", Subject: "urn:sm", SemanticID: "urn:aimc"}) {
+				t.Fatalf("got %+v", e)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no event")
+		}
+	}
+	select {
+	case e := <-got:
+		t.Fatalf("also %+v", e)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	b.Drop()
+	subscribed(t, b)
+	eventually(t, "no lost after the reconnection", func() bool { return lost.Load() == 2 })
+}
+
+// TestMQTTRefused: a refused subscription is retried by one loop, also
+// after reconnections, and signals once it is allowed.
+func TestMQTTRefused(t *testing.T) {
+	b := mqtttest.New(t, topic)
+	_, lost := runMQTT(t, b, "")
+	eventually(t, "not retried", func() bool { return b.Count(topic) >= 3 })
+	for i := 2; i <= 6; i++ {
+		b.Drop()
+		eventually(t, "not connected again", func() bool { return b.Connects() == i })
+	}
+	before := b.Count(topic)
+	time.Sleep(500 * time.Millisecond)
+	// One retry each 20ms gives about 25; one loop per connection about 150.
+	if n := b.Count(topic) - before; n > 60 {
+		t.Fatalf("%d SUBSCRIBEs in 500ms", n)
+	}
+	if n := lost.Load(); n != 0 {
+		t.Fatalf("lost %d times", n)
+	}
+	b.Refuse("")
+	eventually(t, "no lost once allowed", func() bool { return lost.Load() == 1 })
+	time.Sleep(100 * time.Millisecond)
+	if n := lost.Load(); n != 1 {
+		t.Fatalf("lost %d times", n)
+	}
+}

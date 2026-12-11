@@ -27,12 +27,13 @@ DataLink is in milestone 2 of the [design](docs/design.md). It finds the
 AIMC submodels in one submodel repository or through the AAS and submodel
 registries, runs mappings with HTTP, MQTT,
 Modbus TCP and OPC UA device sources, AAS sources and Lua transformations,
-and writes the results to Property sinks. With `events.source: feed`,
-changes to an AIMC or an AID take effect within seconds through the event
-feed of BaSyx Go; otherwise at the next resync (`events.resync`). The
+and writes the results to Property sinks. With `events.source: feed` or
+`mqtt`, changes to an AIMC or an AID take effect within seconds through
+BaSyx Go's event feed or MQTT broker; otherwise at the next resync
+(`events.resync`). The
 first slice of the admin API lists the nodes of an OPC UA server for
 Studio (`POST /browse`), behind a static token. OPC UA security, browsing
-MQTT, the MQTT, AMQP and Kafka event sources, the rest of the
+MQTT, the AMQP and Kafka event sources, the rest of the
 admin API and OIDC follow, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 

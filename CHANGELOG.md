@@ -8,6 +8,11 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Follow BaSyx Go's events over MQTT (`events.source: mqtt`), on the broker
+  it publishes to with `BASYX_EVENTING_SINKS=mqtt`. Set `events.mqtt.broker`
+  (`mqtt://`, or `mqtts://` or `tls://` for TLS), and `topicPrefix`,
+  `username` and `password` if they differ from BaSyx Go's defaults. Each connection runs a full
+  discovery, since events while DataLink was not subscribed are missing.
 * Find the AIMC submodels through an AAS registry, a submodel registry or
   both (`aas.aasRegistry`, `aas.submodelRegistry`) instead of one
   repository. DataLink reads and writes each submodel at the endpoint of its

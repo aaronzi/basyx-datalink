@@ -176,6 +176,12 @@ events:
   feed:
     url: https://aas.example.com   # API base of the BaSyx Go service
     interval: 2s
+  mqtt:             # the broker of BASYX_EVENTING_SINKS=mqtt
+    broker: mqtts://broker.example.com   # or tls://; port 1883 or 8883 by default
+    topicPrefix: basyx              # BASYX_EVENTING_TOPIC_PREFIX
+    username: { env: DATALINK_MQTT_USER }
+    password: { file: /run/secrets/datalink-mqtt-password }
+    # clientId: datalink-<random> by default, must be unique per instance
   resync: 10m       # full rediscovery as a safety net
 
 lua:
@@ -651,8 +657,21 @@ submodel is created, updated or deleted. The event source is one of:
   `lastEventId`, such as after the event expired, DataLink starts again
   from the current time and runs a full discovery. A rejected cursor is
   dropped, and the next poll resumes with `lastEventId`.
-* `mqtt`, `amqp`, `kafka`: subscriptions to BaSyx Go's topics, such as
-  `basyx/submodelrepository/submodel/+` with the configured prefix.
+* `mqtt`: a subscription with QoS 1 to
+  `{topicPrefix}/submodelrepository/submodel/+` on the broker BaSyx Go
+  publishes to with `BASYX_EVENTING_SINKS=mqtt` and the outbox enabled.
+  Each message is a CloudEvent like those of the feed. Its data has the
+  submodel ID, the IDs of its assets and a semantic ID with one key.
+  DataLink asks the broker not to send packets over 64 KiB, which an event
+  does not come near. The broker comes from the configuration, not from
+  AAS content, so it is not on the allowlist. The session starts clean at
+  every connection, so each subscription, the first included, runs a full
+  discovery: events before it are missing. An event that finds the queue
+  full, such as during a long discovery, is dropped and runs a full
+  discovery as well. A refused subscription is retried every 10 seconds.
+  Two instances with the same `clientId` take over each other's session
+  in a loop, so the ID is random unless it is set.
+* `amqp`, `kafka`: subscriptions to BaSyx Go's queues and topics.
 * `none`: only the periodic resync.
 
 All four deliver the event's ID, type, subject (the submodel or shell ID) and
@@ -936,6 +955,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/reconfig` | discovery, resync and events applied to the supervisor, deduplication |
 | `internal/netguard` | the allowlist dialer |
 | `internal/modbussim` | a minimal Modbus TCP server for tests and the demo |
+| `internal/mqtttest` | a minimal MQTT 5 broker for tests |
 | `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API |
@@ -1000,8 +1020,9 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   against BaSyx Go with the feed: writes to sinks restart nothing, a changed
   mapping restarts only its plan, and a deleted AIMC stops its plans.
   Another runs it against BaSyx Go's registries, behind a proxy in the test
-  whose address the descriptors' endpoints have. The
-  MQTT client is tested against a minimal broker in the test.
+  whose address the descriptors' endpoints have, and another with BaSyx Go
+  publishing its events to Mosquitto. The MQTT clients are tested against
+  `internal/mqtttest`, a minimal broker in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and
   `go test` fail on a module without packages.
