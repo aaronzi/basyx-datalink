@@ -58,6 +58,7 @@ type Source struct {
 	Submodel string        // the submodel and path of an AAS source
 	Path     string
 	Interval time.Duration // 0 for a pushed source
+	Sampling time.Duration // how often the server samples a pushed OPC UA source
 }
 
 // Sink is a resolved sink, a Property.
@@ -150,7 +151,11 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus:
 			src.Device, src.Interval = device, interval
 		case device.Binding == aid.BindingMQTT:
-			src.Device = device
+			src.Device = device // pushed
+		case device.Binding == aid.BindingOPCUA && device.Observable:
+			src.Device, src.Sampling = device, interval // pushed
+		case device.Binding == aid.BindingOPCUA:
+			src.Device, src.Interval = device, interval
 		default:
 			fail("source %q: the %s binding is not supported yet", s.ID, device.Binding)
 			continue

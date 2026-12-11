@@ -6,6 +6,7 @@ require (
 	github.com/eclipse-aascw/aas-client3.2-golang v1.0.0-rc.2
 	github.com/eclipse-aascw/aas-core3.2-golang v1.0.0-rc.1
 	github.com/eclipse/paho.golang v0.24.0
+	github.com/gopcua/opcua v0.9.4
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/yuin/gopher-lua v1.1.2
 	go.yaml.in/yaml/v3 v3.0.6

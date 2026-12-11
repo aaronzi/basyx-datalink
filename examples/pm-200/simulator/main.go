@@ -4,8 +4,8 @@
 
 // Command simulator stands in for the PM-200 power meter of the demo: it
 // serves the REST API of the demo's AID with basic auth, publishes power
-// and energy to MQTT once a second, and serves the currents and the
-// frequency as Modbus TCP holding registers.
+// and energy to MQTT once a second, serves the currents and the frequency as
+// Modbus TCP holding registers, and the device temperature over OPC UA.
 package main
 
 import (
@@ -27,6 +27,7 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/modbussim"
+	"github.com/eclipse-basyx/basyx-datalink/internal/opcuasim"
 )
 
 func main() {
@@ -66,6 +67,12 @@ func main() {
 	}
 	go func() { _ = registers.Serve(modbus) }()
 
+	ua, err := opcuasim.New(ctx, "0.0.0.0", 4840)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer ua.Close()
+
 	broker := &url.URL{Scheme: "mqtt", Host: os.Getenv("MQTT_BROKER")}
 	cm, err := autopaho.NewConnection(ctx, autopaho.ClientConfig{
 		ServerUrls:   []*url.URL{broker},
@@ -91,6 +98,7 @@ func main() {
 			registers.SetFloat(3000+2*uint16(i), float32(7.8+0.2*float64(i)+rand.Float64()*0.3))
 		}
 		registers.SetFloat(3110, float32(49.95+rand.Float64()*0.1))
+		ua.Set("Device.Temperature", 45+rand.Float64()*2)
 		power := 1800 + rand.Float64()*100
 		energy += power / 3600 / 1000
 		for topic, value := range map[string]float64{"pm200/000417/power": power, "pm200/000417/energy": energy} {

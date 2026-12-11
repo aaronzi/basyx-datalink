@@ -69,6 +69,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		log.Warn("the allowlist is empty, so no device can be reached")
 	}
 	pool := endpoint.NewPool(netguard.New(cfg.Allowlist), secrets.Store(cfg.Credentials), aas, log)
+	defer pool.Close() // after the runners stop
 	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
 	go w.Run(ctx)
 	supervisor := runtime.NewSupervisor(pool, w, log)

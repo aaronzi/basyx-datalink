@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Package endpoint reads the sources of plans: devices over HTTP and MQTT
-// through the allowlist, and AAS elements from the repository. It owns the
-// connections and shares them between plans.
+// Package endpoint reads the sources of plans: devices over HTTP, MQTT,
+// Modbus TCP and OPC UA through the allowlist, and AAS elements from the
+// repository. It owns the connections and shares them between plans.
 package endpoint
 
 import (
@@ -64,7 +64,8 @@ type Pool struct {
 
 	mu      sync.Mutex
 	brokers map[string]*broker
-	modbus  map[string]*modbusConn // by host and unit
+	modbus  map[string]*modbusConn   // by host and unit
+	opcua   map[string]*opcuaSession // by endpoint URL
 }
 
 // NewPool creates a pool. aas is the repository for AAS sources.
@@ -87,6 +88,7 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas client.Server, log 
 		log:     log,
 		brokers: map[string]*broker{},
 		modbus:  map[string]*modbusConn{},
+		opcua:   map[string]*opcuaSession{},
 	}
 }
 
@@ -101,6 +103,9 @@ func (p *Pool) Read(ctx context.Context, src plan.Source) (any, error) {
 	}
 	if src.Device.Modbus != nil {
 		return p.readModbus(ctx, src.Device)
+	}
+	if src.Device.OPCUA != nil {
+		return p.readOPCUA(ctx, src.Device)
 	}
 	return p.readHTTP(ctx, src.Device)
 }
@@ -173,6 +178,9 @@ func basicScheme(d *aid.Property) string {
 // subscription.
 func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
 	d := src.Device
+	if d.OPCUA != nil {
+		return p.subscribeOPCUA(ctx, d, src.Sampling, deliver)
+	}
 	u, err := url.Parse(d.Base)
 	if err != nil {
 		return nil, err

@@ -309,6 +309,19 @@ registers an array. `modv_timeout` is the timeout in milliseconds, 5
 seconds by default and at most one minute. Modbus has no security, so only
 `nosec` is accepted. Modbus RTU is not supported.
 
+An OPC UA `href` is resolved against an `opc.tcp` `base` and must keep its
+host; the port is 4840 if none is given. The node is the `id` parameter of
+the href, as in `?id=ns=2;s=Device.Temperature`, and must be a valid node
+ID. It is percent-decoded, and a `+` stays a `+`, as in Studio. An href
+with a fragment or with parameters other than `id` gives an invalid
+mapping, since a `#` or `&` in a node ID must be encoded (`%23`, `%26`).
+The endpoint URL is the base for a relative href such as `?id=` or
+`/?id=`, else the href without its query, and never ends in `/`. Node IDs
+with a namespace URI (`nsu=`), `uav_browsePath` alone without an `id`, and
+nested properties give an invalid mapping for now. Security is not
+supported yet: only `nosec` is accepted, and DataLink connects with
+security policy None and an anonymous session.
+
 ### Plans and Fingerprints
 
 The compiler produces one plan per valid mapping. A plan holds everything the
@@ -377,6 +390,13 @@ content can not make DataLink poll a device in a tight loop. The demo AIMC of
 Studio has Modbus mappings without any interval, which is why the last
 fallback exists.
 
+An observable OPC UA source is pushed, and its interval is the sampling
+interval of its monitored item: the server samples the node that often and
+sends a change with the next publish, every 100 ms. Each item queues one
+value, since the plan uses only the newest. Plans that monitor the same
+node share its item, which samples at the shortest of their intervals
+until the last of them stops.
+
 One scheduler serves all polled sources. Polls of the same request (the same
 endpoint, form and credential) that fall due in the same tick are sent once
 and fanned out to every runner that asked for them. This matters when many
@@ -407,8 +427,20 @@ binding, address and credential, and counts the plans that use them:
   or read, the device is dialed again only after a backoff from one second
   to 30 seconds, with jitter. Until then its reads fail at once with that
   error. A connection that no poll used for a minute is closed.
-* OPC UA: one session per endpoint and credential, with one subscription that
-  carries the monitored items of all plans.
+* OPC UA: one session per endpoint, with one subscription that carries the
+  monitored items of all plans; a plan that subscribes to a node another
+  plan already monitors reads its current value once. Connecting and each
+  request time out after 10 seconds. gopcua reconnects a lost session and
+  restores or recreates the subscription; meanwhile the plans report the
+  lost connection, and once it is back DataLink reads their values again,
+  since a restored subscription sends only the changes it missed. gopcua
+  notices a server that hangs only when TCP does, so a session with a
+  subscription reads the server's clock every 5 seconds and reports a
+  failed read the same way. The Hello asks for messages of at most 2 MiB;
+  gopcua does not hold a server to that yet, so a server on the allowlist
+  that ignores it can send larger ones. A session without subscriptions is
+  closed a minute after its last read, and all sessions when DataLink
+  stops. Polled OPC UA reads have no backoff yet.
 * AAS sources and sinks: the `client.Server` of the AAS side.
 
 A connection is closed when its last plan stops. Reconnects use exponential
@@ -444,7 +476,11 @@ the one of the response or MQTT message, else JSON:
   registers. A `float` becomes the shortest decimal of the float32. Coils
   and discrete inputs are booleans. A read that is in progress when its
   plan stops ends at once.
-* OPC UA: the variant is converted to the closest of the above.
+* OPC UA: the variant is converted to the closest of the above: numbers to
+  float64 (a `Float` as the shortest decimal of the float32, 64-bit
+  integers only up to 2^53 - 1), `DateTime` to an RFC 3339 string,
+  `ByteString` to base64, localized texts to their text, and arrays to
+  arrays. A value whose status is not good is an error.
 
 A value that does not decode is an error of the source, not a value.
 
@@ -703,10 +739,11 @@ An empty allowlist denies all connections.
 
 HTTP, MQTT and Modbus get a `net.Conn` from this dialer directly (paho
 takes a connection that we dial, and the Modbus TCP client is DataLink's
-own). For the OPC UA library, plugging in the dialer is checked when its
-milestone adds it. A library that can
-only dial on its own gets an IP literal that DataLink resolved and checked
-before.
+own). gopcua takes a `net.Dialer` rather than a dial function, so the guard
+gives it one for the endpoint's host and port whose control hook checks the
+address each socket connects to: an address the allowed host name resolves
+to, or one in an allowed range. A library that can only dial on its own
+gets an IP literal that DataLink resolved and checked before.
 
 The allowlist covers mappings, dry runs, one-off reads and browsing alike,
 since all of them go through the pool.
@@ -767,7 +804,9 @@ The single-replica case is the same code with one member.
 
 ## Admin API
 
-The admin API is an HTTP API with an OpenAPI description, added in
+The admin API is an HTTP API with an OpenAPI description. Its first slice,
+`POST /browse` for OPC UA, comes right after OPC UA in milestone 2, so that
+Studio can discover the properties of an asset early; the rest follows in
 milestone 3. A sketch:
 
 | Request | Purpose | Role |
@@ -787,6 +826,12 @@ reads and browsing reach devices with the bound credentials, so they need
 the `device` role, not just `viewer`. They go through the same allowlist and
 credential bindings as the plans: a dry run can not reach anything a stored
 AIMC could not.
+
+The first slice can not wait for OIDC, so it accepts a static bearer token
+from the configuration (from an environment variable or a file, like other
+secrets) that has the `device` role. Without a token configured the API is
+off. OIDC replaces it in milestone 3. Browsing MQTT lists only the topics
+published while DataLink listens, so it follows later.
 
 Studio calls this API from its AIMC view and its editor, through an HTTP
 connection bound to the app. That integration needs an ADR in Studio, since
@@ -823,18 +868,20 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/aasutil` | children, semantic IDs and reference targets of submodel elements |
 | `internal/runtime` | supervisor, runners, scheduler, last values |
 | `internal/endpoint` | the pool, circuit breakers, decoding |
-| `internal/endpoint/http`, `…/mqtt`, `…/modbus`, `…/opcua`, `…/aas` | one per binding |
 | `internal/luasandbox` | compiling and running `aimc_main` |
 | `internal/writer` | writes to the AAS with coalescing and rate limits |
 | `internal/events` | event sources |
 | `internal/reconfig` | discovery, resync and events applied to the supervisor, deduplication |
 | `internal/netguard` | the allowlist dialer |
 | `internal/modbussim` | a minimal Modbus TCP server for tests and the demo |
+| `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API (milestone 3) |
 
-`internal/endpoint` still holds HTTP, MQTT, Modbus and AAS reads in one
-package. It is split per binding when OPC UA is added.
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA and AAS reads in one
+package; Modbus and OPC UA have files of their own. The bindings share the
+pool, its lock and the value conversion, so splitting them into packages
+would mostly move that shared code around.
 
 The model packages (`aimc`, `aid`, `plan`) work on the types of
 [aas-core3.2-golang][aas-core] and do no I/O, so they are tested with
@@ -880,9 +927,11 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   checks that something does not happen, such as a retry within a window,
   it waits for that window.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
-  Mosquitto, an HTTP mock, and from milestone 2 an OPC UA demo server. The
-  Modbus client is tested against `internal/modbussim`, a Modbus TCP server
-  in the test itself. They check the acceptance criteria of #1, such as values
+  Mosquitto and an HTTP mock. The Modbus and OPC UA clients are tested
+  against `internal/modbussim` and `internal/opcuasim`, servers in the test
+  itself. A restarting or hanging device is a proxy in the test that cuts
+  the connection or stops forwarding. They check the acceptance criteria
+  of #1, such as values
   arriving within one polling interval and reconfiguration without restart.
   They have the build tag `integration` and run in their own CI job
   (`go test -tags integration ./cmd/...`). The first one runs DataLink
@@ -908,11 +957,12 @@ The milestones of #1, with what each one delivers in terms of this design.
    supported. The demo's AID uses the hosts `pm-200.local` and
    `broker.local`, which the Compose network provides as aliases.
 2. **Protocols and reconfiguration.** Modbus TCP, OPC UA with subscriptions,
-   registry discovery, the four event sources and fingerprint-based
-   restarts.
-3. **Admin API and security.** The admin API and its roles, OIDC and mTLS
-   toward the AAS, the origin check for AAS endpoints, the Studio
-   integration.
+   then the first slice of the admin API: `POST /browse` for OPC UA behind a
+   static token, for property discovery in Studio. Then registry discovery,
+   the four event sources and fingerprint-based restarts.
+3. **Admin API and security.** The rest of the admin API and its roles,
+   OIDC and mTLS toward the AAS, the origin check for AAS endpoints, the
+   Studio integration.
 4. **Scale and delivery.** Leases and rendezvous hashing, Kubernetes secrets
    and Vault, OpenTelemetry, a signed multi-arch image with an SBOM, a Helm
    chart and an entry in the BaSyx starter kit.

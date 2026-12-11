@@ -53,16 +53,18 @@ type Property struct {
 	// Base is the endpoint's base URL, such as http://pm-200.local:8080/api/
 	// or mqtt://broker.local:1883.
 	Base string
-	// Href is the form's target. For HTTP and Modbus it is resolved against
-	// Base and has Base's origin; for MQTT it is the topic, without wildcards.
+	// Href is the form's target. For HTTP, Modbus and OPC UA it is resolved
+	// against Base and has Base's origin; for MQTT it is the topic, without wildcards.
 	Href        string
 	Method      string // htv_methodName, for HTTP
 	ContentType string // of the form, else of the endpoint
 	QoS         byte   // mqv_qos, for MQTT
 	Modbus      *Modbus
+	OPCUA       *OPCUA
 
-	Type string   // the JSON schema type: number, integer, boolean, string, object, array
-	Keys []string // keys of a nested property inside the value of its top-level property
+	Type       string   // the JSON schema type: number, integer, boolean, string, object, array
+	Observable bool     // the top-level property's observable, which OPC UA subscribes to
+	Keys       []string // keys of a nested property inside the value of its top-level property
 
 	// Security gives the names of the security schemes that apply, the
 	// form's if it names any, else the endpoint's, with their scheme (nosec,
@@ -137,6 +139,7 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		Method:        aasutil.PropertyValue(form, "", "htv_methodName"),
 		ContentType:   aasutil.PropertyValue(form, "", "contentType"),
 		Type:          aasutil.PropertyValue(aasutil.Children(element), "", "type"),
+		Observable:    xsTrue(aasutil.PropertyValue(topChildren, "", "observable")),
 		Keys:          keys,
 		Endpoint:      endpoint,
 		Definition:    top,
@@ -170,6 +173,8 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"))
 	case BindingModbus:
 		err = p.resolveModbus(em, form)
+	case BindingOPCUA:
+		err = p.resolveOPCUA()
 	}
 	if err != nil {
 		return nil, true, err

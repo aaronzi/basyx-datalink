@@ -64,6 +64,12 @@ the Paho client uses:
 * https://github.com/gorilla/websocket
 * https://cs.opensource.google/go/x/net
 
+gopcua (MIT), the OPC UA client, and its server for the tests and the
+demo's simulator. The server uses Google's uuid (BSD-3-Clause):
+
+* https://github.com/gopcua/opcua
+* https://github.com/google/uuid
+
 Testcontainers for Go (MIT), used only by the integration tests and not
 part of the binary:
 
