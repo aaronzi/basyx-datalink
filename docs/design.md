@@ -475,15 +475,26 @@ binding, address and credential, and counts the plans that use them:
   gopcua does not hold a server to that yet, so a server on the allowlist
   that ignores it can send larger ones. A session without subscriptions is
   closed a minute after its last read, and all sessions when DataLink
-  stops. Polled OPC UA reads have no backoff yet.
+  stops.
 * AAS sources and sinks: the `client.Server` of the AAS side.
 
 A connection is closed when its last plan stops. Reconnects use exponential
-backoff with jitter. Each endpoint has a circuit breaker: after consecutive
-failures it fails fast for the backoff period instead of letting every poll
-wait for a timeout, and the plans that use it report the endpoint's error.
-The circuit breakers come in milestone 2, together with the scheduler;
-the Modbus backoff above is already one for Modbus.
+backoff with jitter. The polled reads of each HTTP origin and OPC UA
+endpoint go through a circuit breaker: after three reads in a row that did
+not reach the endpoint, such as a refused connection or a timeout, its
+reads fail at once for a backoff from one second to 30 seconds, with
+jitter, instead of each waiting for the timeout. Their error names the
+read and the endpoint's last error. Reads that were on their way when the
+endpoint failed count, but do not lengthen the backoff. Then one read
+tries the endpoint again while the others still fail at once; if it fails,
+the backoff doubles. An answer of the endpoint, such as an HTTP 404, a bad
+status of one node or another OPC UA service fault, is no failure, and
+neither is a read whose plan stopped; gopcua's own timeouts and lost
+connections are. A plan that subscribes to a node another plan monitors
+reads its first value past the breaker, since the session works. The pool
+forgets a breaker once a read worked. The Modbus backoff above is the same
+for Modbus, from the first failure, since a Modbus device has one
+connection. Pushed sources have their own backoff.
 
 Values reach a runner without waiting for it: the runner keeps the newest
 value per source and evaluates when it is free. A busy plan therefore never

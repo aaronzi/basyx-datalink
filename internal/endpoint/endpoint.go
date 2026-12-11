@@ -61,10 +61,11 @@ type Pool struct {
 	http    *http.Client
 	log     *slog.Logger
 
-	mu      sync.Mutex
-	brokers map[string]*broker
-	modbus  map[string]*modbusConn   // by host and unit
-	opcua   map[string]*opcuaSession // by endpoint URL
+	mu       sync.Mutex
+	brokers  map[string]*broker
+	modbus   map[string]*modbusConn   // by host and unit
+	breakers map[string]*breaker      // of failing HTTP and OPC UA endpoints
+	opcua    map[string]*opcuaSession // by endpoint URL
 }
 
 // NewPool creates a pool. aas reads the AAS sources.
@@ -84,10 +85,11 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas aasclient.Submodels
 			// A redirect could carry the credential to another port of the host.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		log:     log,
-		brokers: map[string]*broker{},
-		modbus:  map[string]*modbusConn{},
-		opcua:   map[string]*opcuaSession{},
+		log:      log,
+		brokers:  map[string]*broker{},
+		modbus:   map[string]*modbusConn{},
+		breakers: map[string]*breaker{},
+		opcua:    map[string]*opcuaSession{},
 	}
 }
 
@@ -124,15 +126,22 @@ func (p *Pool) readHTTP(ctx context.Context, d *aid.Property) (any, error) {
 	if basic {
 		req.SetBasicAuth(user, password)
 	}
-	resp, err := p.http.Do(req)
+	got, err := p.guarded(ctx, "http "+req.URL.Scheme+"://"+req.URL.Host, d.Method+" "+d.Href, func() (any, error) {
+		resp, err := p.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxPayload+1))
+		if err != nil {
+			return nil, err
+		}
+		return httpAnswer{resp, body}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPayload+1))
-	if err != nil {
-		return nil, err
-	}
+	resp, body := got.(httpAnswer).resp, got.(httpAnswer).body
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("%s %s: %s", d.Method, d.Href, resp.Status)
 	}
@@ -144,6 +153,12 @@ func (p *Pool) readHTTP(ctx context.Context, d *aid.Property) (any, error) {
 		contentType = resp.Header.Get("Content-Type")
 	}
 	return Decode(contentType, d.Type, d.Keys, body)
+}
+
+// httpAnswer is a response with its body read.
+type httpAnswer struct {
+	resp *http.Response
+	body []byte
 }
 
 // credential gives the basic credential if the endpoint's security needs

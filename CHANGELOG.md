@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Stop polling an HTTP or OPC UA device that can not be reached for a
+  while. After three failed reads in a row, the reads of its plans fail at
+  once with the last error for a backoff from one second to 30 seconds,
+  instead of each waiting for the timeout, and then one read tries again.
 * Follow BaSyx Go's events over MQTT (`events.source: mqtt`), on the broker
   it publishes to with `BASYX_EVENTING_SINKS=mqtt`. Set `events.mqtt.broker`
   (`mqtt://`, or `mqtts://` or `tls://` for TLS), and `topicPrefix`,
