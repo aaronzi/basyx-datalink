@@ -64,6 +64,7 @@ type Pool struct {
 
 	mu      sync.Mutex
 	brokers map[string]*broker
+	modbus  map[string]*modbusConn // by host and unit
 }
 
 // NewPool creates a pool. aas is the repository for AAS sources.
@@ -85,6 +86,7 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas client.Server, log 
 		},
 		log:     log,
 		brokers: map[string]*broker{},
+		modbus:  map[string]*modbusConn{},
 	}
 }
 
@@ -96,6 +98,9 @@ func (p *Pool) Read(ctx context.Context, src plan.Source) (any, error) {
 			return nil, err
 		}
 		return v, nil
+	}
+	if src.Device.Modbus != nil {
+		return p.readModbus(ctx, src.Device)
 	}
 	return p.readHTTP(ctx, src.Device)
 }

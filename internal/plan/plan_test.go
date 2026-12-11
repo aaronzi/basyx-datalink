@@ -104,10 +104,24 @@ func TestCompileDemo(t *testing.T) {
 		t.Fatalf("voltage source: %+v %+v", l1, l1.Device)
 	}
 
-	for _, p := range plans[2:] {
-		if len(p.Findings) == 0 || !strings.Contains(p.Findings[0], "not supported yet") {
-			t.Errorf("%s: findings %v, want an unsupported binding", p.ID, p.Findings)
-		}
+	modbus := plans[2]
+	if len(modbus.Findings) != 0 || len(modbus.Sources) != 4 || len(modbus.Sinks) != 4 {
+		t.Fatalf("Modbus mapping: %v, %+v", modbus.Findings, modbus)
+	}
+	current := modbus.Sources[0]
+	want := aid.Modbus{Host: "pm-200.local:502", Unit: 1, Function: aid.ReadHoldingRegisters,
+		Address: 3000, Quantity: 2, Type: "float", Timeout: 5 * time.Second}
+	if current.Device.Binding != aid.BindingModbus || *current.Device.Modbus != want ||
+		current.Device.Href != "modbus+tcp://pm-200.local:502/1/3000?quantity=2" || current.Interval != 500*time.Millisecond {
+		t.Fatalf("current source: %+v %+v", current, current.Device.Modbus)
+	}
+	// frequency has no PollingInterval; the mapping none either.
+	if f := modbus.Sources[3]; f.Interval != options.DefaultPolling || f.Device.Modbus.Address != 3110 {
+		t.Fatalf("frequency source: %+v", f)
+	}
+
+	if p := plans[3]; len(p.Findings) == 0 || !strings.Contains(p.Findings[0], "not supported yet") {
+		t.Errorf("%s: findings %v, want an unsupported binding", p.ID, p.Findings)
 	}
 }
 
@@ -319,6 +333,48 @@ func TestFindings(t *testing.T) {
 		{"no security", 1, func(env map[string]any) {
 			dig(endpoint(env, "InterfaceHTTP"), "value", "security").(map[string]any)["value"] = []any{}
 		}, "refers to no security scheme"},
+		{"Modbus write function", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_function", "writeSingleHoldingRegister")
+		}, "is read with readCoil"},
+		{"Modbus quantity of another type", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "href", "3000?quantity=3")
+		}, "takes 2 registers, not quantity 3"},
+		{"Modbus without unit", 2, func(env map[string]any) {
+			set(endpoint(env, "InterfaceMODBUS"), "base", "modbus+tcp://pm-200.local:502/")
+		}, "must be /unit/address"},
+		{"Modbus href to another host", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "href", "modbus+tcp://10.20.5.5:502/1/3000?quantity=2")
+		}, "leaves the endpoint's base"},
+		{"Modbus RTU", 2, func(env map[string]any) {
+			set(endpoint(env, "InterfaceMODBUS"), "base", "modbus+rtu://dev/ttyUSB0/1/")
+		}, "not supported yet"},
+		{"Modbus with basic security", 2, func(env map[string]any) {
+			set(dig(endpoint(env, "InterfaceMODBUS"), "value", "securityDefinitions", "value", "nosec_sc"), "scheme", "basic")
+		}, "Modbus has no security"},
+		{"Modbus integer of 3 registers", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_type", "xsd:integer")
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "href", "3000?quantity=3")
+		}, "integer with quantity 3 is not supported"},
+		{"Modbus string without quantity", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_type", "xsd:string")
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "href", "3000")
+		}, "string needs a quantity"},
+		{"Modbus quantity over 125 registers", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_type", "xsd:string")
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "href", "3000?quantity=126")
+		}, "not a number from 1 to 125"},
+		{"Modbus coil as float", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_function", "readCoil")
+		}, "coils and discrete inputs are booleans"},
+		{"Modbus timeout", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_timeout", "abc")
+		}, "not a number of milliseconds"},
+		{"Modbus word order", 2, func(env map[string]any) {
+			set(endpoint(env, "InterfaceMODBUS"), "modv_mostSignificantWord", "no")
+		}, "modv_mostSignificantWord: \"no\" is not an xs:boolean"},
+		{"Modbus type", 2, func(env map[string]any) {
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_type", "xsd:hexBinary")
+		}, "hexBinary with quantity 2 is not supported"},
 		{"AID 1.0", 0, func(env map[string]any) {
 			key := dig(env, "submodels", 0, "semanticId", "keys", 0).(map[string]any)
 			key["value"] = "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/Submodel"
@@ -410,6 +466,33 @@ func dig(v any, path ...any) any {
 		}
 	}
 	return v
+}
+
+func TestModbusTerms(t *testing.T) {
+	plans := edited(t, func(env map[string]any) {
+		set(endpoint(env, "InterfaceMODBUS"), "base", "modbus+tcp://pm-200.local/1/")
+		set(endpoint(env, "InterfaceMODBUS"), "modv_mostSignificantWord", "0")
+		l1 := forms(env, "InterfaceMODBUS", "current_l1")
+		// Deprecated and ignored: the address is sent as written.
+		set(l1, "modv_zeroBasedAddressing", "false")
+		set(l1, "modv_timeout", "250")
+		set(l1, "modv_mostSignificantByte", "0")
+		l2 := forms(env, "InterfaceMODBUS", "current_l2")
+		set(l2, "modv_entity", "Coil") // over modv_function
+		set(l2, "modv_type", "xsd:boolean")
+		set(l2, "href", "0?quantity=2000")
+	})
+	if len(plans[2].Findings) != 0 {
+		t.Fatal(plans[2].Findings)
+	}
+	want := aid.Modbus{Host: "pm-200.local:502", Unit: 1, Function: aid.ReadHoldingRegisters, Address: 3000,
+		Quantity: 2, Type: "float", SwapBytes: true, SwapWords: true, Timeout: 250 * time.Millisecond}
+	if m := *plans[2].Sources[0].Device.Modbus; m != want {
+		t.Errorf("current_l1: %+v", m)
+	}
+	if m := plans[2].Sources[1].Device.Modbus; m.Function != aid.ReadCoils || m.Quantity != 2000 || m.SwapBytes || !m.SwapWords {
+		t.Errorf("current_l2: %+v", m)
+	}
 }
 
 func TestReads(t *testing.T) {

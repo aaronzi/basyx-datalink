@@ -8,8 +8,9 @@
 #
 # BaSyx Go serves the demo shell at http://localhost:18181. The simulator
 # stands in for the power meter: its REST API (basic auth) is
-# pm-200.local:8080, and it publishes to Mosquitto at broker.local:1883, the
-# addresses in the demo's AID. All credentials here are test-only values.
+# pm-200.local:8080, its Modbus TCP server pm-200.local:502, and it publishes
+# to Mosquitto at broker.local:1883, the addresses in the demo's AID. All
+# credentials here are test-only values.
 
 name: datalink-pm-200
 

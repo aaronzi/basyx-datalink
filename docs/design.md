@@ -290,6 +290,25 @@ is the topic name without one leading `/`, as in Studio, so `/a/b` and
 `base`. Topic filters with `+` or `#` give an invalid
 mapping, since values are delivered by topic name.
 
+A Modbus `href` is resolved against a `modbus+tcp` (or `modbus`) `base`
+and must keep its host; the port is 502 if none is given. The target is
+`/unit/address?quantity=n`, as in the W3C WoT Modbus binding. The address
+is sent as written. The deprecated `modv_zeroBasedAddressing` is ignored,
+as the binding asks and as Studio's export does. `modv_entity`, else
+`modv_function`, must be one of the four reads (`readCoil`,
+`readDiscreteInput`, `readHoldingRegisters`, `readInputRegisters`); writes
+give an invalid mapping. A read takes up to 2000 coils or discrete inputs,
+or up to 125 registers. `modv_type` sets the number of registers: one for
+`boolean`, `short` and `unsignedShort`, two for `int`, `unsignedInt` and
+`float`, four for `long`, `unsignedLong` and `double`, and the `quantity`
+for `string`. `integer` takes 1, 2 or 4 registers (1 by default) and
+`decimal` 2 or 4 (2 by default). A `quantity` that does not match the type
+gives an invalid mapping, and so do `byte`, `unsignedByte` and `hexBinary`.
+Without `modv_type` a register is an unsigned 16-bit number, and several
+registers an array. `modv_timeout` is the timeout in milliseconds, 5
+seconds by default and at most one minute. Modbus has no security, so only
+`nosec` is accepted. Modbus RTU is not supported.
+
 ### Plans and Fingerprints
 
 The compiler produces one plan per valid mapping. A plan holds everything the
@@ -362,8 +381,8 @@ One scheduler serves all polled sources. Polls of the same request (the same
 endpoint, form and credential) that fall due in the same tick are sent once
 and fanned out to every runner that asked for them. This matters when many
 mappings read the same HTTP resource or Modbus registers. In the spike each
-runner still polls its own sources; the scheduler comes with Modbus in
-milestone 2.
+runner still polls its own sources, also with Modbus; the scheduler comes
+later in milestone 2.
 
 A pushed source whose subscription fails, such as before a secret file is
 mounted, is subscribed again with backoff from one second to 30 seconds. A
@@ -383,7 +402,9 @@ binding, address and credential, and counts the plans that use them:
   each connection attempt. Subscriptions of all plans are multiplexed on it,
   and a topic is unsubscribed when its last plan stops.
 * Modbus TCP: one connection per host, port and unit. Requests on it are
-  serialized, as most devices handle one request at a time.
+  serialized, as most devices handle one request at a time. A connection
+  that fails is dialed again on the next poll, and one that no poll used
+  for a minute is closed.
 * OPC UA: one session per endpoint and credential, with one subscription that
   carries the monitored items of all plans.
 * AAS sources and sinks: the `client.Server` of the AAS side.
@@ -414,7 +435,12 @@ the one of the response or MQTT message, else JSON:
 * Numbers are float64, so an `integer` beyond 2^53 - 1 is an error rather
   than a rounded value, as in the AAS client.
 * Modbus: registers are decoded by `modv_type` and the byte and word order
-  terms.
+  terms (`modv_mostSignificantByte` and `modv_mostSignificantWord` of the
+  form, else of the endpoint, `true` by default). Word order applies to
+  numbers of several registers; byte order also to strings and raw
+  registers. A `float` becomes the shortest decimal of the float32. Coils
+  and discrete inputs are booleans. A read that is in progress when its
+  plan stops ends at once.
 * OPC UA: the variant is converted to the closest of the above.
 
 A value that does not decode is an error of the source, not a value.
@@ -672,9 +698,10 @@ redirects can not lead around it. Allowlist entries are CIDR ranges, or host
 names with optional ports, which are resolved and pinned for the connection.
 An empty allowlist denies all connections.
 
-HTTP and MQTT get a `net.Conn` from this dialer directly (paho takes a
-connection that we dial). For the Modbus and OPC UA libraries, plugging in
-the dialer is checked when their milestone adds them. A library that can
+HTTP, MQTT and Modbus get a `net.Conn` from this dialer directly (paho
+takes a connection that we dial, and the Modbus TCP client is DataLink's
+own). For the OPC UA library, plugging in the dialer is checked when its
+milestone adds it. A library that can
 only dial on its own gets an IP literal that DataLink resolved and checked
 before.
 
@@ -799,11 +826,12 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/events` | event sources |
 | `internal/reconfig` | discovery, resync and events applied to the supervisor, deduplication |
 | `internal/netguard` | the allowlist dialer |
+| `internal/modbussim` | a minimal Modbus TCP server for tests and the demo |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API (milestone 3) |
 
-In the spike `internal/endpoint` holds HTTP, MQTT and AAS reads in one
-package. It is split per binding when Modbus and OPC UA are added.
+`internal/endpoint` still holds HTTP, MQTT, Modbus and AAS reads in one
+package. It is split per binding when OPC UA is added.
 
 The model packages (`aimc`, `aid`, `plan`) work on the types of
 [aas-core3.2-golang][aas-core] and do no I/O, so they are tested with
@@ -821,7 +849,6 @@ Foundation in the change that first uses it.
 | Lua | `github.com/yuin/gopher-lua` | MIT | 1 |
 | MQTT | `github.com/eclipse/paho.golang` | EPL-2.0 or EDL-1.0 | 1 |
 | Configuration | `go.yaml.in/yaml/v3` | MIT and Apache-2.0 | 1 |
-| Modbus | `github.com/simonvetter/modbus` | MIT | 2 |
 | OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
@@ -831,7 +858,9 @@ Foundation in the change that first uses it.
 | Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
-brokers. HTTP uses `net/http`.
+brokers. HTTP uses `net/http`. Modbus TCP needs only the four read
+functions, a few lines of framing, so DataLink implements them rather than
+adding a library, and dials through the allowlist like HTTP and MQTT.
 
 ## Testing
 
@@ -848,8 +877,9 @@ brokers. HTTP uses `net/http`.
   checks that something does not happen, such as a retry within a window,
   it waits for that window.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
-  Mosquitto, an HTTP mock, and from milestone 2 a Modbus simulator and an OPC
-  UA demo server. They check the acceptance criteria of #1, such as values
+  Mosquitto, an HTTP mock, and from milestone 2 an OPC UA demo server. The
+  Modbus client is tested against `internal/modbussim`, a Modbus TCP server
+  in the test itself. They check the acceptance criteria of #1, such as values
   arriving within one polling interval and reconfiguration without restart.
   They have the build tag `integration` and run in their own CI job
   (`go test -tags integration ./cmd/...`). The first one runs DataLink
