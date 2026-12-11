@@ -44,17 +44,24 @@ func Plans(ctx context.Context, aas aasclient.Submodels, options plan.Options) (
 	for _, id := range ids {
 		r.hit = nil
 		sm, err := r.get(id)
+		// A registry's descriptor may give another semantic ID than the
+		// submodel has; the submodel's counts, as after an event.
 		var plans []plan.Plan
-		if err != nil {
+		switch {
+		case err != nil:
 			plans = []plan.Plan{invalid(id, err)}
-		} else {
+		case aasutil.SemanticID(sm) == aimc.SemanticID:
 			plans = r.compile(sm, options)
+		case aasutil.SemanticID(sm) == aimc.SemanticID10:
+			plans = []plan.Plan{unsupported(id)}
 		}
 		if r.hit != nil {
 			unreadable.AIMCs, unreadable.Err = append(unreadable.AIMCs, id), r.hit
 			continue
 		}
-		byAIMC[id] = plans
+		if plans != nil {
+			byAIMC[id] = plans
+		}
 	}
 	for _, id := range old {
 		byAIMC[id] = []plan.Plan{unsupported(id)}

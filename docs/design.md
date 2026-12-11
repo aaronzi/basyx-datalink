@@ -216,7 +216,11 @@ Patch versions such as 2.0.1 share it.
   `SUBMODEL-3.x`, whose operations it uses are the same in 3.0 to 3.2, no
   subprotocol, an allowed origin, and no query, fragment or user info,
   which would pin every request to one resource. A submodel read at the
-  endpoint must have the ID of the descriptor. It remembers the endpoints until the next listing, so
+  endpoint must have the ID of the descriptor, and before DataLink reads or
+  writes an element at an endpoint that has not served the submodel yet,
+  it checks the ID with `$metadata`. A descriptor's semantic ID only
+  selects which submodels to read; the submodel's own decides whether it is
+  an AIMC. It remembers the endpoints until the next listing, so
   that the AAS sources and sinks of the running plans are read and written
   there too. A submodel the listing did not see, such as an AIMC created
   since, is looked up in the submodel registry. One that the registries do

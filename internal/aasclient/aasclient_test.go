@@ -43,7 +43,7 @@ func endpoints(pairs ...string) []any {
 
 // fake serves registries with the given descriptors and records the other
 // requests, which go to the endpoints. /sm/{name} is the submodel
-// urn:x:{name}, and /redirect redirects to redirect.
+// urn:x:{name}, also as $metadata, and /redirect redirects to redirect.
 type fake struct {
 	shells, submodels []any
 	status            int // for the descriptor of an unknown submodel
@@ -74,7 +74,7 @@ func (f *fake) start(t *testing.T) *httptest.Server {
 				http.Redirect(w, r, f.redirect, http.StatusTemporaryRedirect)
 				return
 			}
-			if name, ok := strings.CutPrefix(r.URL.Path, "/sm/"); ok && !strings.Contains(name, "/") {
+			if name, ok := strings.CutPrefix(strings.TrimSuffix(r.URL.Path, "/$metadata"), "/sm/"); ok && !strings.Contains(name, "/") {
 				_ = json.NewEncoder(w).Encode(map[string]any{"modelType": "Submodel", "id": "urn:x:" + name})
 				return
 			}
@@ -124,7 +124,7 @@ func TestRegistries(t *testing.T) {
 		map[string]any{"id": aimc, "semanticId": semantic("urn:aimc"), "endpoints": endpoints("SUBMODEL-3.2", srv.URL+"/sm/aimc")},
 		map[string]any{"id": "urn:x:registered", "endpoints": endpoints("SUBMODEL-3.2", "https://elsewhere.example/sm")},
 		map[string]any{"id": aimc10, "semanticId": semantic("urn:aimc-1-0"),
-			"endpoints": endpoints("SUBMODEL-3.2", "https://elsewhere.example/sm", "SUBMODEL-3.1", srv.URL+"/sm/old")},
+			"endpoints": endpoints("SUBMODEL-3.2", "https://elsewhere.example/sm", "SUBMODEL-3.1", srv.URL+"/sm/aimc-1-0")},
 	}
 	transport := &counting{}
 	r := &Registries{AAS: client.Server{BaseURL: srv.URL}, Submodel: client.Server{BaseURL: srv.URL},
@@ -141,7 +141,7 @@ func TestRegistries(t *testing.T) {
 	}
 
 	// Each submodel at the first usable endpoint of its descriptors.
-	for id, want := range map[string]string{aimc: "/sm/aimc", aid: "/sm/aid", aimc10: "/sm/old", "urn:x:twice": "/sm/twice"} {
+	for id, want := range map[string]string{aimc: "/sm/aimc", aid: "/sm/aid", aimc10: "/sm/aimc-1-0", "urn:x:twice": "/sm/twice"} {
 		if _, err := r.Value(ctx, id, "a.b"); err != nil {
 			t.Errorf("%s: %v", id, err)
 		}
@@ -178,16 +178,31 @@ func TestRegistries(t *testing.T) {
 		}
 	}
 
+	// Elements are read and written only at an endpoint that serves the
+	// submodel of the descriptor.
+	requests := len(f.requests)
+	if err := r.Patch(ctx, "urn:x:claims", "a", types.NewProperty(types.DataTypeDefXSDDouble)); !errors.Is(err, ErrNoEndpoint) {
+		t.Errorf("patch at another submodel: %v", err)
+	}
+	if _, err := r.Value(ctx, "urn:x:claims", "a"); !errors.Is(err, ErrNoEndpoint) {
+		t.Errorf("value at another submodel: %v", err)
+	}
+	for _, req := range f.requests[requests:] {
+		if !strings.HasSuffix(req, "/$metadata ") {
+			t.Errorf("request to another submodel: %s", req)
+		}
+	}
+
 	// A redirect to another origin is not followed.
 	other := &fake{}
 	f.redirect = other.start(t).URL + "/sm/x"
-	if err := r.Patch(ctx, "urn:x:redirect", "a", types.NewProperty(types.DataTypeDefXSDDouble)); err == nil || len(other.requests) != 0 {
+	if err := r.Patch(ctx, "urn:x:redirect", "a", types.NewProperty(types.DataTypeDefXSDDouble)); !errors.Is(err, ErrNoEndpoint) || len(other.requests) != 0 {
 		t.Errorf("redirect: %v, %v", err, other.requests)
 	}
 	if _, err := r.Get(ctx, "urn:x:unregistered", false); !errors.Is(err, ErrNotRegistered) || errors.Is(err, ErrNoEndpoint) {
 		t.Errorf("unregistered: %v", err)
 	}
-	requests := len(f.requests)
+	requests = len(f.requests)
 	f.status = http.StatusInternalServerError
 	if _, err := r.Get(ctx, "urn:x:new", false); err == nil || errors.Is(err, ErrNoEndpoint) || errors.Is(err, ErrNotRegistered) {
 		t.Errorf("registry error: %v", err)

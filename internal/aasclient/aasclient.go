@@ -119,6 +119,7 @@ type Registries struct {
 
 	mu        sync.Mutex
 	endpoints map[string]endpoint // by submodel ID, from the last List
+	verified  map[string]string   // submodel ID to the href that served it
 	once      sync.Once
 	client    *http.Client // HTTPClient, refusing redirects to other origins
 }
@@ -218,15 +219,15 @@ func (r *Registries) Get(ctx context.Context, id string, blobs bool) (types.ISub
 		options = &submodel.GetSubmodelOptions{Extent: new(types.ExtentWithBlobValue)}
 	}
 	sm, err := submodel.GetSubmodel(ctx, server, options)
-	if err == nil && sm.ID() != id {
-		return nil, fmt.Errorf("%w: %s serves the submodel %s", ErrNoEndpoint, server.BaseURL, sm.ID())
+	if err != nil {
+		return nil, err
 	}
-	return sm, err
+	return sm, r.verify(id, server.BaseURL, sm.ID())
 }
 
 // Value reads the value of an element at the submodel's endpoint.
 func (r *Registries) Value(ctx context.Context, id, path string) (types.JsonValue, error) {
-	server, err := r.server(ctx, id)
+	server, err := r.checked(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +236,7 @@ func (r *Registries) Value(ctx context.Context, id, path string) (types.JsonValu
 
 // Patch writes the value of an element at the submodel's endpoint.
 func (r *Registries) Patch(ctx context.Context, id, path string, element types.ISubmodelElement) error {
-	server, err := r.server(ctx, id)
+	server, err := r.checked(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -251,6 +252,43 @@ func (r *Registries) Where(id string) string {
 		return secrets.Origin(e.href)
 	}
 	return secrets.Origin(r.Submodel.BaseURL)
+}
+
+// verify checks that the submodel at the href has the ID of its
+// descriptor, and remembers the href if it has.
+func (r *Registries) verify(id, href, got string) error {
+	if got != id {
+		return fmt.Errorf("%w: %s serves the submodel %s", ErrNoEndpoint, href, got)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.verified == nil {
+		r.verified = map[string]string{}
+	}
+	r.verified[id] = href
+	return nil
+}
+
+// checked is server, with the endpoint verified first if it has not served
+// the submodel yet, such as after a descriptor changed: an element is read
+// or written at the endpoint only if it serves the submodel of the
+// descriptor.
+func (r *Registries) checked(ctx context.Context, id string) (client.Server, error) {
+	server, err := r.server(ctx, id)
+	if err != nil {
+		return client.Server{}, err
+	}
+	r.mu.Lock()
+	verified := r.verified[id] == server.BaseURL
+	r.mu.Unlock()
+	if verified {
+		return server, nil
+	}
+	metadata, err := submodel.GetSubmodelMetadata(ctx, server)
+	if err != nil {
+		return client.Server{}, err
+	}
+	return server, r.verify(id, server.BaseURL, metadata.ID())
 }
 
 // server gives the client of the submodel's endpoint: the one List saw, or
@@ -299,7 +337,7 @@ func (r *Registries) endpointClient() *http.Client {
 		}
 		c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			if !slices.Contains(r.Origins, secrets.Origin(req.URL.String())) {
-				return fmt.Errorf("a redirect to %s, which is not in aas.origins", secrets.Origin(req.URL.String()))
+				return fmt.Errorf("%w: a redirect to %s, which is not in aas.origins", ErrNoEndpoint, secrets.Origin(req.URL.String()))
 			}
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")

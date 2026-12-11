@@ -238,25 +238,39 @@ func TestPlansThroughRegistries(t *testing.T) {
 		t.Errorf("only the AAS registry: %+v, %v, %q", got, err, logged.String())
 	}
 
-	// An endpoint that can not be reached fails only the AIMC there.
+	// An endpoint that can not be reached fails only the AIMC there. A
+	// redirect out of the origins is a finding of the AIMC, not an outage,
+	// and a descriptor's semantic ID does not make a submodel an AIMC.
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
+	redirect := httptest.NewServer(http.RedirectHandler("http://other.example/sm", http.StatusFound))
+	t.Cleanup(redirect.Close)
+	partly := registries(repository(t, nil), false, true)
+	descriptor := func(id, href string) map[string]any {
+		return map[string]any{"id": id, "semanticId": map[string]any{"type": "ExternalReference",
+			"keys": []any{map[string]any{"type": "GlobalReference", "value": aimc.SemanticID}}},
+			"endpoints": []any{map[string]any{"interface": "SUBMODEL-3.2", "protocolInformation": map[string]any{"href": href}}}}
+	}
 	shells := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"result": []any{map[string]any{"id": "urn:x:shell", "submodelDescriptors": []any{
-			map[string]any{"id": "urn:x:dead", "semanticId": map[string]any{"type": "ExternalReference",
-				"keys": []any{map[string]any{"type": "GlobalReference", "value": aimc.SemanticID}}},
-				"endpoints": []any{map[string]any{"interface": "SUBMODEL-3.2", "protocolInformation": map[string]any{"href": dead.URL + "/sm"}}}}}}},
-			"paging_metadata": map[string]any{}})
+			descriptor("urn:x:dead", dead.URL+"/sm"),
+			descriptor("urn:x:redirect", redirect.URL+"/sm"),
+			descriptor(sinkSubmodel, partly.Submodel.BaseURL+"/submodels/"+base64.RawURLEncoding.EncodeToString([]byte(sinkSubmodel))),
+		}}}, "paging_metadata": map[string]any{}})
 	}))
 	t.Cleanup(shells.Close)
-	partly := registries(repository(t, nil), false, true)
 	partly.AAS = client.Server{BaseURL: shells.URL}
-	partly.Origins = append(partly.Origins, dead.URL)
+	partly.Origins = append(partly.Origins, dead.URL, redirect.URL)
 	byAIMC, err := Plans(ctx, partly, options)
 	var unreadable *Unreadable
-	if got, _ := flat(byAIMC, nil); !errors.As(err, &unreadable) || !slices.Equal(unreadable.AIMCs, []string{"urn:x:dead"}) || !same(got) {
-		t.Errorf("a dead endpoint: %+v, %v", got, err)
+	got, _ = flat(byAIMC, nil)
+	if !errors.As(err, &unreadable) || !slices.Equal(unreadable.AIMCs, []string{"urn:x:dead"}) || len(got) != len(want)+1 ||
+		!same(got[:len(want)]) || !strings.Contains(strings.Join(got[len(want)].Findings, ""), "not in aas.origins") {
+		for _, p := range got {
+			t.Logf("%s %v", p.Fingerprint, p.Findings)
+		}
+		t.Errorf("a dead endpoint: %v", err)
 	}
 
 	// A registry that can not be read fails the discovery.
