@@ -53,12 +53,13 @@ type Property struct {
 	// Base is the endpoint's base URL, such as http://pm-200.local:8080/api/
 	// or mqtt://broker.local:1883.
 	Base string
-	// Href is the form's target. For HTTP it is resolved against Base and has
-	// Base's origin; for MQTT it is the topic, without wildcards.
+	// Href is the form's target. For HTTP and Modbus it is resolved against
+	// Base and has Base's origin; for MQTT it is the topic, without wildcards.
 	Href        string
 	Method      string // htv_methodName, for HTTP
 	ContentType string // of the form, else of the endpoint
 	QoS         byte   // mqv_qos, for MQTT
+	Modbus      *Modbus
 
 	Type string   // the JSON schema type: number, integer, boolean, string, object, array
 	Keys []string // keys of a nested property inside the value of its top-level property
@@ -167,6 +168,8 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		err = p.resolveHTTP()
 	case BindingMQTT:
 		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"))
+	case BindingModbus:
+		err = p.resolveModbus(em, form)
 	}
 	if err != nil {
 		return nil, true, err

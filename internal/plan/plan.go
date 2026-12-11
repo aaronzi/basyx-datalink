@@ -147,7 +147,7 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 			}
 			src.Submodel, src.Path, src.Interval = target.SubmodelID, target.Path(), interval
 			uses(target.SubmodelID)
-		case device.Binding == aid.BindingHTTP:
+		case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus:
 			src.Device, src.Interval = device, interval
 		case device.Binding == aid.BindingMQTT:
 			src.Device = device

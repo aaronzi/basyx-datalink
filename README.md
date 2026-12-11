@@ -25,10 +25,11 @@ and edits graphically. DataLink has no UI of its own.
 
 DataLink is at milestone 1 of the [design](docs/design.md), a spike. It
 reads the AIMC submodels from one submodel repository, runs mappings with
-HTTP and MQTT device sources, AAS sources and Lua transformations, and
+HTTP, MQTT and Modbus TCP device sources, AAS sources and Lua
+transformations, and
 writes the results to Property sinks. With `events.source: feed`, changes
 to an AIMC or an AID take effect within seconds through the event feed of
-BaSyx Go; otherwise at the next resync (`events.resync`). Modbus, OPC UA,
+BaSyx Go; otherwise at the next resync (`events.resync`). OPC UA,
 registries, the MQTT, AMQP and Kafka event sources, the admin API and OIDC
 follow in the later milestones,
 tracked in [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
@@ -44,9 +45,10 @@ docker compose --file examples/pm-200/docker-compose.yml up --build
 
 BaSyx Go serves the shell at `http://localhost:18181`. The values of the
 submodel `urn:studio:test:sm:asset-interfaces:operational-data` change as
-DataLink writes them: power and energy from MQTT, and the average voltage
-and its imbalance computed in Lua from three HTTP readings. The Modbus and
-OPC UA mappings of the demo are reported as not supported yet.
+DataLink writes them: power and energy from MQTT, the average voltage and
+its imbalance computed in Lua from three HTTP readings, and the currents
+and the frequency from Modbus TCP registers. The OPC UA mapping of the demo
+is reported as not supported yet.
 
 [examples/pm-200/datalink.yaml](examples/pm-200/datalink.yaml) is a
 complete configuration.

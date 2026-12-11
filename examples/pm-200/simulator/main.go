@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 // Command simulator stands in for the PM-200 power meter of the demo: it
-// serves the REST API of the demo's AID with basic auth, and publishes power
-// and energy to MQTT once a second.
+// serves the REST API of the demo's AID with basic auth, publishes power
+// and energy to MQTT once a second, and serves the currents and the
+// frequency as Modbus TCP holding registers.
 package main
 
 import (
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +25,8 @@ import (
 
 	"github.com/eclipse/paho.golang/autopaho"
 	"github.com/eclipse/paho.golang/paho"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/modbussim"
 )
 
 func main() {
@@ -55,6 +59,13 @@ func main() {
 		}
 	}()
 
+	registers := modbussim.New()
+	modbus, err := net.Listen("tcp", ":502")
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() { _ = registers.Serve(modbus) }()
+
 	broker := &url.URL{Scheme: "mqtt", Host: os.Getenv("MQTT_BROKER")}
 	cm, err := autopaho.NewConnection(ctx, autopaho.ClientConfig{
 		ServerUrls:   []*url.URL{broker},
@@ -74,6 +85,12 @@ func main() {
 			return
 		case <-ticker.C:
 		}
+		// The currents and the frequency of the demo's Modbus interface, as
+		// float32 from address 3000 and 3110.
+		for i := range 3 {
+			registers.SetFloat(3000+2*uint16(i), float32(7.8+0.2*float64(i)+rand.Float64()*0.3))
+		}
+		registers.SetFloat(3110, float32(49.95+rand.Float64()*0.1))
 		power := 1800 + rand.Float64()*100
 		energy += power / 3600 / 1000
 		for topic, value := range map[string]float64{"pm200/000417/power": power, "pm200/000417/energy": energy} {
