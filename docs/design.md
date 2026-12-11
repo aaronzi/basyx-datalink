@@ -152,7 +152,10 @@ aas:
       clientId: datalink
       clientSecret:
         file: /run/secrets/datalink-client-secret
-      # scopes: [aas]   # if the identity provider asks for one
+      # Only if the identity provider asks for them:
+      # scopes: [aas]                          # Entra ID: [api://<app>/.default]
+      # audience: https://aas.example.com/api  # Auth0
+      # resource: urn:basyx:aas                # ADFS (RFC 8707)
   writes:
     maxPerSecond: 50
 
@@ -848,7 +851,11 @@ by the admin API.
 ### AAS Side
 
 DataLink authenticates to the AAS servers with OIDC client credentials
-(`aas.auth.oidc`) or with mutual TLS. The client credentials grant comes
+(`aas.auth.oidc`) or with mutual TLS. Any identity provider with a token
+endpoint for the client credentials grant and `client_secret_basic` works,
+such as Keycloak, Microsoft Entra ID, Okta, Auth0 or ADFS; `scopes`,
+`audience` and `resource` cover what some of them ask for in the token
+request. The client credentials grant comes
 from `golang.org/x/oauth2/clientcredentials`, in a transport that follows
 the recipe of the AAS client's design: it sends the token only to the AAS
 origins, fetches a new one shortly before the old one expires, and fetches
@@ -1040,7 +1047,8 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   checks that something does not happen, such as a retry within a window,
   it waits for that window.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
-  Mosquitto and an HTTP mock. The Modbus and OPC UA clients are tested
+  Mosquitto and an HTTP mock, and once BaSyx Go with ABAC behind a Keycloak
+  realm, which DataLink reaches with OIDC client credentials. The Modbus and OPC UA clients are tested
   against `internal/modbussim` and `internal/opcuasim`, servers in the test
   itself. A restarting or hanging device is a proxy in the test that cuts
   the connection or stops forwarding. They check the acceptance criteria

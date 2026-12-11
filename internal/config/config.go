@@ -46,6 +46,10 @@ type Config struct {
 				ClientID     string         `yaml:"clientId"`
 				ClientSecret secrets.Secret `yaml:"clientSecret"`
 				Scopes       []string       `yaml:"scopes"`
+				// Audience and Resource go to the token endpoint if set:
+				// Auth0 needs the audience, ADFS the resource.
+				Audience string `yaml:"audience"`
+				Resource string `yaml:"resource"`
 			} `yaml:"oidc"`
 		} `yaml:"auth"`
 		Writes struct {
@@ -161,6 +165,9 @@ func (c *Config) check() error {
 		}
 		if (o.ClientSecret.Env == "") == (o.ClientSecret.File == "") {
 			problems = append(problems, "aas.auth.oidc.clientSecret needs either env or file")
+		}
+		if r, err := url.Parse(o.Resource); o.Resource != "" && (err != nil || !r.IsAbs() || r.Fragment != "") {
+			problems = append(problems, "aas.auth.oidc.resource must be an absolute URI without a fragment")
 		}
 	}
 	switch c.Events.Source {

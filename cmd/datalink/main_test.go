@@ -129,7 +129,9 @@ func TestStopAdmin(t *testing.T) {
 // TestAASIdentity: the token goes to the configured AAS servers and the
 // feed, and to nothing else.
 func TestAASIdentity(t *testing.T) {
-	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var parameters string
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		parameters = r.FormValue("audience") + " " + r.FormValue("resource")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"access_token":"t","token_type":"Bearer","expires_in":3600}`)
 	}))
@@ -148,7 +150,7 @@ func TestAASIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
-	text := fmt.Sprintf("aas:\n  submodelRegistry: %s/api\n  origins: [%s]\n  auth:\n    oidc: { tokenUrl: %s, clientId: d, clientSecret: { file: %s } }\nevents:\n  source: feed\n  feed: { url: %s }\n",
+	text := fmt.Sprintf("aas:\n  submodelRegistry: %s/api\n  origins: [%s]\n  auth:\n    oidc: { tokenUrl: %s, clientId: d, clientSecret: { file: %s }, audience: a, resource: urn:r }\nevents:\n  source: feed\n  feed: { url: %s }\n",
 		registry.URL, endpoint.URL, tokens.URL, secret, feed.URL)
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
@@ -168,5 +170,8 @@ func TestAASIdentity(t *testing.T) {
 	want := map[string]string{"registry": "Bearer t", "endpoint": "Bearer t", "feed": "Bearer t", "other": ""}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+	if parameters != "a urn:r" {
+		t.Fatalf("audience and resource %q", parameters)
 	}
 }

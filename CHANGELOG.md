@@ -10,7 +10,8 @@ SPDX-License-Identifier: MIT
 
 * Authenticate to the AAS servers with OIDC client credentials. Set
   `aas.auth.oidc` with `tokenUrl`, `clientId`, `clientSecret` (`env` or
-  `file`) and, if the identity provider needs them, `scopes`. The client
+  `file`) and, if the identity provider needs them, `scopes`, `audience`
+  (Auth0) or `resource` (ADFS, RFC 8707). The client
   authenticates with `client_secret_basic`. DataLink sends the token only to
   the origins of the configured registries, repository, event feed and
   `aas.origins`, and fetches a new token after a 401.

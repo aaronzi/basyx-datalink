@@ -219,7 +219,7 @@ func aasHTTPClient(cfg *config.Config) *http.Client {
 	c := &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	if o := cfg.AAS.Auth.OIDC; o.TokenURL != "" {
 		c.Transport = &aasclient.OIDC{Base: transport, Origins: aasOrigins(cfg), TokenURL: o.TokenURL,
-			ClientID: o.ClientID, Scopes: o.Scopes, Secret: o.ClientSecret.Read,
+			ClientID: o.ClientID, Scopes: o.Scopes, Audience: o.Audience, Resource: o.Resource, Secret: o.ClientSecret.Read,
 			TokenClient: &http.Client{Timeout: 30 * time.Second, Transport: transport}}
 	}
 	return c

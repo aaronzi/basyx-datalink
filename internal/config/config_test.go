@@ -132,7 +132,7 @@ func TestRegistryOrigins(t *testing.T) {
 
 func TestOIDC(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
-	text := "aas:\n  submodelRepository: http://x\n  auth:\n    oidc:\n      tokenUrl: https://idp/token\n      clientId: datalink\n      clientSecret: { file: /run/secrets/s }\n      scopes: [aas]\n"
+	text := "aas:\n  submodelRepository: http://x\n  auth:\n    oidc:\n      tokenUrl: https://idp/token\n      clientId: datalink\n      clientSecret: { file: /run/secrets/s }\n      scopes: [aas]\n      audience: https://basyx.example/api\n      resource: urn:basyx:aas\n"
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,8 @@ func TestOIDC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := c.AAS.Auth.OIDC; o.TokenURL != "https://idp/token" || o.ClientID != "other" || o.ClientSecret.File != "/run/secrets/s" || !slices.Equal(o.Scopes, []string{"aas"}) {
+	if o := c.AAS.Auth.OIDC; o.TokenURL != "https://idp/token" || o.ClientID != "other" || o.ClientSecret.File != "/run/secrets/s" || !slices.Equal(o.Scopes, []string{"aas"}) ||
+		o.Audience != "https://basyx.example/api" || o.Resource != "urn:basyx:aas" {
 		t.Fatalf("%+v", o)
 	}
 }
@@ -175,6 +176,8 @@ func TestInvalidValues(t *testing.T) {
 		"oidc secret env and file":    "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S, file: /f } }\n",
 		"oidc without token URL":      "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { clientId: d, clientSecret: { env: S } }\n",
 		"oidc token URL without host": "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: \"https:///token\", clientId: d, clientSecret: { env: S } }\n",
+		"oidc relative resource":      "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S }, resource: api }\n",
+		"oidc resource with fragment": "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S }, resource: \"https://api#x\" }\n",
 		"oidc token URL over ftp":     "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: ftp://idp/token, clientId: d, clientSecret: { env: S } }\n",
 		"secret from env and file":    "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
 	}

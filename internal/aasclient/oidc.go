@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"time"
@@ -31,6 +32,10 @@ type OIDC struct {
 	TokenURL string
 	ClientID string
 	Scopes   []string
+	// Audience and Resource are sent if set, for identity providers that
+	// need them: Auth0 the audience, ADFS the resource (RFC 8707).
+	Audience string
+	Resource string
 	// Secret reads the client secret, for every new token, so that a
 	// rotated secret is used without a restart.
 	Secret func() (string, error)
@@ -136,7 +141,13 @@ func (o *OIDC) retrieve() (*oauth2.Token, error) {
 	client := *o.TokenClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	config := clientcredentials.Config{ClientID: o.ClientID, ClientSecret: secret, TokenURL: o.TokenURL, Scopes: o.Scopes,
-		AuthStyle: oauth2.AuthStyleInHeader}
+		AuthStyle: oauth2.AuthStyleInHeader, EndpointParams: url.Values{}}
+	if o.Audience != "" {
+		config.EndpointParams.Set("audience", o.Audience)
+	}
+	if o.Resource != "" {
+		config.EndpointParams.Set("resource", o.Resource)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	token, err := config.Token(context.WithValue(ctx, oauth2.HTTPClient, &client))

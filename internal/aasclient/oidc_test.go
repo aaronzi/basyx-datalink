@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -266,5 +267,37 @@ func TestOIDCNotReplayable(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized || issued.Load() != 1 {
 		t.Fatalf("%d after %d tokens", resp.StatusCode, issued.Load())
+	}
+}
+
+// TestOIDCParameters: audience and resource reach the token endpoint only
+// if set.
+func TestOIDCParameters(t *testing.T) {
+	got := make(chan url.Values, 2)
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		got <- r.PostForm
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"t","token_type":"Bearer","expires_in":3600}`)
+	}))
+	defer tokens.Close()
+	aas := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer aas.Close()
+	for _, set := range []bool{false, true} {
+		c := oidcClient(tokens, secrets.Origin(aas.URL))
+		if set {
+			c.Transport.(*OIDC).Audience, c.Transport.(*OIDC).Resource = "https://basyx.example/api", "urn:basyx:aas"
+		}
+		resp, err := c.Get(aas.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		form := <-got
+		audience, resource := form.Get("audience"), form.Get("resource")
+		if set && (audience != "https://basyx.example/api" || resource != "urn:basyx:aas") ||
+			!set && (form.Has("audience") || form.Has("resource")) || form.Get("scope") != "aas" {
+			t.Errorf("set %v: %v", set, form)
+		}
 	}
 }
