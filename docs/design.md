@@ -666,9 +666,11 @@ submodel is created, updated or deleted. The event source is one of:
   does not come near. The broker comes from the configuration, not from
   AAS content, so it is not on the allowlist. The session starts clean at
   every connection, so each subscription, the first included, runs a full
-  discovery: events before it are missing. An event that finds the queue
-  full, such as during a long discovery, is dropped and runs a full
-  discovery as well. A refused subscription is retried every 10 seconds.
+  discovery: events before it are missing. The broker does not wait while
+  a discovery runs, so the events wait in a queue that keeps the latest of
+  each submodel, change and semantic ID, such as one for all of DataLink's
+  writes to a submodel. Past 10,000 of them, an event is dropped and runs
+  a full discovery. A refused subscription is retried every 10 seconds.
   Two instances with the same `clientId` take over each other's session
   in a loop, so the ID is random unless it is set.
 * `amqp`, `kafka`: subscriptions to BaSyx Go's queues and topics.

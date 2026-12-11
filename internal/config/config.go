@@ -155,14 +155,21 @@ func (c *Config) check() error {
 	case "mqtt":
 		m := &c.Events.MQTT
 		// tls:// is how BaSyx Go's BASYX_EVENTING_MQTT_BROKER asks for TLS.
-		if u, err := url.Parse(m.Broker); err != nil || !slices.Contains([]string{"mqtt", "mqtts", "tls"}, u.Scheme) || u.Hostname() == "" || u.User != nil || strings.Trim(u.Path, "/") != "" {
+		u, err := url.Parse(m.Broker)
+		port := ""
+		if err == nil {
+			port = u.Port()
+		}
+		if n, perr := strconv.Atoi(port); err != nil || !slices.Contains([]string{"mqtt", "mqtts", "tls"}, u.Scheme) || u.Hostname() == "" ||
+			u.User != nil || strings.Trim(u.Path, "/") != "" || port != "" && (perr != nil || n < 1 || n > 65535) {
 			problems = append(problems, "events.mqtt.broker must be mqtt://host[:port], or mqtts:// or tls:// for TLS")
-		} else if u.Port() == "" {
-			port := "8883"
+		} else if port == "" {
+			port = "8883"
 			if u.Scheme == "mqtt" {
 				port = "1883"
 			}
-			m.Broker = u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port)
+			// String escapes an IPv6 zone again.
+			m.Broker = (&url.URL{Scheme: u.Scheme, Host: net.JoinHostPort(u.Hostname(), port)}).String()
 		}
 		if m.TopicPrefix == "" || strings.ContainsAny(m.TopicPrefix, "+#") || strings.HasSuffix(m.TopicPrefix, "/") {
 			problems = append(problems, "events.mqtt.topicPrefix must be a topic without wildcards or a trailing slash")

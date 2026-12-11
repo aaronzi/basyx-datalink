@@ -131,7 +131,10 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		go feed.Run(ctx, time.Now(), deliver, missed)
 	case "mqtt":
 		m := cfg.Events.MQTT
-		broker, _ := url.Parse(m.Broker) // checked by config
+		broker, err := url.Parse(m.Broker)
+		if err != nil {
+			return fmt.Errorf("events.mqtt.broker: %w", err)
+		}
 		source := &events.MQTT{Broker: broker, TopicPrefix: m.TopicPrefix, ClientID: m.ClientID, Log: log,
 			Credential: func() (string, string, error) {
 				user, err := m.Username.Read()
@@ -144,15 +147,10 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 				}
 				return user, password, nil
 			}}
-		// The broker keeps sending while a discovery runs, so an event that
-		// finds the queue full is dropped, and a full discovery covers it.
-		go source.Run(ctx, func(e events.Event) {
-			select {
-			case in <- e:
-			default:
-				missed()
-			}
-		}, missed)
+		// The broker keeps sending while a discovery runs. The queue keeps
+		// one event per submodel and change; past that, a full discovery
+		// covers the dropped events.
+		go source.Run(ctx, events.Coalesce(ctx, in, 10000, missed), missed)
 	}
 	loop := &reconfig.Loop{
 		Load:     loader{aas, options},

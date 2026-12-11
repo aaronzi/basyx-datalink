@@ -5,6 +5,7 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,9 +73,18 @@ func TestMQTTDefaults(t *testing.T) {
 	if c.Events.MQTT.TopicPrefix != "basyx" || c.Events.MQTT.Broker != "tls://broker:8883" {
 		t.Fatalf("got %+v", c.Events.MQTT)
 	}
-	t.Setenv("DATALINK_EVENTS_MQTT_BROKER", "mqtt://broker")
-	if c, err = Load(""); err != nil || c.Events.MQTT.Broker != "mqtt://broker:1883" {
-		t.Fatalf("got %+v, %v", c.Events.MQTT, err)
+	for broker, want := range map[string]string{
+		"mqtt://broker":          "mqtt://broker:1883",
+		"mqtt://[fe80::1%25lo0]": "mqtt://[fe80::1%25lo0]:1883",
+		"mqtts://broker:1884":    "mqtts://broker:1884",
+	} {
+		t.Setenv("DATALINK_EVENTS_MQTT_BROKER", broker)
+		if c, err = Load(""); err != nil || c.Events.MQTT.Broker != want {
+			t.Fatalf("%s: got %+v, %v", broker, c.Events.MQTT, err)
+		}
+		if _, err := url.Parse(c.Events.MQTT.Broker); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -135,6 +145,8 @@ func TestInvalidValues(t *testing.T) {
 		"mqtt password env and file": "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    password: { env: P, file: /f }\n",
 		"mqtt username env and file": "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    username: { env: U, file: /f }\n",
 		"mqtt broker with user":      "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://u:p@b\n",
+		"mqtt port zero":             "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b:0\n",
+		"mqtt port too high":         "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b:99999\n",
 		"mqtt prefix with slash":     "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    topicPrefix: basyx/\n",
 		"no feed interval":           "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
 		"admin token env and file":   "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T, file: /f }\n",
