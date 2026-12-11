@@ -65,20 +65,44 @@ func (p *Property) resolveOPCUA() error {
 	if err != nil {
 		return fmt.Errorf("href %q: %w", p.Href, err)
 	}
+	if err := CheckNodeID(id); err != nil {
+		return fmt.Errorf("href %q: %w", p.Href, err)
+	}
+	server := target
+	if href.Host == "" && strings.TrimSuffix(href.Path, "/") == "" {
+		server = base // the binding's /?id= is a separator
+	}
+	p.OPCUA = &OPCUA{Endpoint: opcuaEndpoint(*server), Host: host, NodeID: id}
+	return nil
+}
+
+// CheckNodeID refuses a node ID DataLink can not read.
+func CheckNodeID(id string) error {
 	if strings.HasPrefix(id, "nsu=") {
-		return fmt.Errorf("href %q: namespace URIs (nsu=) are not supported yet; use ns=", p.Href)
+		return fmt.Errorf("namespace URIs (nsu=) are not supported yet; use ns=")
 	}
 	if _, err := ua.ParseNodeID(id); err != nil {
-		return fmt.Errorf("href %q: node ID %q: %w", p.Href, id, err)
+		return fmt.Errorf("node ID %q: %w", id, err)
 	}
-	endpoint := *target
-	if href.Host == "" && strings.TrimSuffix(href.Path, "/") == "" {
-		endpoint.Path, endpoint.RawPath = base.Path, base.RawPath // the binding's /?id= is a separator
-	}
-	endpoint.Host, endpoint.RawQuery, endpoint.Fragment = host, "", ""
-	endpoint.Path, endpoint.RawPath = strings.TrimSuffix(endpoint.Path, "/"), strings.TrimSuffix(endpoint.RawPath, "/")
-	p.OPCUA = &OPCUA{Endpoint: endpoint.String(), Host: host, NodeID: id}
 	return nil
+}
+
+// OPCUAServer gives the endpoint of an OPC UA base URL, for browsing.
+func OPCUAServer(base string) (*OPCUA, error) {
+	u, err := baseURL(base, "opc.tcp")
+	if err != nil {
+		return nil, err
+	}
+	return &OPCUA{Endpoint: opcuaEndpoint(*u), Host: opcuaHost(u)}, nil
+}
+
+// opcuaEndpoint is the URL gopcua connects to, and the key of the pool's
+// session: with the default port, without user info, query, fragment or a
+// trailing /.
+func opcuaEndpoint(u url.URL) string {
+	u.Host, u.User, u.RawQuery, u.Fragment = opcuaHost(&u), nil, "", ""
+	u.Path, u.RawPath = strings.TrimSuffix(u.Path, "/"), strings.TrimSuffix(u.RawPath, "/")
+	return u.String()
 }
 
 // opcuaHost gives host:port with the default port 4840, in lower case.

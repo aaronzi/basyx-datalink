@@ -8,6 +8,12 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Add the first slice of the admin API: `POST /browse` lists the objects
+  and variables below a node of an OPC UA server, with the href, browse
+  path, access and AID type of each variable, for Studio. It needs a static bearer token of at
+  least 16 characters (`admin.token`, from an environment variable or a
+  file); without one the API is off. It listens on `admin.listen`
+  (`:8081`). The OpenAPI description is served at `GET /openapi.yaml`.
 * Read OPC UA device sources (`opc.tcp`, without security): observable
   properties through one subscription per server, others polled. The
   PM-200 demo runs its OPC UA mapping.

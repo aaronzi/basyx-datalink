@@ -183,7 +183,8 @@ lua:
   registryMaxSize: 65536
 
 admin:
-  listen: :8090
+  listen: :8081
+  token: { file: /run/secrets/datalink-admin-token }
 ```
 
 The file is read at startup and on `POST /reload` of the admin API. The
@@ -830,8 +831,38 @@ AIMC could not.
 The first slice can not wait for OIDC, so it accepts a static bearer token
 from the configuration (from an environment variable or a file, like other
 secrets) that has the `device` role. Without a token configured the API is
-off. OIDC replaces it in milestone 3. Browsing MQTT lists only the topics
-published while DataLink listens, so it follows later.
+off, which DataLink logs at startup, and a token must have at least 16
+characters. As for other settings, `DATALINK_ADMIN_TOKEN_FILE` or
+`DATALINK_ADMIN_TOKEN_ENV` set the token's source. It listens on
+`admin.listen` (`:8081`) and serves its OpenAPI description at `GET
+/openapi.yaml`. OIDC replaces the token in milestone 3. Browsing MQTT lists
+only the topics published while DataLink listens, so it follows later.
+
+`POST /browse` takes the interface's `base` and a node ID, the Objects
+folder by default, and lists the objects and variables one level below it,
+each once, at most 1000, with `truncated` set if there are more. It follows
+the server's continuation points. Each node has its node ID, the href for
+an AID form (`?id=…`, with `%`, `#`, `&`, `+`, spaces and control
+characters encoded), its browse and display names and its node class. With
+the node's browse path in the request (`/Objects` for the default), each
+node also has its own, escaped as OPC 10000-4 A.2 writes it, for
+`uav_browsePath`. A variable also has whether the anonymous session can
+read and write its value, its data type by name, and the AID type DataLink
+reads its values as: that of the first base type among the data type's
+supertypes, `array` for a value rank of one or more, and none for data
+types DataLink does not read or a variable it can not read. Attributes are
+read 100 at a time, under the servers' limits per request; if they can not
+be read, the nodes come without them.
+
+Browsing goes through the allowlist and connects as the plans do. It uses a
+plan's session to the server if there is one, else a session of its own
+that it closes afterwards, so that browsing leaves no sessions behind. At
+most 4 browses run at once; more get 429. A request has 15 seconds, and
+stopping DataLink ends it. An address outside the allowlist gives 403,
+without the resolved address, an unknown node 404, and a server that can
+not be reached or refuses the browse 502, as does a name that does not
+resolve. Studio's side is
+[eclipse-basyx/basyx-studio#301](https://github.com/eclipse-basyx/basyx-studio/issues/301).
 
 Studio calls this API from its AIMC view and its editor, through an HTTP
 connection bound to the app. That integration needs an ADR in Studio, since
@@ -876,7 +907,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/modbussim` | a minimal Modbus TCP server for tests and the demo |
 | `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
 | `internal/secrets` | credential bindings and secret providers |
-| `internal/admin` | the admin API (milestone 3) |
+| `internal/admin` | the admin API |
 
 `internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA and AAS reads in one
 package; Modbus and OPC UA have files of their own. The bindings share the

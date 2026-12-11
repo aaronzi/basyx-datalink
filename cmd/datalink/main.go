@@ -7,9 +7,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
@@ -84,6 +87,15 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 			RegistryMaxSize: cfg.Lua.RegistryMaxSize,
 		},
 	}
+	if cfg.Admin.Token != (secrets.Secret{}) {
+		_, stopAdmin, err := serveAdmin(cfg, pool, log)
+		if err != nil {
+			return err
+		}
+		defer stopAdmin() // before the pool closes
+	} else {
+		log.Info("the admin API is off, since admin.token is not set")
+	}
 	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository,
 		"events", cfg.Events.Source, "resync", cfg.Events.Resync.String())
 
@@ -116,6 +128,41 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	}
 	loop.Run(ctx, in, lost)
 	return nil
+}
+
+// serveAdmin serves the admin API at the returned address until the
+// returned func stops it, and with it the requests still running.
+func serveAdmin(cfg *config.Config, pool *endpoint.Pool, log *slog.Logger) (string, func(), error) {
+	token, err := cfg.Admin.Token.Read()
+	if err != nil {
+		return "", nil, fmt.Errorf("admin.token: %w", err)
+	}
+	if len(token) < 16 {
+		return "", nil, errors.New("admin.token must have at least 16 characters")
+	}
+	l, err := net.Listen("tcp", cfg.Admin.Listen)
+	if err != nil {
+		return "", nil, fmt.Errorf("admin.listen: %w", err)
+	}
+	// Shutdown waits for requests but does not end them, and a browse that
+	// outlived it could race with closing the pool.
+	base, cancelRequests := context.WithCancel(context.Background())
+	srv := &http.Server{
+		BaseContext:       func(net.Listener) context.Context { return base },
+		Handler:           admin.Handler(token, pool, log),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       time.Minute,
+	}
+	go func() { _ = srv.Serve(l) }()
+	log.Info("admin API listening", "address", l.Addr().String())
+	return l.Addr().String(), func() {
+		cancelRequests()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}, nil
 }
 
 // loader reads the plans from the repository.

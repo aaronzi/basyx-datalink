@@ -9,6 +9,18 @@ import (
 	"testing"
 )
 
+// TestOPCUAServer: browsing and plans name a server the same way, so that
+// browsing finds a plan's session.
+func TestOPCUAServer(t *testing.T) {
+	for _, base := range []string{"opc.tcp://PM-200.local", "opc.tcp://pm-200.local:4840/", "opc.tcp://u:p@pm-200.local/ua/?x=1#f", "opc.tcp://pm-200.local/a%2Fb"} {
+		server, err := OPCUAServer(base)
+		p := &Property{Base: base, Href: "?id=i=2258", Security: map[string]string{"nosec_sc": "nosec"}}
+		if err != nil || p.resolveOPCUA() != nil || *server != (OPCUA{Endpoint: p.OPCUA.Endpoint, Host: p.OPCUA.Host}) || strings.Contains(server.Endpoint, "@") {
+			t.Errorf("%s: %+v, %+v, %v", base, server, p.OPCUA, err)
+		}
+	}
+}
+
 func TestResolveOPCUA(t *testing.T) {
 	cases := []struct {
 		base, href string

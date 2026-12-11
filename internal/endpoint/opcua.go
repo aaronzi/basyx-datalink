@@ -68,8 +68,24 @@ type opcuaSession struct {
 	stale    atomic.Bool           // the plans were told the connection is lost
 }
 
-func (p *Pool) opcuaSession(d *aid.Property) (*opcuaSession, error) {
-	host, port, err := net.SplitHostPort(d.OPCUA.Host)
+func (p *Pool) opcuaSession(server *aid.OPCUA) (*opcuaSession, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s := p.opcua[server.Endpoint]; s != nil {
+		return s, nil
+	}
+	s, err := p.newOPCUASession(server)
+	if err != nil {
+		return nil, err
+	}
+	p.opcua[server.Endpoint] = s
+	return s, nil
+}
+
+// newOPCUASession gives a session that is not connected yet and not in the
+// pool.
+func (p *Pool) newOPCUASession(server *aid.OPCUA) (*opcuaSession, error) {
+	host, port, err := net.SplitHostPort(server.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -77,19 +93,12 @@ func (p *Pool) opcuaSession(d *aid.Property) (*opcuaSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	s := p.opcua[d.OPCUA.Endpoint]
-	if s == nil {
-		s = &opcuaSession{
-			endpoint: d.OPCUA.Endpoint,
-			dialer:   p.guard.Dialer(host, n),
-			handlers: map[string][]*handler{},
-			sampling: map[string]time.Duration{},
-		}
-		p.opcua[d.OPCUA.Endpoint] = s
-	}
-	return s, nil
+	return &opcuaSession{
+		endpoint: server.Endpoint,
+		dialer:   p.guard.Dialer(host, n),
+		handlers: map[string][]*handler{},
+		sampling: map[string]time.Duration{},
+	}, nil
 }
 
 // connect gives the client, connecting it first if needed. The caller holds
@@ -264,17 +273,24 @@ func (s *opcuaSession) release() {
 	})
 }
 
-func (p *Pool) readOPCUA(ctx context.Context, d *aid.Property) (any, error) {
-	s, err := p.opcuaSession(d)
+// opcuaClient gives the session's client for one request, connecting it
+// first if needed.
+func (p *Pool) opcuaClient(ctx context.Context, server *aid.OPCUA) (*opcua.Client, error) {
+	s, err := p.opcuaSession(server)
 	if err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	c, err := s.connect(ctx)
 	if c != nil && s.sub == nil {
 		s.release()
 	}
-	s.mu.Unlock()
+	return c, err
+}
+
+func (p *Pool) readOPCUA(ctx context.Context, d *aid.Property) (any, error) {
+	c, err := p.opcuaClient(ctx, d.OPCUA)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +314,7 @@ func (p *Pool) readOPCUA(ctx context.Context, d *aid.Property) (any, error) {
 // subscribeOPCUA monitors the node, which the server samples every
 // sampling (the plan's polling interval) and sends when it changed.
 func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling time.Duration, deliver func(any, error)) (func(), error) {
-	s, err := p.opcuaSession(d)
+	s, err := p.opcuaSession(d.OPCUA)
 	if err != nil {
 		return nil, err
 	}

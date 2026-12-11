@@ -70,6 +70,20 @@ func TestUnknownSetting(t *testing.T) {
 	}
 }
 
+// TestAdminTokenFromEnvironment: the admin token's file can be set from the
+// environment, as other scalar settings.
+func TestAdminTokenFromEnvironment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	if err := os.WriteFile(path, []byte("aas:\n  submodelRepository: http://x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATALINK_ADMIN_TOKEN_FILE", "/run/secrets/admin-token")
+	c, err := Load(path)
+	if err != nil || c.Admin.Token.File != "/run/secrets/admin-token" || c.Admin.Listen != ":8081" {
+		t.Fatalf("%+v, %v", c.Admin, err)
+	}
+}
+
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
 		"NaN writes":               "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
@@ -79,6 +93,7 @@ func TestInvalidValues(t *testing.T) {
 		"binding without origin":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
 		"unknown event source":     "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
 		"no feed interval":         "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
+		"admin token env and file": "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T, file: /f }\n",
 		"secret from env and file": "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
 	}
 	for name, text := range cases {

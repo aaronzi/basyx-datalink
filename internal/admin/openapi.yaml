@@ -1,0 +1,177 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+#
+# SPDX-License-Identifier: MIT
+
+openapi: 3.1.0
+info:
+  title: Eclipse BaSyx DataLink admin API
+  version: 0.1.0
+  description: >-
+    The first slice of DataLink's admin API: browsing an OPC UA server for
+    the properties of an AID interface. Until OIDC, every call needs the
+    static bearer token from DataLink's configuration (admin.token). Without
+    a token configured the API is off.
+  license:
+    name: MIT
+    identifier: MIT
+security:
+  - token: []
+paths:
+  /browse:
+    post:
+      summary: List the objects and variables below an OPC UA node
+      description: >-
+        Lists one level below the node, each node once, at most 1000 nodes.
+        DataLink connects through its allowlist, with security policy None
+        and an anonymous session, as for the plans. At most 4 browses run
+        at once.
+      operationId: browse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BrowseRequest'
+            example:
+              base: opc.tcp://pm-200.local:4840
+              node: ns=2;s=Device
+              browsePath: /Objects/2:Device
+      responses:
+        '200':
+          description: The nodes below the node.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrowseResponse'
+              example:
+                nodes:
+                  - nodeId: ns=2;s=Device.Temperature
+                    href: ?id=ns=2;s=Device.Temperature
+                    browseName: 2:Temperature
+                    browsePath: /Objects/2:Device/2:Temperature
+                    displayName: Temperature
+                    nodeClass: Variable
+                    dataType: Double
+                    type: number
+                    readable: true
+                    writable: false
+                truncated: false
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          description: The allowlist does not cover the server's address.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: The server has no such node.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: Too many browses run at once; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: >-
+            The server could not be reached, its name did not resolve, or it
+            refused the browse.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+  responses:
+    Error:
+      description: The request was refused.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    BrowseRequest:
+      type: object
+      required: [base]
+      properties:
+        base:
+          type: string
+          description: The base of the AID interface, an opc.tcp URL.
+        node:
+          type: string
+          description: >-
+            The node to list, as OPC UA writes node IDs (ns=2;s=Device);
+            the Objects folder (i=85) if empty. Namespace URIs (nsu=) are
+            not supported yet.
+        browsePath:
+          type: string
+          pattern: ^/
+          description: >-
+            The node's browse path, as OPC 10000-4 A.2 writes it, from which
+            the nodes get theirs. /Objects if node is empty.
+    BrowseResponse:
+      type: object
+      required: [nodes, truncated]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Node'
+        truncated:
+          type: boolean
+          description: The node has more than the 1000 nodes listed.
+    Node:
+      type: object
+      required: [nodeId, href, browseName, displayName, nodeClass]
+      properties:
+        nodeId:
+          type: string
+        href:
+          type: string
+          description: The href for the AID form, relative to the base.
+        browseName:
+          type: string
+          description: Namespace index and name, such as 2:Temperature.
+        browsePath:
+          type: string
+          description: >-
+            The node's browse path for uav_browsePath, escaped as OPC
+            10000-4 A.2 writes it; only if the request had the parent's.
+        displayName:
+          type: string
+        nodeClass:
+          type: string
+          enum: [Object, Variable]
+        dataType:
+          type: string
+          description: >-
+            The name of a variable's OPC UA data type, such as Double; its
+            node ID if the name can not be read.
+        type:
+          type: string
+          enum: [boolean, integer, number, string, array]
+          description: >-
+            The AID type DataLink reads the variable's values as; missing
+            for the data types DataLink does not read and for variables it
+            can not read.
+        readable:
+          type: boolean
+          description: The anonymous session can read the variable's value.
+        writable:
+          type: boolean
+          description: The anonymous session can write the variable's value.
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
