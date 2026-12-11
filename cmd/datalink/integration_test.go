@@ -252,10 +252,19 @@ func basyx(t *testing.T, registries, mqtt bool, provider idp) stack {
 			}
 			return nil
 		}}
-		// It refuses writes with a token as often as refuse says, as a
-		// gateway would after the token was revoked.
+		// It refuses as many writes as refuse says, and from then on every
+		// request with their tokens, as a gateway would after revoking them.
+		var mu sync.Mutex
+		revoked := map[string]bool{}
 		proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPatch && r.Header.Get("Authorization") != "" && st.refuse.Add(-1) >= 0 {
+			auth := r.Header.Get("Authorization")
+			mu.Lock()
+			if auth != "" && r.Method == http.MethodPatch && st.refuse.Add(-1) >= 0 {
+				revoked[auth] = true
+			}
+			refused := revoked[auth]
+			mu.Unlock()
+			if refused {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -566,7 +575,7 @@ events:
 			}
 		}
 		// A write refused with 401 is sent again with a new token, so the
-		// writer never sees the refusal.
+		// writer never sees the refusal; the old token stays refused.
 		n = st.tokens.Load()
 		st.refuse.Store(1)
 		voltage.Store(231)

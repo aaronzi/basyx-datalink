@@ -53,6 +53,25 @@ type OIDC struct {
 	mu       sync.Mutex
 	token    *oauth2.Token
 	fetching *fetch // nil if no token request is in flight
+	// After a failed token request, requests fail with its error until
+	// failedUntil; after a refused token, the next refusal fetches a new
+	// one only from refetchAt. Both waits double up to maxBackoff, so that
+	// a broken setup does not cost a token request per AAS request.
+	failed        error
+	failedUntil   time.Time
+	failBackoff   time.Duration
+	refetchAt     time.Time
+	refuseBackoff time.Duration
+}
+
+// Backoff after failed token requests and refused tokens.
+const (
+	minBackoff = time.Second
+	maxBackoff = time.Minute
+)
+
+func grow(d time.Duration) time.Duration {
+	return min(max(2*d, minBackoff), maxBackoff)
 }
 
 // RoundTrip sends the request, with the token if it goes to an AAS server.
@@ -63,12 +82,11 @@ func (o *OIDC) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, token, err := o.send(req)
 	// A request without a body, such as a GET, has no GetBody either.
 	replayable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
-	if err != nil || resp.StatusCode != http.StatusUnauthorized || !replayable {
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || !replayable || !o.invalidate(token) {
 		return resp, err
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	o.invalidate(token)
 	retry := req.Clone(req.Context())
 	if req.GetBody != nil {
 		if retry.Body, err = req.GetBody(); err != nil {
@@ -76,12 +94,20 @@ func (o *OIDC) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	resp, _, err = o.send(retry)
+	if err == nil && resp.StatusCode != http.StatusUnauthorized {
+		o.mu.Lock()
+		o.refuseBackoff, o.refetchAt = 0, time.Time{} // the new token works
+		o.mu.Unlock()
+	}
 	return resp, err
 }
 
 func (o *OIDC) send(req *http.Request) (*http.Response, string, error) {
 	token, err := o.Token(req.Context())
 	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close() // as the Base would have
+		}
 		return nil, "", err
 	}
 	withToken := req.Clone(req.Context())
@@ -99,6 +125,11 @@ func (o *OIDC) Token(ctx context.Context) (string, error) {
 		token := o.token.AccessToken
 		o.mu.Unlock()
 		return token, nil
+	}
+	if o.failed != nil && time.Now().Before(o.failedUntil) {
+		err := o.failed
+		o.mu.Unlock()
+		return "", err
 	}
 	f := o.fetching
 	if f == nil {
@@ -128,6 +159,10 @@ func (o *OIDC) fetch(f *fetch) {
 	o.mu.Lock()
 	if err == nil {
 		o.token, f.token = token, token.AccessToken
+		o.failed, o.failBackoff = nil, 0
+	} else {
+		o.failBackoff = grow(o.failBackoff)
+		o.failed, o.failedUntil = err, time.Now().Add(o.failBackoff)
 	}
 	f.err = err
 	o.fetching = nil
@@ -185,13 +220,22 @@ func (o *OIDC) retrieve() (*oauth2.Token, error) {
 	return token, nil
 }
 
-// invalidate drops the token after a 401, unless another request has
-// replaced it already, so that many requests refused at once fetch one new
-// token, not one each.
-func (o *OIDC) invalidate(refused string) {
+// invalidate drops the token after a 401 and tells whether to send the
+// request again. If another request has replaced the token already, the
+// request goes again with that one, so that many requests refused at once
+// fetch one new token, not one each. If the server refuses new tokens too,
+// such as with a wrong audience, it gets the refusal until refetchAt.
+func (o *OIDC) invalidate(refused string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.token != nil && o.token.AccessToken == refused {
-		o.token = nil
+	if o.token == nil || o.token.AccessToken != refused {
+		return true
 	}
+	if time.Now().Before(o.refetchAt) {
+		return false
+	}
+	o.token = nil
+	o.refuseBackoff = grow(o.refuseBackoff)
+	o.refetchAt = time.Now().Add(o.refuseBackoff)
+	return true
 }

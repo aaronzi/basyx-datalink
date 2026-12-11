@@ -301,3 +301,123 @@ func TestOIDCParameters(t *testing.T) {
 		}
 	}
 }
+
+// TestOIDCRefusedAlways: a server that refuses every token, such as after
+// a wrong audience, costs a new token only after a growing wait, not one
+// per request.
+func TestOIDCRefusedAlways(t *testing.T) {
+	tokens, issued := tokenServer(t, 3600)
+	var calls atomic.Int32
+	aas := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer aas.Close()
+	c := oidcClient(tokens, secrets.Origin(aas.URL))
+	get := func() {
+		t.Helper()
+		resp, err := c.Get(aas.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("got %s", resp.Status)
+		}
+	}
+	for range 50 {
+		get()
+	}
+	if n, m := issued.Load(), calls.Load(); n != 2 || m != 51 {
+		t.Fatalf("%d tokens and %d calls for 50 requests", n, m)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	get()
+	if n := issued.Load(); n != 3 {
+		t.Fatalf("%d tokens after the wait", n)
+	}
+}
+
+// TestOIDCFetchBackoff: after a failed token request, requests fail at
+// once with its error for a while instead of each asking again.
+func TestOIDCFetchBackoff(t *testing.T) {
+	var asked atomic.Int32
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer tokens.Close()
+	aas := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer aas.Close()
+	c := oidcClient(tokens, secrets.Origin(aas.URL))
+	for range 10 {
+		if _, err := c.Get(aas.URL); err == nil || !strings.Contains(err.Error(), "getting a token") {
+			t.Fatalf("got %v", err)
+		}
+	}
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("the token endpoint was asked %d times", n)
+	}
+}
+
+// closeCounter is a request body that counts its closes.
+type closeCounter struct {
+	io.Reader
+	closed *atomic.Int32
+}
+
+func (c closeCounter) Close() error {
+	c.closed.Add(1)
+	return nil
+}
+
+// TestOIDCClosesBody: a request that fails for want of a token has its body
+// closed, as http.Client expects of a transport.
+func TestOIDCClosesBody(t *testing.T) {
+	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer tokens.Close()
+	aas := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer aas.Close()
+	var closed atomic.Int32
+	req, _ := http.NewRequest(http.MethodPost, aas.URL, closeCounter{strings.NewReader("v"), &closed})
+	if _, err := oidcClient(tokens, secrets.Origin(aas.URL)).Transport.RoundTrip(req); err == nil {
+		t.Fatal("no error")
+	}
+	if n := closed.Load(); n != 1 {
+		t.Fatalf("closed %d times", n)
+	}
+}
+
+// TestOIDCRevokedAgain: once a new token works, the next revocation gets a
+// new token at once again.
+func TestOIDCRevokedAgain(t *testing.T) {
+	tokens, issued := tokenServer(t, 3600)
+	revoked := map[string]bool{"Bearer t1": true}
+	var mu sync.Mutex
+	aas := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if revoked[r.Header.Get("Authorization")] {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	defer aas.Close()
+	c := oidcClient(tokens, secrets.Origin(aas.URL))
+	for i, want := range []string{"t2 after t1", "t2 again", "t3 after t2"} {
+		if i == 2 {
+			mu.Lock()
+			revoked["Bearer t2"] = true
+			mu.Unlock()
+		}
+		resp, err := c.Get(aas.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %s after %d tokens", want, resp.Status, issued.Load())
+		}
+	}
+}

@@ -14,9 +14,13 @@ SPDX-License-Identifier: MIT
   (Auth0) or `resource` (ADFS, RFC 8707). The client authenticates with
   `client_secret_basic`, or instead of the secret with `clientKey`, a key
   that signs an assertion (`private_key_jwt`), with `keyId` and, for
-  Keycloak 26, `assertionAudience` set to the issuer. DataLink sends the
-  token only to the origins of the configured registries, repository, event
-  feed and `aas.origins`, and fetches a new token after a 401.
+  Keycloak 26, `assertionAudience` set to the issuer. Register the client
+  at the identity provider for the method you use; an Auth0 application
+  may default to `client_secret_post`, which DataLink does not send.
+  Keycloak and Ory Hydra are tested. DataLink sends the token only to the
+  origins of the configured registries, repository, event feed and
+  `aas.origins`, and fetches a new token after a 401, with a growing wait
+  if the new one is refused too.
 * Send a polled request once per tick for all sources that share it. Sources
   with the same endpoint, form, credential and interval, such as several
   mappings that read the same HTTP resource or Modbus registers, now cause

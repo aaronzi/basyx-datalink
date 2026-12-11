@@ -862,7 +862,10 @@ Hydra, Microsoft Entra ID, Okta, Auth0 or ADFS; `scopes`, `audience` and
 `resource` cover what some of them ask for in the token request. The client
 authenticates with a secret (`client_secret_basic`) or with a key that
 signs an assertion (`private_key_jwt`, RFC 7523), an RSA key with RS256 or
-a P-256 key with ES256. The assertion's audience is the token endpoint, as
+a P-256 key with ES256, and must be registered at the provider for that
+method: Okta and Hydra refuse another, and an Auth0 application may
+default to `client_secret_post`, which DataLink does not send. Keycloak
+and Hydra are tested; the others follow from their documentation. The assertion's audience is the token endpoint, as
 RFC 7523 says and Okta and Entra ID expect, or `assertionAudience`, such as
 the issuer for Keycloak 26, which follows the update of RFC 7523. Entra ID
 identifies a certificate by its thumbprint (`x5t`) rather than a `kid`,
@@ -871,7 +874,12 @@ from `golang.org/x/oauth2/clientcredentials`, in a transport that follows
 the recipe of the AAS client's design: it sends the token only to the AAS
 origins, fetches a new one shortly before the old one expires, and fetches
 one more and repeats the request once after a 401, since the identity
-provider may revoke a token at any time. Requests share one token request
+provider may revoke a token at any time. If the new token is refused too,
+as with a wrong audience, further refusals reach the caller and a new
+token is fetched only after a wait of one second, doubling up to a minute
+until a token works; after a failed token request, requests fail with its
+error for the same kind of wait. So a broken setup does not cost a token
+request per AAS request. Requests share one token request
 at a time, and each waits for it no longer than its own deadline, so a
 stalled identity provider does not hold up requests past theirs. The client
 secret goes in the `Authorization` header only (`client_secret_basic`), and
