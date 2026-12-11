@@ -211,6 +211,12 @@ func TestRegistries(t *testing.T) {
 		t.Error("an endpoint was called without a descriptor")
 	}
 
+	// A listing forgets the verified endpoints of submodels it does not see.
+	f.shells, f.submodels = []any{}, []any{}
+	if _, err := r.List(ctx); err != nil || len(r.verified) != 0 {
+		t.Errorf("verified after an empty listing: %v, %v", r.verified, err)
+	}
+
 	// Without a submodel registry, a submodel no listing saw is not found.
 	onlyAAS := &Registries{AAS: client.Server{BaseURL: srv.URL}, Origins: []string{srv.URL}}
 	if _, err := onlyAAS.Get(ctx, aimc, false); !errors.Is(err, ErrNotRegistered) {

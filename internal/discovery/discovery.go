@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
@@ -64,7 +65,9 @@ func Plans(ctx context.Context, aas aasclient.Submodels, options plan.Options) (
 		}
 	}
 	for _, id := range old {
-		byAIMC[id] = []plan.Plan{unsupported(id)}
+		if !slices.Contains(ids, id) { // else read above, and its own semantic ID counted
+			byAIMC[id] = []plan.Plan{unsupported(id)}
+		}
 	}
 	if unreadable.AIMCs != nil {
 		return byAIMC, unreadable

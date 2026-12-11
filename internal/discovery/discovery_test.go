@@ -246,9 +246,9 @@ func TestPlansThroughRegistries(t *testing.T) {
 	redirect := httptest.NewServer(http.RedirectHandler("http://other.example/sm", http.StatusFound))
 	t.Cleanup(redirect.Close)
 	partly := registries(repository(t, nil), false, true)
-	descriptor := func(id, href string) map[string]any {
+	descriptor := func(id, href string, semanticID ...string) map[string]any {
 		return map[string]any{"id": id, "semanticId": map[string]any{"type": "ExternalReference",
-			"keys": []any{map[string]any{"type": "GlobalReference", "value": aimc.SemanticID}}},
+			"keys": []any{map[string]any{"type": "GlobalReference", "value": append(semanticID, aimc.SemanticID)[0]}}},
 			"endpoints": []any{map[string]any{"interface": "SUBMODEL-3.2", "protocolInformation": map[string]any{"href": href}}}}
 	}
 	shells := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -257,6 +257,8 @@ func TestPlansThroughRegistries(t *testing.T) {
 			descriptor("urn:x:dead", dead.URL+"/sm"),
 			descriptor("urn:x:redirect", redirect.URL+"/sm"),
 			descriptor(sinkSubmodel, partly.Submodel.BaseURL+"/submodels/"+base64.RawURLEncoding.EncodeToString([]byte(sinkSubmodel))),
+			// A stale descriptor of the AIMC 2.0 with the semantic ID of 1.0.
+			descriptor("urn:studio:test:sm:asset-interfaces:aimc", "http://unused.example", aimc.SemanticID10),
 		}}}, "paging_metadata": map[string]any{}})
 	}))
 	t.Cleanup(shells.Close)

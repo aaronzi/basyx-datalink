@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -203,6 +204,7 @@ func (r *Registries) List(ctx context.Context, semanticIDs ...string) (map[strin
 	}
 	r.mu.Lock()
 	r.endpoints = endpoints
+	maps.DeleteFunc(r.verified, func(id, _ string) bool { _, ok := endpoints[id]; return !ok })
 	r.mu.Unlock()
 	return out, nil
 }
