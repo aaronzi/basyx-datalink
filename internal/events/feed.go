@@ -31,7 +31,7 @@ type Event struct {
 	ID         string
 	Type       string
 	Subject    string // the submodel ID
-	SemanticID string // the first key of the submodel's semantic ID, or ""
+	SemanticID string // the last key of the submodel's semantic ID, as BaSyx Go sends it, or ""
 }
 
 // Feed polls the event feed of BaSyx Go (GET /events).
@@ -66,16 +66,23 @@ func (f *Feed) Run(ctx context.Context, start time.Time, deliver func(Event), lo
 		}
 		var status *statusError
 		switch {
-		case errors.As(err, &status) && status.code == http.StatusBadRequest && lastID != "":
+		case errors.As(err, &status) && status.code == http.StatusBadRequest && lastID != "" && cursor == "":
 			// The checkpoint is unknown or expired: start again from now and
-			// let a full discovery cover what is missing.
+			// let a full discovery cover what is missing. A rejected cursor
+			// is only dropped below; lastID still holds the position.
 			f.Log.Warn("event feed lost its position; running a full discovery", "error", err)
 			since, lastID, cursor = time.Now().Add(-overlap), "", ""
 			lost()
 			continue
 		case err != nil:
-			if err.Error() != failing {
-				failing = err.Error()
+			// Warn once per kind of failure: error bodies of BaSyx Go carry
+			// a timestamp, so their text differs on every poll.
+			kind := err.Error()
+			if status != nil {
+				kind = fmt.Sprint("status ", status.code)
+			}
+			if kind != failing {
+				failing = kind
 				f.Log.Warn("reading the event feed failed", "url", f.URL, "error", err, "retry", f.Interval.String())
 			}
 			cursor = ""

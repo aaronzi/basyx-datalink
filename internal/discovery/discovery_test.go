@@ -37,6 +37,9 @@ const closeConnection = -1
 // blobReads counts the reads with Blob values per submodel ID.
 var blobReads = map[string]int{}
 
+// reads counts the reads of each submodel.
+var reads = map[string]int{}
+
 // repository serves the submodels of Studio's PM-200 demo. status gives a
 // status code to answer instead for a submodel ID.
 func repository(t *testing.T, status map[string]int) client.Server {
@@ -83,6 +86,7 @@ func edited(t *testing.T, status map[string]int, change map[string]func(map[stri
 			return
 		}
 		id := decode(strings.TrimPrefix(r.URL.Path, "/submodels/"))
+		reads[id]++
 		if r.URL.Query().Get("extent") == "withBlobValue" {
 			blobReads[id]++
 		}
@@ -219,6 +223,17 @@ func TestRateLimitIsAnOutage(t *testing.T) {
 func TestBrokenConnectionIsAnOutage(t *testing.T) {
 	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: closeConnection}), options)); err == nil {
 		t.Fatal("a broken connection made the plans invalid")
+	}
+}
+
+func TestNoReadsAfterAnOutage(t *testing.T) {
+	clear(reads)
+	const aid = "urn:studio:test:sm:asset-interfaces:aid"
+	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{aid: http.StatusServiceUnavailable}), options)); err == nil {
+		t.Fatal("no error")
+	}
+	if reads[aid] != 1 || reads[sinkSubmodel] != 0 {
+		t.Fatalf("reads after the AID failed: %v", reads)
 	}
 }
 

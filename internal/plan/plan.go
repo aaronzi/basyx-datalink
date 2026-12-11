@@ -45,8 +45,9 @@ type Plan struct {
 	// part of a plan, so their submodels are left out.
 	Reads []string
 	// Uses are the submodels of the AAS sources and sinks that resolved.
-	// Only their creation or deletion changes the plan; an update is most
-	// often DataLink's own write.
+	// Only their creation and deletion are followed, since an update is
+	// most often DataLink's own write. A change in place, such as a deleted
+	// or renamed element or a new value type, waits for the resync.
 	Uses []string
 }
 

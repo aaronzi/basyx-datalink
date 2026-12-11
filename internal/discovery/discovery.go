@@ -109,6 +109,9 @@ func (r *reader) get(id string) (types.ISubmodel, error) {
 	if sm, ok := r.cache[id]; ok {
 		return sm, nil
 	}
+	if r.down != nil {
+		return nil, r.down // no more requests to a repository that is down
+	}
 	if err, ok := r.failed[id]; ok {
 		return nil, err
 	}

@@ -7,6 +7,7 @@ package reconfig
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -39,9 +40,13 @@ func (f *fake) plans(id string) []plan.Plan {
 		Reads: append([]string{id}, f.reads[id]...), Uses: f.uses[id]}}
 }
 
-func (f *fake) All(_ context.Context) (map[string][]plan.Plan, error) {
+func (f *fake) All(ctx context.Context) (map[string][]plan.Plan, error) {
 	if f.block != nil {
-		<-f.block
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -258,6 +263,26 @@ func TestEventsDuringDiscoveryWait(t *testing.T) {
 	}
 }
 
+func TestNoEventsBeforeTheFirstDiscovery(t *testing.T) {
+	f := newFake()
+	f.down = true
+	h := start(t, f)
+	h.waitAll(1)
+	h.in <- events.Event{ID: "1", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	time.Sleep(50 * time.Millisecond)
+	if _, one := h.calls(); len(one) != 0 {
+		t.Fatalf("an event was applied before a discovery: %v", one)
+	}
+	f.mu.Lock()
+	f.down = false
+	f.mu.Unlock()
+	h.lost <- struct{}{}
+	h.wait(2)
+	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a"}) {
+		t.Fatalf("recompiled %v", one)
+	}
+}
+
 func TestFailedRecompileRunsADiscovery(t *testing.T) {
 	f := newFake()
 	h := start(t, f)
@@ -325,5 +350,52 @@ func TestResyncAndRetry(t *testing.T) {
 	h.waitAll(len(all) + 1)
 	if got := h.wait(2); !slices.Equal(got, []string{"urn:aimc:a@1", "urn:aimc:b@2"}) {
 		t.Fatalf("after the resync %v", got)
+	}
+}
+
+func TestUpdateOfAUsedSubmodelRecompilesNoReader(t *testing.T) {
+	f := newFake()
+	// b has an unresolved target in the submodel that a writes to.
+	f.reads["urn:aimc:b"] = append(f.reads["urn:aimc:b"], "urn:operational-data")
+	h := start(t, f)
+	h.wait(1)
+	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: "urn:operational-data"}
+	h.quiet(1)
+	h.in <- events.Event{ID: "2", Type: events.SubmodelDeleted, Subject: "urn:operational-data"}
+	h.wait(2)
+	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a", "urn:aimc:b"}) {
+		t.Fatalf("recompiled %v", one)
+	}
+}
+
+func TestRecompileStopsAtAnOutage(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	f.mu.Lock()
+	f.down = true
+	f.mu.Unlock()
+	h.in <- events.Event{ID: "1", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}
+	h.in <- events.Event{ID: "2", Subject: "urn:aimc:b", SemanticID: aimc.SemanticID}
+	h.waitAll(2)
+	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a"}) {
+		t.Fatalf("recompiled %v, want only the first", one)
+	}
+}
+
+func TestConcernsAIMC10(t *testing.T) {
+	l := &Loop{readers: map[string][]string{}, users: map[string][]string{}}
+	if got := l.concerns(events.Event{Subject: "urn:x", SemanticID: aimc.SemanticID10}); !slices.Equal(got, []string{"urn:x"}) {
+		t.Fatalf("an AIMC 1.0 concerns %v", got)
+	}
+}
+
+func TestSeenForgetsTheOldest(t *testing.T) {
+	s := seen{ids: map[string]bool{}}
+	for i := range seenMax + 1 {
+		s.add(fmt.Sprint(i))
+	}
+	if len(s.ids) != seenMax || s.ids["0"] || !s.ids["1"] {
+		t.Fatalf("%d IDs remembered, oldest kept %v", len(s.ids), s.ids["0"])
 	}
 }

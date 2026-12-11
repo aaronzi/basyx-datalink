@@ -7,11 +7,13 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -160,22 +162,75 @@ func TestFeedFirstRequestRejected(t *testing.T) {
 
 func TestFeedEndlessCursor(t *testing.T) {
 	var mu sync.Mutex
-	var cursors []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
-		cursors = append(cursors, r.URL.Query().Get("cursor"))
+		requests++
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"records":[],"cursor":"same"}`)
 	}))
 	t.Cleanup(srv.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	f := &Feed{URL: srv.URL + "/", Interval: time.Hour, Client: srv.Client(),
+	f := &Feed{URL: srv.URL + "/", Interval: 50 * time.Millisecond, Client: srv.Client(),
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	f.Run(ctx, time.Now(), func(Event) {}, func() {})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(cursors) != maxPages+1 {
-		t.Fatalf("%d requests in one poll, want %d", len(cursors), maxPages+1)
+	// Each poll reads maxPages+1 pages, and every poll does so again.
+	if polls := 400/50 + 1; requests < 2*(maxPages+1) || requests > polls*(maxPages+1) {
+		t.Fatalf("%d requests in 400ms, want %d to %d", requests, 2*(maxPages+1), polls*(maxPages+1))
 	}
+}
+
+func TestFeedCursorRejected(t *testing.T) {
+	// A cursor the server rejects is dropped; the feed resumes after the
+	// last event without a full discovery.
+	s := &feedServer{pages: []any{
+		map[string]any{"records": []any{rec("e1", "urn:a", "")}, "cursor": "c1"},
+		http.StatusBadRequest,
+		map[string]any{"records": []any{rec("e2", "urn:a", "")}},
+	}}
+	got, lost := run(t, s, 2)
+	if len(got) != 2 || lost != 0 {
+		t.Fatalf("got %+v, lost %d, want 2 events and no loss", got, lost)
+	}
+	if q := s.query(2); q.Get("lastEventId") != "e1" || q.Get("cursor") != "" {
+		t.Errorf("query after the rejected cursor %v, want lastEventId e1", q)
+	}
+}
+
+func TestFeedWarnsOncePerFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		// Like BaSyx Go, with a timestamp that differs on every answer.
+		_, _ = fmt.Fprintf(w, `{"messages":[{"code":"500","timestamp":"%s"}]}`, time.Now().Format(time.RFC3339Nano))
+	}))
+	t.Cleanup(srv.Close)
+	var out syncBuffer
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	f := &Feed{URL: srv.URL + "/", Interval: 10 * time.Millisecond, Client: srv.Client(),
+		Log: slog.New(slog.NewTextHandler(&out, nil))}
+	f.Run(ctx, time.Now(), func(Event) {}, func() {})
+	if n := strings.Count(out.String(), "reading the event feed failed"); n != 1 {
+		t.Fatalf("%d warnings, want 1:\n%s", n, out.String())
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

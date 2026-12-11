@@ -551,11 +551,12 @@ submodel is created, updated or deleted. The event source is one of:
   `events.feed.interval`, filtered with
   `rsql:event.type=in=(io.admin-shell.submodel.created.v1,…)`, following the
   `cursor` of each page, at most 100 pages per poll, and resuming with
-  `lastEventId`. The `COMPACT`
-  presentation is enough: it carries the submodel's semantic ID. BaSyx Go
-  serves the feed only with `BASYX_EVENTING_FEED_ENABLED=true`. When the
-  feed answers 400 to a `lastEventId`, such as after the event expired,
-  DataLink starts again from the current time and runs a full discovery.
+  `lastEventId`. The `COMPACT` presentation is enough: it carries the last
+  key of the submodel's semantic ID. BaSyx Go serves the feed only with
+  `BASYX_EVENTING_FEED_ENABLED=true`. When the feed answers 400 to a
+  `lastEventId`, such as after the event expired, DataLink starts again
+  from the current time and runs a full discovery. A rejected cursor is
+  dropped, and the next poll resumes with `lastEventId`.
 * `mqtt`, `amqp`, `kafka`: subscriptions to BaSyx Go's topics, such as
   `basyx/submodelrepository/submodel/+` with the configured prefix.
 * `none`: only the periodic resync.
@@ -586,13 +587,16 @@ creating the missing element or submodel makes the plan valid. The
 submodels of AAS sources and sinks that resolve are in a second index,
 which only the creation and deletion of a submodel consult: their values
 are not part of a plan, and updates to them are most often DataLink's own
-writes.
+writes. An update of such a submodel recompiles no plan, also not one that
+reads it because a target in it could not be resolved: that plan would be
+recompiled on every own write. Fixing such a target takes effect at the
+next resync.
 
 * An event for a submodel with the AIMC semantic ID recompiles that AIMC.
   A deleted AIMC stops its plans, and so does an AIMC whose semantic ID
   changed.
 * An event for a submodel in the index recompiles the AIMCs whose plans
-  depend on it.
+  depend on it, except an update of a submodel in the second index.
 * A created or deleted submodel in the second index recompiles the AIMCs
   whose plans use it, such as after a sink submodel was deleted.
 * An event for a shell rediscovers that shell's submodels (an AIMC can be
@@ -601,8 +605,9 @@ writes.
 
 Events are collected for 500 ms after the first one and applied together,
 each AIMC recompiled once, since one save in Studio can produce several.
-If the repository can not be read for a recompile, the running plans stay
-and a full discovery follows, retried with backoff.
+If the repository can not be read for a recompile, the running plans stay,
+the remaining AIMCs are left out, and a full discovery follows, retried
+with backoff.
 
 After recompiling, the supervisor compares fingerprints. Plans whose
 fingerprint is unchanged keep running. Plans with a new fingerprint start,
@@ -612,16 +617,16 @@ plan uses any more.
 ### DataLink's Own Writes
 
 DataLink's value writes produce `submodel.updated` events for the sink
-submodels. Updates of sink submodels recompile nothing unless a sink could
-not be resolved, so own writes never restart a plan,
-without DataLink having to recognise its own events. Even a recompile
+submodels. Updates of sink submodels recompile nothing, so own writes never
+restart a plan, without DataLink having to recognise its own events. Even a recompile
 would yield the same fingerprints, because values are not part of a
 fingerprint.
 
 An AAS source in a sink submodel of another plan is the one case where an
 own write matters: the value changed, and the reading plan should see it.
-It does, through polling of the AAS source. A change to the definition of a
-sink in place, such as its value type, is picked up at the next resync.
+It does, through polling of the AAS source. A change in place to an AAS
+source or a sink, such as a deleted or renamed element or a new value
+type, is picked up at the next resync.
 
 ## Errors and Status
 

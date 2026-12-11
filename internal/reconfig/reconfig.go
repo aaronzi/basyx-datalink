@@ -106,12 +106,17 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 
 // concerns gives the AIMCs to recompile for an event: the submodel itself if
 // it is or was an AIMC, the AIMCs whose plans read it, and on creation or
-// deletion the AIMCs whose plans use it. Updates of the sink submodels that
-// DataLink writes to concern none.
+// deletion the AIMCs whose plans use it. Updates of a submodel that a plan
+// uses concern no reader either: they are most often DataLink's own writes,
+// and would recompile a plan with an unresolved target on every poll. Such
+// a plan is fixed at the resync.
 func (l *Loop) concerns(e events.Event) []string {
-	ids := slices.Clone(l.readers[e.Subject])
+	var ids []string
 	if e.Type == events.SubmodelCreated || e.Type == events.SubmodelDeleted {
 		ids = append(ids, l.users[e.Subject]...)
+	}
+	if e.Type != events.SubmodelUpdated || len(l.users[e.Subject]) == 0 {
+		ids = append(ids, l.readers[e.Subject]...)
 	}
 	if e.SemanticID == aimc.SemanticID || e.SemanticID == aimc.SemanticID10 {
 		ids = append(ids, e.Subject)
@@ -149,7 +154,7 @@ func (l *Loop) recompile(ctx context.Context, ids map[string]bool) bool {
 				l.Log.Warn("recompiling an AIMC failed", "aimc", id, "error", err)
 			}
 			ok = false
-			continue
+			break // the full discovery that follows covers the rest
 		}
 		l.Log.Debug("recompiled an AIMC after an event", "aimc", id, "plans", len(plans))
 		if plans == nil {
