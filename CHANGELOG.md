@@ -8,6 +8,16 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Follow BaSyx Go's events over AMQP 1.0 or Kafka. Set `events.source` to
+  `amqp`, with `events.amqp.broker`, `address` (a queue of DataLink's own,
+  bound to the exchange BaSyx Go publishes to), and optionally `hostName`,
+  `username` and `password`; or to `kafka`, with `events.kafka.brokers`,
+  `topic` (`basyx.events` by default), and optionally `tls`, `sasl` (`PLAIN`,
+  `SCRAM-SHA-256` or `SCRAM-SHA-512`), `username` and `password`. DataLink
+  reads all partitions of the topic without a consumer group.
+* Trust a broker's own CA: `events.mqtt.ca`, `events.amqp.ca` and
+  `events.kafka.ca` name a PEM file whose CAs DataLink trusts instead of the
+  system's.
 * Authenticate to the AAS servers with OIDC client credentials. Set
   `aas.auth.oidc` with `tokenUrl`, `clientId`, `clientSecret` (`env` or
   `file`) and, if the identity provider needs them, `scopes`, `audience`

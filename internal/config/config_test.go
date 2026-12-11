@@ -88,6 +88,37 @@ func TestMQTTDefaults(t *testing.T) {
 	}
 }
 
+func TestBrokerDefaults(t *testing.T) {
+	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://basyx:5004")
+	t.Setenv("DATALINK_EVENTS_SOURCE", "amqp")
+	t.Setenv("DATALINK_EVENTS_AMQP_ADDRESS", "/queues/datalink.events")
+	for broker, want := range map[string]string{
+		"amqp://broker":       "amqp://broker:5672",
+		"amqps://broker":      "amqps://broker:5671",
+		"amqps://broker:5000": "amqps://broker:5000",
+	} {
+		t.Setenv("DATALINK_EVENTS_AMQP_BROKER", broker)
+		if c, err := Load(""); err != nil || c.Events.AMQP.Broker != want {
+			t.Fatalf("%s: got %+v, %v", broker, c.Events.AMQP, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	text := "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k1:9092\", \"k2:9093\"]\n" +
+		"    sasl: SCRAM-SHA-512\n    username: { env: U }\n    password: { file: /p }\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATALINK_EVENTS_SOURCE", "kafka")
+	t.Setenv("DATALINK_EVENTS_KAFKA_TLS", "true")
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := c.Events.Kafka; k.Topic != "basyx.events" || len(k.Brokers) != 2 || k.SASL != "SCRAM-SHA-512" || !k.TLS {
+		t.Fatalf("got %+v", k)
+	}
+}
+
 func TestUnknownSetting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
 	if err := os.WriteFile(path, []byte("aas:\n  submodelRepositroy: http://x\n"), 0o600); err != nil {
@@ -166,7 +197,26 @@ func TestInvalidValues(t *testing.T) {
 		"origin without a scheme":     "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
 		"origin with a path":          "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
 		"binding without origin":      "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
-		"unknown event source":        "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
+		"unknown event source":        "aas:\n  submodelRepository: http://x\nevents:\n  source: nats\n",
+		"amqp without broker":         "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    address: /queues/q\n",
+		"amqp without address":        "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n",
+		"amqp broker over http":       "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: http://b\n    address: /queues/q\n",
+		"amqp broker with a path":     "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b/x\n    address: /queues/q\n",
+		"amqp broker with user":       "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://u:p@b\n    address: /queues/q\n",
+		"amqp user without password":  "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n    address: /queues/q\n    username: { env: U }\n",
+		"amqp password without user":  "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n    address: /queues/q\n    password: { env: P }\n",
+		"kafka without brokers":       "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n",
+		"kafka broker with scheme":    "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"kafka://k:9092\"]\n",
+		"kafka broker without port":   "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [k]\n",
+		"kafka broker with text port": "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:abc\"]\n",
+		"kafka broker port too high":  "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:65536\"]\n",
+		"kafka empty topic":           "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    topic: \"\"\n",
+		"kafka unknown sasl":          "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    sasl: GSSAPI\n    username: { env: U }\n    password: { env: P }\n",
+		"kafka sasl without password": "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    sasl: PLAIN\n    username: { env: U }\n",
+		"kafka user without sasl":     "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    username: { env: U }\n    password: { env: P }\n",
+		"kafka ca without tls":        "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    ca: /ca.pem\n",
+		"amqp ca without amqps":       "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n    address: /queues/q\n    ca: /ca.pem\n",
+		"mqtt ca without tls":         "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    ca: /ca.pem\n",
 		"mqtt without broker":         "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n",
 		"mqtt broker over http":       "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: http://b:1883\n",
 		"mqtt broker with a path":     "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b:1883/x\n",

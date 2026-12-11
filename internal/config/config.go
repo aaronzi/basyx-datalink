@@ -73,7 +73,7 @@ type Config struct {
 	Credentials []secrets.Binding `yaml:"credentials"`
 
 	Events struct {
-		Source string `yaml:"source"` // feed, mqtt or none
+		Source string `yaml:"source"` // feed, mqtt, amqp, kafka or none
 		Feed   struct {
 			// URL is the API base of the BaSyx Go service whose event feed
 			// is read; aas.submodelRepository if empty, and required with
@@ -87,9 +87,31 @@ type Config struct {
 			Broker      string         `yaml:"broker"`      // mqtt://host:1883, or mqtts:// or tls:// with 8883 by default
 			TopicPrefix string         `yaml:"topicPrefix"` // BASYX_EVENTING_TOPIC_PREFIX, basyx by default
 			ClientID    string         `yaml:"clientId"`    // datalink- and a random suffix if empty
+			CA          string         `yaml:"ca"`          // PEM file of the CAs to trust instead of the system's
 			Username    secrets.Secret `yaml:"username"`
 			Password    secrets.Secret `yaml:"password"`
 		} `yaml:"mqtt"`
+		// AMQP is the broker BaSyx Go publishes its events to
+		// (BASYX_EVENTING_SINKS=amqp), with a queue of DataLink's own.
+		AMQP struct {
+			Broker   string         `yaml:"broker"`   // amqp://host:5672, or amqps:// with 5671 by default
+			Address  string         `yaml:"address"`  // the queue, such as /queues/datalink.events
+			HostName string         `yaml:"hostName"` // such as vhost:basyx; the broker's host if empty
+			CA       string         `yaml:"ca"`       // PEM file of the CAs to trust instead of the system's
+			Username secrets.Secret `yaml:"username"`
+			Password secrets.Secret `yaml:"password"`
+		} `yaml:"amqp"`
+		// Kafka is the cluster BaSyx Go publishes its events to
+		// (BASYX_EVENTING_SINKS=kafka).
+		Kafka struct {
+			Brokers  []string       `yaml:"brokers"` // host:port
+			Topic    string         `yaml:"topic"`   // basyx.events by default
+			TLS      bool           `yaml:"tls"`
+			CA       string         `yaml:"ca"`   // PEM file of the CAs to trust instead of the system's; needs tls
+			SASL     string         `yaml:"sasl"` // PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512; none if empty
+			Username secrets.Secret `yaml:"username"`
+			Password secrets.Secret `yaml:"password"`
+		} `yaml:"kafka"`
 		Resync time.Duration `yaml:"resync"`
 	} `yaml:"events"`
 
@@ -117,6 +139,7 @@ func Load(path string) (*Config, error) {
 	c.Events.Source = "none"
 	c.Events.Feed.Interval = 2 * time.Second
 	c.Events.MQTT.TopicPrefix = "basyx"
+	c.Events.Kafka.Topic = "basyx.events"
 	c.Events.Resync = 10 * time.Minute
 	c.Admin.Listen = ":8081"
 	c.Lua.Timeout = 100 * time.Millisecond
@@ -219,8 +242,59 @@ func (c *Config) check() error {
 		if m.Username.Env != "" && m.Username.File != "" || m.Password.Env != "" && m.Password.File != "" {
 			problems = append(problems, "events.mqtt.username and password need either env or file, not both")
 		}
+		if m.CA != "" && !strings.HasPrefix(m.Broker, "mqtts:") && !strings.HasPrefix(m.Broker, "tls:") {
+			problems = append(problems, "events.mqtt.ca needs mqtts:// or tls://")
+		}
+	case "amqp":
+		a := &c.Events.AMQP
+		u, err := url.Parse(a.Broker)
+		port := ""
+		if err == nil {
+			port = u.Port()
+		}
+		if n, perr := strconv.Atoi(port); err != nil || u.Scheme != "amqp" && u.Scheme != "amqps" || u.Hostname() == "" ||
+			u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || port != "" && (perr != nil || n < 1 || n > 65535) {
+			problems = append(problems, "events.amqp.broker must be amqp://host[:port], or amqps:// for TLS")
+		} else if port == "" {
+			port = "5671"
+			if u.Scheme == "amqp" {
+				port = "5672"
+			}
+			a.Broker = (&url.URL{Scheme: u.Scheme, Host: net.JoinHostPort(u.Hostname(), port)}).String()
+		}
+		if a.Address == "" {
+			problems = append(problems, "events.amqp.address is required, such as /queues/datalink.events")
+		}
+		problems = append(problems, credentialProblems("events.amqp", a.Username, a.Password, a.Username != (secrets.Secret{}) || a.Password != (secrets.Secret{}))...)
+		if a.CA != "" && !strings.HasPrefix(a.Broker, "amqps:") {
+			problems = append(problems, "events.amqp.ca needs amqps://")
+		}
+	case "kafka":
+		k := &c.Events.Kafka
+		if len(k.Brokers) == 0 {
+			problems = append(problems, "events.kafka.brokers is required")
+		}
+		for _, b := range k.Brokers {
+			host, port, err := net.SplitHostPort(b)
+			if n, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || n < 1 || n > 65535 {
+				problems = append(problems, fmt.Sprintf("events.kafka.brokers: %q is not host:port", b))
+			}
+		}
+		if k.Topic == "" {
+			problems = append(problems, "events.kafka.topic must not be empty")
+		}
+		if !slices.Contains([]string{"", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"}, k.SASL) {
+			problems = append(problems, "events.kafka.sasl must be PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512")
+		}
+		problems = append(problems, credentialProblems("events.kafka", k.Username, k.Password, k.SASL != "")...)
+		if k.SASL == "" && (k.Username != (secrets.Secret{}) || k.Password != (secrets.Secret{})) {
+			problems = append(problems, "events.kafka.username and password need events.kafka.sasl")
+		}
+		if k.CA != "" && !k.TLS {
+			problems = append(problems, "events.kafka.ca needs events.kafka.tls")
+		}
 	default:
-		problems = append(problems, fmt.Sprintf("events.source %q is not supported yet; use feed, mqtt or none", c.Events.Source))
+		problems = append(problems, fmt.Sprintf("events.source %q is not supported; use feed, mqtt, amqp, kafka or none", c.Events.Source))
 	}
 	if c.Polling.Minimum <= 0 || c.Polling.Default < c.Polling.Minimum {
 		problems = append(problems, "polling.minimum must be positive and not above polling.default")
@@ -287,6 +361,11 @@ func applyEnv(v reflect.Value, prefix string) error {
 			if n, err = strconv.Atoi(text); err == nil {
 				value.SetInt(int64(n))
 			}
+		case bool:
+			var b bool
+			if b, err = strconv.ParseBool(text); err == nil {
+				value.SetBool(b)
+			}
 		case float64:
 			var f float64
 			if f, err = strconv.ParseFloat(text, 64); err == nil {
@@ -300,4 +379,18 @@ func applyEnv(v reflect.Value, prefix string) error {
 		}
 	}
 	return nil
+}
+
+// credentialProblems checks a user name and password that are used
+// together: both set if needed, each from either env or file.
+func credentialProblems(section string, user, password secrets.Secret, needed bool) []string {
+	set := func(s secrets.Secret) bool { return s.Env != "" || s.File != "" }
+	var problems []string
+	if user.Env != "" && user.File != "" || password.Env != "" && password.File != "" {
+		problems = append(problems, section+".username and password need either env or file, not both")
+	}
+	if needed && (!set(user) || !set(password)) {
+		problems = append(problems, section+".username and password are both required")
+	}
+	return problems
 }

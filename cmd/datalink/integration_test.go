@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -19,12 +20,15 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,7 +38,10 @@ import (
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse-aascw/aas-client3.2-golang/submodelrepository"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+	"github.com/moby/moby/api/types/container"
+	dockernet "github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -55,11 +62,12 @@ const (
 // With registries, the environment registers its shells and submodels in
 // its registries, and the URL is a proxy to it whose address the endpoints
 // of the descriptors have: Docker picks the port on the host only at the
-// start. With mqtt, it also publishes its events to a Mosquitto, whose
-// address is in the result. With an identity provider, BaSyx Go accepts
+// start. With a broker (mqtt, amqp or kafka), it also publishes its events
+// to a Mosquitto, a RabbitMQ or a Kafka, and the result has the events
+// section for DataLink. With an identity provider, BaSyx Go accepts
 // only its tokens, with ABAC rules that let DataLink's client do
 // everything, and the result has the aas.auth section for DataLink.
-func basyx(t *testing.T, registries, mqtt bool, provider idp) stack {
+func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	t.Helper()
 	ctx := context.Background()
 	nw, err := network.New(ctx)
@@ -96,22 +104,22 @@ func basyx(t *testing.T, registries, mqtt bool, provider idp) stack {
 	}
 	var files []testcontainers.ContainerFile
 	st := stack{tokens: &atomic.Int32{}, refuse: &atomic.Int32{}, rejected: &atomic.Int32{}}
-	if provider != noProvider {
-		dir := t.TempDir()
-		write := func(name string, v any) string {
-			b, ok := v.([]byte)
-			if !ok {
-				var err error
-				if b, err = json.Marshal(v); err != nil {
-					t.Fatal(err)
-				}
-			}
-			path := filepath.Join(dir, name)
-			if err := os.WriteFile(path, b, 0o644); err != nil {
+	dir := t.TempDir()
+	write := func(name string, v any) string {
+		b, ok := v.([]byte)
+		if !ok {
+			var err error
+			if b, err = json.Marshal(v); err != nil {
 				t.Fatal(err)
 			}
-			return path
 		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	if provider != noProvider {
 		var endpoint, issuer, tokenPath string
 		var formula map[string]any
 		switch provider {
@@ -221,24 +229,151 @@ func basyx(t *testing.T, registries, mqtt bool, provider idp) stack {
 		server["OIDC_TRUSTLISTPATH"] = "/app/security/trustlist.json"
 		server["ABAC_MODELPATH"] = "/app/security/access-rules.json"
 	}
-	if mqtt {
+	// With +tls, DataLink connects over TLS, and to Kafka with SCRAM too,
+	// trusting a CA of the test; BaSyx Go keeps its plain connection.
+	broker, secure := strings.CutSuffix(broker, "+tls")
+	var ca, cert, key string
+	if secure {
+		ca, cert, key = testCertificates(t, t.TempDir(), "mosquitto", "rabbitmq", "kafka")
+	}
+	// tlsFiles puts the broker's certificate and key into dir.
+	tlsFiles := func(dir string, more ...testcontainers.ContainerFile) testcontainers.CustomizeRequestOption {
+		if secure {
+			more = append(more,
+				testcontainers.ContainerFile{HostFilePath: cert, ContainerFilePath: dir + "/cert.pem", FileMode: 0o644},
+				testcontainers.ContainerFile{HostFilePath: key, ContainerFilePath: dir + "/key.pem", FileMode: 0o644})
+		}
+		return testcontainers.WithFiles(more...)
+	}
+	if broker != "" {
+		server["BASYX_EVENTING_ENABLED"] = "true"
+		server["BASYX_EVENTING_OUTBOX_ENABLED"] = "true"
+		server["BASYX_EVENTING_SINKS"] = broker
+	}
+	switch broker {
+	case "mqtt":
+		conf, port, scheme := "listener 1883\nallow_anonymous true\n", "1883/tcp", "mqtt"
+		if secure {
+			conf += "listener 8883\ncertfile /mosquitto/config/cert.pem\nkeyfile /mosquitto/config/key.pem\n"
+			port, scheme = "8883/tcp", "mqtts"
+		}
 		m := start("eclipse-mosquitto:2", []string{"mosquitto"},
-			testcontainers.WithFiles(testcontainers.ContainerFile{
-				HostFilePath: "../../examples/pm-200/mosquitto.conf", ContainerFilePath: "/mosquitto/config/mosquitto.conf", FileMode: 0o644,
-			}),
-			testcontainers.WithExposedPorts("1883/tcp"),
-			testcontainers.WithWaitStrategy(wait.ForListeningPort("1883/tcp")))
-		endpoint, err := m.PortEndpoint(ctx, "1883/tcp", "mqtt")
+			tlsFiles("/mosquitto/config",
+				testcontainers.ContainerFile{HostFilePath: write("mosquitto.conf", []byte(conf)), ContainerFilePath: "/mosquitto/config/mosquitto.conf", FileMode: 0o644}),
+			testcontainers.WithExposedPorts(port),
+			testcontainers.WithWaitStrategy(wait.ForListeningPort(port)))
+		endpoint, err := m.PortEndpoint(ctx, port, scheme)
 		if err != nil {
 			t.Fatal(err)
 		}
-		st.broker = endpoint
-		server["BASYX_EVENTING_ENABLED"] = "true"
-		server["BASYX_EVENTING_OUTBOX_ENABLED"] = "true"
-		server["BASYX_EVENTING_SINKS"] = "mqtt"
+		st.events = fmt.Sprintf("  source: mqtt\n  mqtt:\n    broker: %s\n", endpoint)
+		if secure {
+			st.events += fmt.Sprintf("    ca: %s\n", ca)
+		}
 		server["BASYX_EVENTING_MQTT_BROKER"] = "mqtt://mosquitto:1883"
 		server["BASYX_EVENTING_MQTT_CLIENT_ID"] = "basyx"
 		server["BASYX_EVENTING_MQTT_SINK_ID"] = "mqtt"
+	case "amqp":
+		// BaSyx Go publishes to a fanout exchange, from which DataLink's own
+		// queue gets every event, as the docs ask for. Each user may only
+		// do its part. Both select the virtual host basyx by the hostname,
+		// which TLS must not check the certificate against.
+		conf, port, scheme := "definitions.import_backend = local_filesystem\ndefinitions.local.path = /etc/rabbitmq/definitions.json\n", "5672/tcp", "amqp"
+		if secure {
+			conf += "listeners.ssl.default = 5671\nssl_options.certfile = /etc/rabbitmq/cert.pem\nssl_options.keyfile = /etc/rabbitmq/key.pem\n" +
+				"ssl_options.verify = verify_none\nssl_options.fail_if_no_peer_cert = false\n"
+			port, scheme = "5671/tcp", "amqps"
+		}
+		r := start("rabbitmq:4.2.0", []string{"rabbitmq"},
+			tlsFiles("/etc/rabbitmq",
+				testcontainers.ContainerFile{HostFilePath: write("rabbitmq.conf", []byte(conf)), ContainerFilePath: "/etc/rabbitmq/rabbitmq.conf", FileMode: 0o644},
+				testcontainers.ContainerFile{HostFilePath: write("definitions.json", rabbitDefinitions()), ContainerFilePath: "/etc/rabbitmq/definitions.json", FileMode: 0o644}),
+			testcontainers.WithExposedPorts(port),
+			testcontainers.WithWaitStrategy(wait.ForLog("Server startup complete").WithStartupTimeout(2*time.Minute)))
+		endpoint, err := r.PortEndpoint(ctx, port, scheme)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.events = fmt.Sprintf("  source: amqp\n  amqp:\n    broker: %s\n    address: /queues/datalink.events\n    hostName: vhost:basyx\n"+
+			"    username: { file: %s }\n    password: { file: %s }\n",
+			endpoint, write("amqp-user", []byte("datalink")), write("amqp-password", []byte("datalink-secret")))
+		if secure {
+			st.events += fmt.Sprintf("    ca: %s\n", ca)
+		}
+		st.broker = r
+		server["BASYX_EVENTING_AMQP_HOST_NAME"] = "vhost:basyx"
+		server["BASYX_EVENTING_AMQP_BROKER"] = "amqp://rabbitmq:5672"
+		server["BASYX_EVENTING_AMQP_ADDRESS"] = "/exchanges/basyx.events/events"
+		server["BASYX_EVENTING_AMQP_USERNAME"] = "basyx"
+		server["BASYX_EVENTING_AMQP_PASSWORD"] = "basyx-secret"
+	case "kafka":
+		// Kafka tells clients the address to connect to, so the port on the
+		// host has to be known before it starts.
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		_ = l.Close()
+		env := map[string]string{
+			"KAFKA_NODE_ID":                          "1",
+			"KAFKA_PROCESS_ROLES":                    "broker,controller",
+			"KAFKA_CONTROLLER_QUORUM_VOTERS":         "1@kafka:29093",
+			"KAFKA_CONTROLLER_LISTENER_NAMES":        "CONTROLLER",
+			"KAFKA_LISTENERS":                        "INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:29093",
+			"KAFKA_ADVERTISED_LISTENERS":             fmt.Sprintf("INTERNAL://kafka:19092,EXTERNAL://127.0.0.1:%d", port),
+			"KAFKA_LISTENER_SECURITY_PROTOCOL_MAP":   "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT",
+			"KAFKA_INTER_BROKER_LISTENER_NAME":       "INTERNAL",
+			"KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR": "1",
+			"KAFKA_AUTO_CREATE_TOPICS_ENABLE":        "false",
+		}
+		var keystore []testcontainers.ContainerFile
+		if secure {
+			// The image turns ___ into - and _ into . in the names.
+			env["KAFKA_LISTENER_SECURITY_PROTOCOL_MAP"] = "INTERNAL:PLAINTEXT,EXTERNAL:SASL_SSL,CONTROLLER:PLAINTEXT"
+			env["KAFKA_SASL_ENABLED_MECHANISMS"] = "SCRAM-SHA-512"
+			env["KAFKA_LISTENER_NAME_EXTERNAL_SCRAM___SHA___512_SASL_JAAS_CONFIG"] = "org.apache.kafka.common.security.scram.ScramLoginModule required;"
+			env["KAFKA_SSL_KEYSTORE_TYPE"] = "PEM"
+			env["KAFKA_SSL_KEYSTORE_LOCATION"] = "/etc/kafka/datalink/keystore.pem"
+			certPEM, err := os.ReadFile(cert)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyPEM, err := os.ReadFile(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keystore = append(keystore, testcontainers.ContainerFile{HostFilePath: write("keystore.pem", slices.Concat(keyPEM, certPEM)),
+				ContainerFilePath: "/etc/kafka/datalink/keystore.pem", FileMode: 0o644})
+		}
+		k := start("apache/kafka:4.1.1", []string{"kafka"},
+			testcontainers.WithEnv(env),
+			testcontainers.WithFiles(keystore...),
+			testcontainers.WithExposedPorts("9092/tcp"),
+			testcontainers.WithHostConfigModifier(func(hc *container.HostConfig) {
+				hc.PortBindings = dockernet.PortMap{dockernet.MustParsePort("9092/tcp"): {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: fmt.Sprint(port)}}}
+			}),
+			testcontainers.WithWaitStrategy(wait.ForLog("Kafka Server started").WithStartupTimeout(2*time.Minute)))
+		// Three partitions, as in BaSyx Go's example: DataLink reads them all.
+		code, output, err := k.Exec(ctx, []string{"/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:19092",
+			"--create", "--topic", "basyx.events", "--partitions", "3", "--replication-factor", "1"})
+		if err != nil || code != 0 {
+			b, _ := io.ReadAll(output)
+			t.Fatalf("creating the topic: %d, %v: %s", code, err, b)
+		}
+		st.events = fmt.Sprintf("  source: kafka\n  kafka:\n    brokers: [\"127.0.0.1:%d\"]\n", port)
+		if secure {
+			code, output, err := k.Exec(ctx, []string{"/opt/kafka/bin/kafka-configs.sh", "--bootstrap-server", "kafka:19092", "--alter",
+				"--add-config", "SCRAM-SHA-512=[password=datalink-secret]", "--entity-type", "users", "--entity-name", "datalink"})
+			if err != nil || code != 0 {
+				b, _ := io.ReadAll(output)
+				t.Fatalf("adding the SCRAM user: %d, %v: %s", code, err, b)
+			}
+			st.events += fmt.Sprintf("    tls: true\n    ca: %s\n    sasl: SCRAM-SHA-512\n    username: { file: %s }\n    password: { file: %s }\n",
+				ca, write("kafka-user", []byte("datalink")), write("kafka-password", []byte("datalink-secret")))
+		}
+		st.broker = k
+		server["BASYX_EVENTING_KAFKA_BROKERS"] = "kafka:19092"
 	}
 	var target atomic.Pointer[url.URL]
 	var proxy *httptest.Server
@@ -315,11 +450,13 @@ const (
 
 // stack is what basyx started.
 type stack struct {
-	url, broker string
-	auth        string        // the aas.auth section of DataLink's configuration
-	tokens      *atomic.Int32 // token requests
-	refuse      *atomic.Int32 // writes the proxy still refuses with 401
-	rejected    *atomic.Int32 // 401s from BaSyx Go itself
+	url      string
+	events   string                          // the events section of DataLink's configuration, without resync
+	broker   *testcontainers.DockerContainer // the AMQP or Kafka broker
+	auth     string                          // the aas.auth section of DataLink's configuration
+	tokens   *atomic.Int32                   // token requests
+	refuse   *atomic.Int32                   // writes the proxy still refuses with 401
+	rejected *atomic.Int32                   // 401s from BaSyx Go itself
 }
 
 // keycloakRealm has the confidential client datalink, authenticated as
@@ -466,7 +603,7 @@ func TestAuthenticated(t *testing.T) {
 }
 
 func registries(t *testing.T, provider idp) {
-	st := basyx(t, true, false, provider)
+	st := basyx(t, true, "", provider)
 	url := st.url
 	aasClient := http.DefaultClient
 	if provider != noProvider {
@@ -601,30 +738,75 @@ events:
 	out.waitFor(t, "plan stopped", plan1, 1)
 }
 
-// TestMQTTEvents: DataLink follows BaSyx Go's events over MQTT.
-func TestMQTTEvents(t *testing.T) {
-	st := basyx(t, false, true, noProvider)
-	url, broker := st.url, st.broker
-	out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: mqtt\n  mqtt:\n    broker: %s\n  resync: 10m\n", url, broker))
-	plan0, plan1 := aimcID+"#0", aimcID+"#1"
-	out.waitFor(t, "plan started", plan0, 1)
-	out.waitFor(t, "plan started", plan1, 1)
-	out.waitFor(t, "following the events", "", 1)
-	// Only the MQTT event logs the recompile, also if the full discovery
-	// of the subscription stops the plans first.
-	server := client.Server{HTTPClient: http.DefaultClient, BaseURL: url}
-	if err := submodelrepository.DeleteSubmodelByID(context.Background(), server, aimcID); err != nil {
-		t.Fatal(err)
-	}
-	out.waitFor(t, "plan stopped", plan0, 1)
-	out.waitFor(t, "plan stopped", plan1, 1)
-	if n := out.count("recompiled an AIMC after an event", ""); n == 0 {
-		t.Error("the plans stopped without an event")
+// TestBrokerEvents: DataLink follows BaSyx Go's events over each broker
+// BaSyx Go publishes to.
+func TestBrokerEvents(t *testing.T) {
+	for _, broker := range []string{"mqtt", "amqp", "kafka", "mqtt+tls", "amqp+tls", "kafka+tls"} {
+		t.Run(broker, func(t *testing.T) {
+			st := basyx(t, false, broker, noProvider)
+			broker, _, _ := strings.Cut(broker, "+")
+			if broker == "kafka" {
+				// BaSyx Go's outbox publishes the events of the demo's import
+				// after a while; DataLink must find them on the topic.
+				for last := ""; ; time.Sleep(time.Second) {
+					_, output, err := st.broker.Exec(context.Background(), []string{"/opt/kafka/bin/kafka-get-offsets.sh",
+						"--bootstrap-server", "kafka:19092", "--topic", "basyx.events"}, tcexec.Multiplexed())
+					b, _ := io.ReadAll(output)
+					if err == nil && string(b) == last && strings.Count(last, ":0\n") < 3 {
+						break
+					}
+					last = string(b)
+				}
+			}
+			out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n%s  resync: 10m\n", st.url, st.events))
+			plan0, plan1 := aimcID+"#0", aimcID+"#1"
+			out.waitFor(t, "plan started", plan0, 1)
+			out.waitFor(t, "plan started", plan1, 1)
+			out.waitFor(t, "following the events", "", 1)
+			if broker == "kafka" {
+				// Kafka is read from a minute before the start, so the events
+				// of the demo's import recompile its AIMCs.
+				out.waitFor(t, "recompiled an AIMC after an event", "", 1)
+			} else {
+				// A subscription runs a full discovery, since events may be
+				// lost before it.
+				out.waitFor(t, "events may be missing; running a full discovery", "", 1)
+			}
+			out.settle(t, "recompiled an AIMC after an event")
+			recompiles := out.count("recompiled an AIMC after an event", "")
+			// Only the event logs the recompile, also if the full discovery
+			// after a subscription stops the plans first.
+			server := client.Server{HTTPClient: http.DefaultClient, BaseURL: st.url}
+			if err := submodelrepository.DeleteSubmodelByID(context.Background(), server, aimcID); err != nil {
+				t.Fatal(err)
+			}
+			out.waitFor(t, "plan stopped", plan0, 1)
+			out.waitFor(t, "plan stopped", plan1, 1)
+			out.waitFor(t, "recompiled an AIMC after an event", "", recompiles+1)
+			if broker == "amqp" {
+				// Every message is accepted, else the broker stops sending
+				// once the receiver's credit is used.
+				ctx := context.Background()
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					_, output, err := st.broker.Exec(ctx, []string{"rabbitmqctl", "list_queues", "-q", "--no-table-headers", "-p", "basyx",
+						"name", "messages", "messages_unacknowledged"}, tcexec.Multiplexed())
+					b, _ := io.ReadAll(output)
+					if err == nil && strings.Join(strings.Fields(string(b)), " ") == "datalink.events 0 0" {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("the queue still holds messages: %v %s", err, b)
+					}
+					time.Sleep(200 * time.Millisecond)
+				}
+			}
+		})
 	}
 }
 
 func TestEventsReconfigure(t *testing.T) {
-	url := basyx(t, false, false, noProvider).url
+	url := basyx(t, false, "", noProvider).url
 	out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: feed\n  feed:\n    interval: 200ms\n  resync: 10m\n", url))
 	ctx := context.Background()
 
@@ -719,5 +901,33 @@ func putJSON(t *testing.T, c *http.Client, base, id string, sm map[string]any) {
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("PUT %s: %s %s", id, resp.Status, body)
+	}
+}
+
+// rabbitDefinitions has the fanout exchange basyx.events, bound to the
+// queue datalink.events, and the users basyx, who may only publish to the
+// exchange, and datalink, who may only read the queue.
+func rabbitDefinitions() map[string]any {
+	user := func(name, password string) map[string]any {
+		// rabbit_password_hashing_sha256: a salt and the SHA-256 of salt and password.
+		salt := make([]byte, 4)
+		_, _ = rand.Read(salt)
+		sum := sha256.Sum256(slices.Concat(salt, []byte(password)))
+		return map[string]any{"name": name, "password_hash": base64.StdEncoding.EncodeToString(slices.Concat(salt, sum[:])),
+			"hashing_algorithm": "rabbit_password_hashing_sha256", "tags": []string{}}
+	}
+	permission := func(user, write, read string) map[string]any {
+		return map[string]any{"user": user, "vhost": "basyx", "configure": "^$", "write": write, "read": read}
+	}
+	return map[string]any{
+		"vhosts":      []any{map[string]any{"name": "basyx"}},
+		"users":       []any{user("basyx", "basyx-secret"), user("datalink", "datalink-secret")},
+		"permissions": []any{permission("basyx", `^basyx\.events$`, "^$"), permission("datalink", "^$", `^datalink\.events$`)},
+		"exchanges": []any{map[string]any{"name": "basyx.events", "vhost": "basyx", "type": "fanout", "durable": true,
+			"auto_delete": false, "internal": false, "arguments": map[string]any{}}},
+		"queues": []any{map[string]any{"name": "datalink.events", "vhost": "basyx", "durable": true, "auto_delete": false,
+			"arguments": map[string]any{}}},
+		"bindings": []any{map[string]any{"source": "basyx.events", "vhost": "basyx", "destination": "datalink.events",
+			"destination_type": "queue", "routing_key": "", "arguments": map[string]any{}}},
 	}
 }

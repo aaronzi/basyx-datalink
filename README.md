@@ -23,19 +23,18 @@ and edits graphically. DataLink has no UI of its own.
 
 ## Status
 
-DataLink is in milestone 2 of the [design](docs/design.md). It finds the
+DataLink is in milestone 3 of the [design](docs/design.md). It finds the
 AIMC submodels in one submodel repository or through the AAS and submodel
 registries, runs mappings with HTTP, MQTT,
 Modbus TCP and OPC UA device sources, AAS sources and Lua transformations,
-and writes the results to Property sinks. With `events.source: feed` or
-`mqtt`, changes to an AIMC or an AID take effect within seconds through
-BaSyx Go's event feed or MQTT broker; otherwise at the next resync
-(`events.resync`). Toward the AAS servers, DataLink can authenticate with
+and writes the results to Property sinks. With `events.source` set to
+`feed`, `mqtt`, `amqp` or `kafka`, changes to an AIMC or an AID take effect
+within seconds through BaSyx Go's event feed or the broker it publishes
+to; otherwise at the next resync (`events.resync`). Toward the AAS servers, DataLink can authenticate with
 OIDC client credentials (`aas.auth.oidc`). The
 first slice of the admin API lists the nodes of an OPC UA server for
 Studio (`POST /browse`), behind a static token. OPC UA security, browsing
-MQTT, the AMQP and Kafka event sources, the rest of the
-admin API with OIDC, and mTLS toward the AAS follow, tracked in
+MQTT, the rest of the admin API with OIDC, and mTLS toward the AAS follow, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
 ## Try It

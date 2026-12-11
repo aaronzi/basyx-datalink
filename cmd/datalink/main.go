@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -132,22 +133,38 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("events.mqtt.broker: %w", err)
 		}
-		source := &events.MQTT{Broker: broker, TopicPrefix: m.TopicPrefix, ClientID: m.ClientID, Log: log,
-			Credential: func() (string, string, error) {
-				user, err := m.Username.Read()
-				if err != nil {
-					return "", "", fmt.Errorf("events.mqtt.username: %w", err)
-				}
-				password, err := m.Password.Read()
-				if err != nil {
-					return "", "", fmt.Errorf("events.mqtt.password: %w", err)
-				}
-				return user, password, nil
-			}}
+		roots, err := certificates("events.mqtt.ca", m.CA)
+		if err != nil {
+			return err
+		}
+		source := &events.MQTT{Broker: broker, TopicPrefix: m.TopicPrefix, ClientID: m.ClientID, RootCAs: roots, Log: log,
+			Credential: credential("events.mqtt", m.Username, m.Password)}
 		// The broker keeps sending while a discovery runs. The queue keeps
 		// one event per submodel and change; past that, a full discovery
 		// covers the dropped events.
 		go source.Run(ctx, events.Coalesce(ctx, in, 10000, missed), missed)
+	case "amqp":
+		a := cfg.Events.AMQP
+		broker, err := url.Parse(a.Broker)
+		if err != nil {
+			return fmt.Errorf("events.amqp.broker: %w", err)
+		}
+		roots, err := certificates("events.amqp.ca", a.CA)
+		if err != nil {
+			return err
+		}
+		source := &events.AMQP{Broker: broker, Address: a.Address, HostName: a.HostName, RootCAs: roots, Log: log,
+			Credential: credential("events.amqp", a.Username, a.Password)}
+		go source.Run(ctx, deliver, missed)
+	case "kafka":
+		k := cfg.Events.Kafka
+		roots, err := certificates("events.kafka.ca", k.CA)
+		if err != nil {
+			return err
+		}
+		source := &events.Kafka{Brokers: k.Brokers, Topic: k.Topic, TLS: k.TLS, RootCAs: roots, SASL: k.SASL, Log: log,
+			Credential: credential("events.kafka", k.Username, k.Password)}
+		go source.Run(ctx, time.Now(), deliver, missed)
 	}
 	loop := &reconfig.Loop{
 		Load:     loader{aas, options},
@@ -243,4 +260,36 @@ func aasOrigins(cfg *config.Config) []string {
 		}
 	}
 	return out
+}
+
+// certificates reads the CAs of a PEM file, or gives nil for the system's
+// if path is empty.
+func certificates(setting, path string) (*x509.CertPool, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", setting, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("%s: %s has no PEM certificate", setting, path)
+	}
+	return pool, nil
+}
+
+// credential reads a broker's user name and password, at each connection.
+func credential(section string, user, password secrets.Secret) func() (string, string, error) {
+	return func() (string, string, error) {
+		u, err := user.Read()
+		if err != nil {
+			return "", "", fmt.Errorf("%s.username: %w", section, err)
+		}
+		p, err := password.Read()
+		if err != nil {
+			return "", "", fmt.Errorf("%s.password: %w", section, err)
+		}
+		return u, p, nil
+	}
 }
