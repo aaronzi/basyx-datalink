@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+// Package mqtttest is a minimal MQTT 5 broker for tests.
+package mqtttest
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"net"
+	"net/http/httptest"
+	"sync"
+	"testing"
+
+	"github.com/eclipse/paho.golang/packets"
+)
+
+// Broker serves one client at a time: it accepts every subscription except
+// to the refused topic, and publishes what the test sends.
+type Broker struct {
+	Addr       string      // host:port
+	Subscribed chan string // each subscribed topic, if there is room
+
+	mu         sync.Mutex
+	refused    string
+	conn       net.Conn
+	connects   int
+	subscribes map[string]int
+	qos        map[string]byte
+	password   string // if set, CONNECTs with another one are refused
+}
+
+// New starts a broker until the test ends.
+func New(t testing.TB, refused string) *Broker {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serve(t, ln, refused)
+}
+
+// NewTLS starts a broker with TLS until the test ends. Its certificate is
+// for 127.0.0.1, signed by the authority in the pool.
+func NewTLS(t testing.TB, refused string) (*Broker, *x509.CertPool) {
+	t.Helper()
+	// httptest has a certificate ready.
+	srv := httptest.NewTLSServer(nil)
+	cert := srv.TLS.Certificates[0]
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	srv.Close()
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serve(t, ln, refused), pool
+}
+
+func serve(t testing.TB, ln net.Listener, refused string) *Broker {
+	t.Cleanup(func() { _ = ln.Close() })
+	b := &Broker{Addr: ln.Addr().String(), refused: refused, Subscribed: make(chan string, 16), subscribes: map[string]int{}, qos: map[string]byte{}}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			b.mu.Lock()
+			b.conn = conn
+			b.mu.Unlock()
+			go b.serve(conn)
+		}
+	}()
+	return b
+}
+
+// RequirePassword refuses CONNECTs with another password.
+func (b *Broker) RequirePassword(password string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.password = password
+}
+
+// Refuse refuses subscriptions to the topic from now on; "" refuses none.
+func (b *Broker) Refuse(topic string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refused = topic
+}
+
+// Connects tells how many CONNECTs the broker accepted.
+func (b *Broker) Connects() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.connects
+}
+
+// QoS tells the QoS of the topic's last subscription.
+func (b *Broker) QoS(topic string) byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.qos[topic]
+}
+
+// Count tells how often the topic was subscribed.
+func (b *Broker) Count(topic string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.subscribes[topic]
+}
+
+// Drop closes the client's connection.
+func (b *Broker) Drop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.conn != nil {
+		_ = b.conn.Close()
+	}
+}
+
+// Publish sends a message to the client.
+func (b *Broker) Publish(topic, payload string) { b.PublishAs(topic, payload, "") }
+
+// PublishAs sends a message with a content type to the client.
+func (b *Broker) PublishAs(topic, payload, contentType string) {
+	cp := packets.NewControlPacket(packets.PUBLISH)
+	p := cp.Content.(*packets.Publish)
+	p.Topic, p.Payload = topic, []byte(payload)
+	if contentType != "" {
+		p.Properties = &packets.Properties{ContentType: contentType}
+	}
+	b.write(cp)
+}
+
+func (b *Broker) write(cp *packets.ControlPacket) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, _ = cp.WriteTo(b.conn)
+}
+
+func (b *Broker) serve(conn net.Conn) {
+	for {
+		cp, err := packets.ReadPacket(conn)
+		if err != nil {
+			return
+		}
+		switch p := cp.Content.(type) {
+		case *packets.Connect:
+			b.mu.Lock()
+			refuse := b.password != "" && string(p.Password) != b.password
+			if !refuse {
+				b.connects++
+			}
+			b.mu.Unlock()
+			ack := packets.NewControlPacket(packets.CONNACK)
+			if refuse {
+				ack.Content.(*packets.Connack).ReasonCode = 0x86 // bad user name or password
+				b.write(ack)
+				_ = conn.Close()
+				return
+			}
+			b.write(ack)
+		case *packets.Subscribe:
+			ack := packets.NewControlPacket(packets.SUBACK)
+			suback := ack.Content.(*packets.Suback)
+			suback.PacketID = p.PacketID
+			b.mu.Lock()
+			for _, s := range p.Subscriptions {
+				reason := s.QoS
+				if s.Topic == b.refused {
+					reason = 0x87 // not authorized
+				}
+				suback.Reasons = append(suback.Reasons, reason)
+				b.subscribes[s.Topic]++
+				b.qos[s.Topic] = s.QoS
+			}
+			b.mu.Unlock()
+			b.write(ack)
+			for _, s := range p.Subscriptions {
+				select {
+				case b.Subscribed <- s.Topic:
+				default:
+				}
+			}
+		case *packets.Unsubscribe:
+			ack := packets.NewControlPacket(packets.UNSUBACK)
+			ack.Content.(*packets.Unsuback).PacketID = p.PacketID
+			ack.Content.(*packets.Unsuback).Reasons = make([]byte, len(p.Topics))
+			b.write(ack)
+		case *packets.Pingreq:
+			b.write(packets.NewControlPacket(packets.PINGRESP))
+		case *packets.Disconnect:
+			return
+		}
+	}
+}

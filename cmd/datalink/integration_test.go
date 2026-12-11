@@ -48,8 +48,9 @@ const (
 // With registries, the environment registers its shells and submodels in
 // its registries, and the URL is a proxy to it whose address the endpoints
 // of the descriptors have: Docker picks the port on the host only at the
-// start.
-func basyx(t *testing.T, registries bool) string {
+// start. With mqtt, it also publishes its events to a Mosquitto, whose
+// address is the second result.
+func basyx(t *testing.T, registries, mqtt bool) (string, string) {
 	t.Helper()
 	ctx := context.Background()
 	nw, err := network.New(ctx)
@@ -84,6 +85,26 @@ func basyx(t *testing.T, registries bool) string {
 	for k, v := range env {
 		server[k] = v
 	}
+	var broker string
+	if mqtt {
+		m := start("eclipse-mosquitto:2", []string{"mosquitto"},
+			testcontainers.WithFiles(testcontainers.ContainerFile{
+				HostFilePath: "../../examples/pm-200/mosquitto.conf", ContainerFilePath: "/mosquitto/config/mosquitto.conf", FileMode: 0o644,
+			}),
+			testcontainers.WithExposedPorts("1883/tcp"),
+			testcontainers.WithWaitStrategy(wait.ForListeningPort("1883/tcp")))
+		endpoint, err := m.PortEndpoint(ctx, "1883/tcp", "mqtt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		broker = endpoint
+		server["BASYX_EVENTING_ENABLED"] = "true"
+		server["BASYX_EVENTING_OUTBOX_ENABLED"] = "true"
+		server["BASYX_EVENTING_SINKS"] = "mqtt"
+		server["BASYX_EVENTING_MQTT_BROKER"] = "mqtt://mosquitto:1883"
+		server["BASYX_EVENTING_MQTT_CLIENT_ID"] = "basyx"
+		server["BASYX_EVENTING_MQTT_SINK_ID"] = "mqtt"
+	}
 	var target atomic.Pointer[url.URL]
 	var proxy *httptest.Server
 	if registries {
@@ -109,14 +130,14 @@ func basyx(t *testing.T, registries bool) string {
 		t.Fatal(err)
 	}
 	if proxy == nil {
-		return endpoint
+		return endpoint, broker
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	target.Store(u)
-	return proxy.URL
+	return proxy.URL, broker
 }
 
 // logs collects DataLink's JSON log records.
@@ -202,7 +223,7 @@ func startDataLink(t *testing.T, config string) *logs {
 // reads them at the endpoints of their descriptors, writes sinks there, and
 // follows the feed.
 func TestRegistries(t *testing.T) {
-	url := basyx(t, true)
+	url, _ := basyx(t, true, false)
 	// The PM-200's voltages, at a device in the test that the AID points to.
 	device := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("230"))
@@ -279,8 +300,29 @@ events:
 	out.waitFor(t, "plan stopped", plan1, 1)
 }
 
+// TestMQTTEvents: DataLink follows BaSyx Go's events over MQTT.
+func TestMQTTEvents(t *testing.T) {
+	url, broker := basyx(t, false, true)
+	out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: mqtt\n  mqtt:\n    broker: %s\n  resync: 10m\n", url, broker))
+	plan0, plan1 := aimcID+"#0", aimcID+"#1"
+	out.waitFor(t, "plan started", plan0, 1)
+	out.waitFor(t, "plan started", plan1, 1)
+	out.waitFor(t, "following the events", "", 1)
+	// Only the MQTT event logs the recompile, also if the full discovery
+	// of the subscription stops the plans first.
+	server := client.Server{HTTPClient: http.DefaultClient, BaseURL: url}
+	if err := submodelrepository.DeleteSubmodelByID(context.Background(), server, aimcID); err != nil {
+		t.Fatal(err)
+	}
+	out.waitFor(t, "plan stopped", plan0, 1)
+	out.waitFor(t, "plan stopped", plan1, 1)
+	if n := out.count("recompiled an AIMC after an event", ""); n == 0 {
+		t.Error("the plans stopped without an event")
+	}
+}
+
 func TestEventsReconfigure(t *testing.T) {
-	url := basyx(t, false)
+	url, _ := basyx(t, false, false)
 	out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\nevents:\n  source: feed\n  feed:\n    interval: 200ms\n  resync: 10m\n", url))
 	ctx := context.Background()
 

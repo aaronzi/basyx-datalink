@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -112,21 +113,44 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	// the two is missed; the loop applies its events after the discovery.
 	in := make(chan events.Event, 1024)
 	lost := make(chan struct{}, 1)
-	if cfg.Events.Source == "feed" {
+	deliver := func(e events.Event) {
+		select {
+		case in <- e:
+		case <-ctx.Done():
+		}
+	}
+	missed := func() {
+		select {
+		case lost <- struct{}{}:
+		default:
+		}
+	}
+	switch cfg.Events.Source {
+	case "feed":
 		feed := &events.Feed{URL: cfg.Events.Feed.URL, Interval: cfg.Events.Feed.Interval, Client: httpClient, Log: log}
-		go feed.Run(ctx, time.Now(),
-			func(e events.Event) {
-				select {
-				case in <- e:
-				case <-ctx.Done():
+		go feed.Run(ctx, time.Now(), deliver, missed)
+	case "mqtt":
+		m := cfg.Events.MQTT
+		broker, err := url.Parse(m.Broker)
+		if err != nil {
+			return fmt.Errorf("events.mqtt.broker: %w", err)
+		}
+		source := &events.MQTT{Broker: broker, TopicPrefix: m.TopicPrefix, ClientID: m.ClientID, Log: log,
+			Credential: func() (string, string, error) {
+				user, err := m.Username.Read()
+				if err != nil {
+					return "", "", fmt.Errorf("events.mqtt.username: %w", err)
 				}
-			},
-			func() {
-				select {
-				case lost <- struct{}{}:
-				default:
+				password, err := m.Password.Read()
+				if err != nil {
+					return "", "", fmt.Errorf("events.mqtt.password: %w", err)
 				}
-			})
+				return user, password, nil
+			}}
+		// The broker keeps sending while a discovery runs. The queue keeps
+		// one event per submodel and change; past that, a full discovery
+		// covers the dropped events.
+		go source.Run(ctx, events.Coalesce(ctx, in, 10000, missed), missed)
 	}
 	loop := &reconfig.Loop{
 		Load:     loader{aas, options},
