@@ -37,7 +37,29 @@ type Config struct {
 		// Origins are the origins of the submodel endpoints from descriptors
 		// that DataLink calls; by default those of the registries.
 		Origins []string `yaml:"origins"`
-		Writes  struct {
+		// Auth is DataLink's identity toward the AAS servers; without it,
+		// DataLink sends no credentials to them.
+		Auth struct {
+			// OIDC gets tokens with the client credentials grant.
+			OIDC struct {
+				TokenURL     string         `yaml:"tokenUrl"`
+				ClientID     string         `yaml:"clientId"`
+				ClientSecret secrets.Secret `yaml:"clientSecret"`
+				// ClientKey is a private key in PEM instead of the secret,
+				// for private_key_jwt; KeyID is its kid at the provider.
+				ClientKey secrets.Secret `yaml:"clientKey"`
+				KeyID     string         `yaml:"keyId"`
+				// AssertionAudience is the audience of the signed
+				// assertion; tokenUrl if empty, the issuer for Keycloak.
+				AssertionAudience string   `yaml:"assertionAudience"`
+				Scopes            []string `yaml:"scopes"`
+				// Audience and Resource go to the token endpoint if set:
+				// Auth0 needs the audience, ADFS the resource.
+				Audience string `yaml:"audience"`
+				Resource string `yaml:"resource"`
+			} `yaml:"oidc"`
+		} `yaml:"auth"`
+		Writes struct {
 			MaxPerSecond float64 `yaml:"maxPerSecond"`
 		} `yaml:"writes"`
 	} `yaml:"aas"`
@@ -139,6 +161,26 @@ func (c *Config) check() error {
 			continue
 		}
 		c.AAS.Origins[i] = secrets.Origin(o)
+	}
+	if o := c.AAS.Auth.OIDC; o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != (secrets.Secret{}) || o.ClientKey != (secrets.Secret{}) {
+		u, err := url.Parse(o.TokenURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			problems = append(problems, "aas.auth.oidc.tokenUrl must be an http(s) URL")
+		}
+		if o.ClientID == "" {
+			problems = append(problems, "aas.auth.oidc.clientId is required")
+		}
+		secret, key := o.ClientSecret != (secrets.Secret{}), o.ClientKey != (secrets.Secret{})
+		switch {
+		case secret == key:
+			problems = append(problems, "aas.auth.oidc needs either clientSecret or clientKey")
+		case secret && (o.ClientSecret.Env == "") == (o.ClientSecret.File == ""),
+			key && (o.ClientKey.Env == "") == (o.ClientKey.File == ""):
+			problems = append(problems, "aas.auth.oidc.clientSecret and clientKey need either env or file")
+		}
+		if r, err := url.Parse(o.Resource); o.Resource != "" && (err != nil || !r.IsAbs() || r.Fragment != "") {
+			problems = append(problems, "aas.auth.oidc.resource must be an absolute URI without a fragment")
+		}
 	}
 	switch c.Events.Source {
 	case "none":
