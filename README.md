@@ -23,16 +23,15 @@ and edits graphically. DataLink has no UI of its own.
 
 ## Status
 
-DataLink is at milestone 1 of the [design](docs/design.md), a spike. It
-reads the AIMC submodels from one submodel repository, runs mappings with
-HTTP, MQTT and Modbus TCP device sources, AAS sources and Lua
-transformations, and
-writes the results to Property sinks. With `events.source: feed`, changes
-to an AIMC or an AID take effect within seconds through the event feed of
-BaSyx Go; otherwise at the next resync (`events.resync`). OPC UA,
-registries, the MQTT, AMQP and Kafka event sources, the admin API and OIDC
-follow in the later milestones,
-tracked in [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
+DataLink is in milestone 2 of the [design](docs/design.md). It reads the
+AIMC submodels from one submodel repository, runs mappings with HTTP, MQTT,
+Modbus TCP and OPC UA device sources, AAS sources and Lua transformations,
+and writes the results to Property sinks. With `events.source: feed`,
+changes to an AIMC or an AID take effect within seconds through the event
+feed of BaSyx Go; otherwise at the next resync (`events.resync`). OPC UA
+security, browsing, registries, the MQTT, AMQP and Kafka event sources, the
+admin API and OIDC follow, tracked in
+[#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
 ## Try It
 
@@ -46,9 +45,9 @@ docker compose --file examples/pm-200/docker-compose.yml up --build
 BaSyx Go serves the shell at `http://localhost:18181`. The values of the
 submodel `urn:studio:test:sm:asset-interfaces:operational-data` change as
 DataLink writes them: power and energy from MQTT, the average voltage and
-its imbalance computed in Lua from three HTTP readings, and the currents
-and the frequency from Modbus TCP registers. The OPC UA mapping of the demo
-is reported as not supported yet.
+its imbalance computed in Lua from three HTTP readings, the currents and
+the frequency from Modbus TCP registers, and the device temperature from an
+OPC UA subscription.
 
 [examples/pm-200/datalink.yaml](examples/pm-200/datalink.yaml) is a
 complete configuration.

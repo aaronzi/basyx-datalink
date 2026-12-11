@@ -9,7 +9,7 @@ aas:
 
 allowlist:
   - host: pm-200.local
-    ports: [8080, 502]
+    ports: [8080, 502, 4840]
   - host: broker.local
     ports: [1883]
 

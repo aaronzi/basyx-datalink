@@ -215,6 +215,12 @@ func (m *Modbus) parseQuantity(target *url.URL, typ string) error {
 	return nil
 }
 
+// xsTrue tells whether an xs:boolean is true; anything else is false.
+func xsTrue(v string) bool {
+	b, err := xsBoolean(v, false)
+	return err == nil && b
+}
+
 // xsBoolean parses an xs:boolean, which is true, false, 1 or 0; "" gives
 // the default.
 func xsBoolean(v string, def bool) (bool, error) {

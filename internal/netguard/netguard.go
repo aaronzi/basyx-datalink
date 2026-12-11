@@ -116,6 +116,36 @@ func (g *Guard) DialContext(ctx context.Context, network, address string) (net.C
 	return conn, err
 }
 
+// Dialer gives a net.Dialer for a library that takes one rather than a dial
+// function, such as gopcua. It may only dial host and port, which the caller
+// gives the library as its only address. It allows what DialContext allows:
+// the addresses an allowed host name resolves to, else an allowed range,
+// checked on the address the socket connects to.
+func (g *Guard) Dialer(host string, port int) *net.Dialer {
+	byName := g.hostAllowed(host, port)
+	return &net.Dialer{Timeout: g.timeout, ControlContext: func(ctx context.Context, _, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil || int(ap.Port()) != port {
+			return fmt.Errorf("%s: %w", address, ErrDenied)
+		}
+		if g.addrAllowed(ap.Addr()) {
+			return nil
+		}
+		if byName {
+			addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			if err != nil {
+				return err
+			}
+			for _, a := range addrs {
+				if a.Unmap() == ap.Addr().Unmap() {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("%s: %w", address, ErrDenied)
+	}}
+}
+
 func (g *Guard) hostAllowed(host string, port int) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	for _, e := range g.entries {

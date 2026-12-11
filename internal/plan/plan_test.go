@@ -120,8 +120,15 @@ func TestCompileDemo(t *testing.T) {
 		t.Fatalf("frequency source: %+v", f)
 	}
 
-	if p := plans[3]; len(p.Findings) == 0 || !strings.Contains(p.Findings[0], "not supported yet") {
-		t.Errorf("%s: findings %v, want an unsupported binding", p.ID, p.Findings)
+	// temperature is observable, so it is subscribed rather than polled.
+	opcua := plans[3]
+	if len(opcua.Findings) != 0 || len(opcua.Sources) != 1 {
+		t.Fatalf("OPC UA mapping: %v, %+v", opcua.Findings, opcua)
+	}
+	temperature := opcua.Sources[0]
+	wantUA := aid.OPCUA{Endpoint: "opc.tcp://pm-200.local:4840", Host: "pm-200.local:4840", NodeID: "ns=2;s=Device.Temperature"}
+	if temperature.Device.Binding != aid.BindingOPCUA || *temperature.Device.OPCUA != wantUA || temperature.Interval != 0 || temperature.Sampling != options.DefaultPolling {
+		t.Fatalf("temperature source: %+v %+v", temperature, temperature.Device.OPCUA)
 	}
 }
 
@@ -372,6 +379,21 @@ func TestFindings(t *testing.T) {
 		{"Modbus word order", 2, func(env map[string]any) {
 			set(endpoint(env, "InterfaceMODBUS"), "modv_mostSignificantWord", "no")
 		}, "modv_mostSignificantWord: \"no\" is not an xs:boolean"},
+		{"OPC UA without node ID", 3, func(env map[string]any) {
+			set(forms(env, "InterfaceOPCUA", "temperature"), "href", "?name=temperature")
+		}, "has no node ID"},
+		{"OPC UA node ID", 3, func(env map[string]any) {
+			set(forms(env, "InterfaceOPCUA", "temperature"), "href", "?id=ns=x;s=Device.Temperature")
+		}, "node ID \"ns=x;s=Device.Temperature\""},
+		{"OPC UA other server", 3, func(env map[string]any) {
+			set(forms(env, "InterfaceOPCUA", "temperature"), "href", "opc.tcp://10.20.5.5:4840?id=ns=2;s=Device.Temperature")
+		}, "leaves the endpoint's base"},
+		{"OPC UA over HTTPS", 3, func(env map[string]any) {
+			set(endpoint(env, "InterfaceOPCUA"), "base", "opc.https://pm-200.local:4843")
+		}, "not supported yet"},
+		{"OPC UA security", 3, func(env map[string]any) {
+			set(dig(endpoint(env, "InterfaceOPCUA"), "value", "securityDefinitions", "value", "nosec_sc"), "scheme", "basic")
+		}, "OPC UA security is not supported yet"},
 		{"Modbus type", 2, func(env map[string]any) {
 			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_type", "xsd:hexBinary")
 		}, "hexBinary with quantity 2 is not supported"},
@@ -492,6 +514,20 @@ func TestModbusTerms(t *testing.T) {
 	}
 	if m := plans[2].Sources[1].Device.Modbus; m.Function != aid.ReadCoils || m.Quantity != 2000 || m.SwapBytes || !m.SwapWords {
 		t.Errorf("current_l2: %+v", m)
+	}
+}
+
+func TestOPCUAPolledUnlessObservable(t *testing.T) {
+	plans := edited(t, func(env map[string]any) {
+		set(dig(env, "submodels", 0, "submodelElements", "InterfaceOPCUA", "value", "InteractionMetadata", "value",
+			"properties", "value", "temperature"), "observable", "false")
+		set(forms(env, "InterfaceOPCUA", "temperature"), "href", "opc.tcp://pm-200.local/ua?id=ns%3D2%3Bs%3DDevice.Temperature")
+		set(endpoint(env, "InterfaceOPCUA"), "base", "opc.tcp://pm-200.local/ua")
+	})
+	src := plans[3].Sources[0]
+	want := aid.OPCUA{Endpoint: "opc.tcp://pm-200.local:4840/ua", Host: "pm-200.local:4840", NodeID: "ns=2;s=Device.Temperature"}
+	if len(plans[3].Findings) != 0 || src.Interval != options.DefaultPolling || *src.Device.OPCUA != want {
+		t.Fatalf("findings %v, %+v %+v", plans[3].Findings, src, src.Device.OPCUA)
 	}
 }
 

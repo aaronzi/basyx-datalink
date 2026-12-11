@@ -54,16 +54,28 @@ func TestDial(t *testing.T) {
 			if err := yaml.Unmarshal([]byte(c.yaml), &entries); err != nil {
 				t.Fatal(err)
 			}
-			conn, err := New(entries).DialContext(context.Background(), "tcp", net.JoinHostPort(c.address, strconv.Itoa(port)))
-			if conn != nil {
-				conn.Close()
-			}
-			if c.allowed && err != nil {
-				t.Fatalf("denied: %v", err)
-			}
-			if !c.allowed && !errors.Is(err, ErrDenied) {
-				t.Fatalf("got %v, want ErrDenied", err)
+			address := net.JoinHostPort(c.address, strconv.Itoa(port))
+			g := New(entries)
+			for name, dial := range map[string]func(context.Context, string, string) (net.Conn, error){
+				"DialContext": g.DialContext, "Dialer": g.Dialer(c.address, port).DialContext,
+			} {
+				conn, err := dial(context.Background(), "tcp", address)
+				if conn != nil {
+					conn.Close()
+				}
+				if c.allowed && err != nil {
+					t.Fatalf("%s denied: %v", name, err)
+				}
+				if !c.allowed && !errors.Is(err, ErrDenied) {
+					t.Fatalf("%s: got %v, want ErrDenied", name, err)
+				}
 			}
 		})
+	}
+
+	// The dialer allows only the port it was made for.
+	g := New([]Entry{{Host: "localhost"}})
+	if _, err := g.Dialer("localhost", port).DialContext(context.Background(), "tcp", "localhost:"+strconv.Itoa(other)); !errors.Is(err, ErrDenied) {
+		t.Errorf("got %v, want ErrDenied", err)
 	}
 }

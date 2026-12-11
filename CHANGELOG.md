@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Read OPC UA device sources (`opc.tcp`, without security): observable
+  properties through one subscription per server, others polled. The
+  PM-200 demo runs its OPC UA mapping.
 * Read Modbus TCP device sources: coils, discrete inputs, holding and input
   registers, decoded by `modv_type` and the byte and word order. A device
   that fails is retried with backoff from one second to 30 seconds. The
