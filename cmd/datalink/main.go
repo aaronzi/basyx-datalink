@@ -218,9 +218,15 @@ func aasHTTPClient(cfg *config.Config) *http.Client {
 	transport.MaxIdleConnsPerHost = 32
 	c := &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	if o := cfg.AAS.Auth.OIDC; o.TokenURL != "" {
-		c.Transport = &aasclient.OIDC{Base: transport, Origins: aasOrigins(cfg), TokenURL: o.TokenURL,
-			ClientID: o.ClientID, Scopes: o.Scopes, Audience: o.Audience, Resource: o.Resource, Secret: o.ClientSecret.Read,
+		t := &aasclient.OIDC{Base: transport, Origins: aasOrigins(cfg), TokenURL: o.TokenURL,
+			ClientID: o.ClientID, Scopes: o.Scopes, Audience: o.Audience, Resource: o.Resource,
 			TokenClient: &http.Client{Timeout: 30 * time.Second, Transport: transport}}
+		if o.ClientKey != (secrets.Secret{}) {
+			t.Key, t.KeyID, t.AssertionAudience = o.ClientKey.Read, o.KeyID, o.AssertionAudience
+		} else {
+			t.Secret = o.ClientSecret.Read
+		}
+		c.Transport = t
 	}
 	return c
 }

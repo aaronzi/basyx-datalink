@@ -37,8 +37,16 @@ type OIDC struct {
 	Audience string
 	Resource string
 	// Secret reads the client secret, for every new token, so that a
-	// rotated secret is used without a restart.
+	// rotated secret is used without a restart. Without a Secret, Key reads
+	// the private key in PEM with which the client signs an assertion
+	// instead (private_key_jwt), and KeyID names it to the identity provider.
 	Secret func() (string, error)
+	Key    func() (string, error)
+	KeyID  string
+	// AssertionAudience is the audience of the assertion: the token
+	// endpoint if empty, as RFC 7523 says and Okta and Entra ID expect; the
+	// issuer for providers that follow its update, such as Keycloak 26.
+	AssertionAudience string
 	// TokenClient calls the token endpoint; it must have a timeout.
 	TokenClient *http.Client
 
@@ -130,18 +138,38 @@ func (o *OIDC) fetch(f *fetch) {
 // retrieve asks the identity provider for a token. It runs for no single
 // request, so it has its own deadline in case TokenClient has none.
 func (o *OIDC) retrieve() (*oauth2.Token, error) {
-	secret, err := o.Secret()
-	if err != nil {
-		return nil, fmt.Errorf("aas.auth.oidc.clientSecret: %w", err)
-	}
 	// The secret goes in the header only (client_secret_basic, which every
 	// server supports), never on to where a redirect points: oauth2 would
 	// otherwise send it again in the body after a failure, and Go keeps the
-	// header on a redirect to another port of the same host.
+	// header on a redirect to another port of the same host. The same holds
+	// for an assertion, which goes in the body.
 	client := *o.TokenClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	config := clientcredentials.Config{ClientID: o.ClientID, ClientSecret: secret, TokenURL: o.TokenURL, Scopes: o.Scopes,
+	config := clientcredentials.Config{ClientID: o.ClientID, TokenURL: o.TokenURL, Scopes: o.Scopes,
 		AuthStyle: oauth2.AuthStyleInHeader, EndpointParams: url.Values{}}
+	if o.Secret != nil {
+		secret, err := o.Secret()
+		if err != nil {
+			return nil, fmt.Errorf("aas.auth.oidc.clientSecret: %w", err)
+		}
+		config.ClientSecret = secret
+	} else {
+		key, err := o.Key()
+		if err != nil {
+			return nil, fmt.Errorf("aas.auth.oidc.clientKey: %w", err)
+		}
+		audience := o.AssertionAudience
+		if audience == "" {
+			audience = o.TokenURL
+		}
+		assertion, err := clientAssertion([]byte(key), o.KeyID, o.ClientID, audience, time.Now())
+		if err != nil {
+			return nil, fmt.Errorf("aas.auth.oidc.clientKey: %w", err)
+		}
+		config.AuthStyle = oauth2.AuthStyleInParams // client_id, and no secret
+		config.EndpointParams.Set("client_assertion_type", assertionType)
+		config.EndpointParams.Set("client_assertion", assertion)
+	}
 	if o.Audience != "" {
 		config.EndpointParams.Set("audience", o.Audience)
 	}

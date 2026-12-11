@@ -45,7 +45,14 @@ type Config struct {
 				TokenURL     string         `yaml:"tokenUrl"`
 				ClientID     string         `yaml:"clientId"`
 				ClientSecret secrets.Secret `yaml:"clientSecret"`
-				Scopes       []string       `yaml:"scopes"`
+				// ClientKey is a private key in PEM instead of the secret,
+				// for private_key_jwt; KeyID is its kid at the provider.
+				ClientKey secrets.Secret `yaml:"clientKey"`
+				KeyID     string         `yaml:"keyId"`
+				// AssertionAudience is the audience of the signed
+				// assertion; tokenUrl if empty, the issuer for Keycloak.
+				AssertionAudience string   `yaml:"assertionAudience"`
+				Scopes            []string `yaml:"scopes"`
 				// Audience and Resource go to the token endpoint if set:
 				// Auth0 needs the audience, ADFS the resource.
 				Audience string `yaml:"audience"`
@@ -155,7 +162,7 @@ func (c *Config) check() error {
 		}
 		c.AAS.Origins[i] = secrets.Origin(o)
 	}
-	if o := c.AAS.Auth.OIDC; o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != (secrets.Secret{}) {
+	if o := c.AAS.Auth.OIDC; o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != (secrets.Secret{}) || o.ClientKey != (secrets.Secret{}) {
 		u, err := url.Parse(o.TokenURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 			problems = append(problems, "aas.auth.oidc.tokenUrl must be an http(s) URL")
@@ -163,8 +170,13 @@ func (c *Config) check() error {
 		if o.ClientID == "" {
 			problems = append(problems, "aas.auth.oidc.clientId is required")
 		}
-		if (o.ClientSecret.Env == "") == (o.ClientSecret.File == "") {
-			problems = append(problems, "aas.auth.oidc.clientSecret needs either env or file")
+		secret, key := o.ClientSecret != (secrets.Secret{}), o.ClientKey != (secrets.Secret{})
+		switch {
+		case secret == key:
+			problems = append(problems, "aas.auth.oidc needs either clientSecret or clientKey")
+		case secret && (o.ClientSecret.Env == "") == (o.ClientSecret.File == ""),
+			key && (o.ClientKey.Env == "") == (o.ClientKey.File == ""):
+			problems = append(problems, "aas.auth.oidc.clientSecret and clientKey need either env or file")
 		}
 		if r, err := url.Parse(o.Resource); o.Resource != "" && (err != nil || !r.IsAbs() || r.Fragment != "") {
 			problems = append(problems, "aas.auth.oidc.resource must be an absolute URI without a fragment")

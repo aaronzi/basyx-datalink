@@ -147,6 +147,18 @@ func TestOIDC(t *testing.T) {
 	}
 }
 
+func TestOIDCClientKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	text := "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientKey: { file: /k.pem }, keyId: k1 }\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil || c.AAS.Auth.OIDC.ClientKey.File != "/k.pem" || c.AAS.Auth.OIDC.KeyID != "k1" {
+		t.Fatalf("%+v, %v", c, err)
+	}
+}
+
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
 		"NaN writes":                  "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
@@ -176,6 +188,8 @@ func TestInvalidValues(t *testing.T) {
 		"oidc secret env and file":    "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S, file: /f } }\n",
 		"oidc without token URL":      "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { clientId: d, clientSecret: { env: S } }\n",
 		"oidc token URL without host": "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: \"https:///token\", clientId: d, clientSecret: { env: S } }\n",
+		"oidc secret and key":         "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S }, clientKey: { file: /k } }\n",
+		"oidc key env and file":       "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientKey: { env: K, file: /k } }\n",
 		"oidc relative resource":      "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S }, resource: api }\n",
 		"oidc resource with fragment": "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S }, resource: \"https://api#x\" }\n",
 		"oidc token URL over ftp":     "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: ftp://idp/token, clientId: d, clientSecret: { env: S } }\n",
