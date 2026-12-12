@@ -103,6 +103,11 @@ type Config struct {
 			CA          string         `yaml:"ca"`          // PEM file of the CAs to trust instead of the system's
 			Username    secrets.Secret `yaml:"username"`
 			Password    secrets.Secret `yaml:"password"`
+			// Certificate and Key are PEM files of DataLink's client
+			// certificate with its chain and of its private key, sent if the
+			// broker asks for one (mTLS); they need TLS, as ca does.
+			Certificate string `yaml:"certificate"`
+			Key         string `yaml:"key"`
 		} `yaml:"mqtt"`
 		// AMQP is the broker BaSyx Go publishes its events to
 		// (BASYX_EVENTING_SINKS=amqp), with a queue of DataLink's own.
@@ -113,6 +118,11 @@ type Config struct {
 			CA       string         `yaml:"ca"`       // PEM file of the CAs to trust instead of the system's
 			Username secrets.Secret `yaml:"username"`
 			Password secrets.Secret `yaml:"password"`
+			// Certificate and Key are PEM files of DataLink's client
+			// certificate with its chain and of its private key, sent if the
+			// broker asks for one (mTLS); they need TLS, as ca does.
+			Certificate string `yaml:"certificate"`
+			Key         string `yaml:"key"`
 		} `yaml:"amqp"`
 		// Kafka is the cluster BaSyx Go publishes its events to
 		// (BASYX_EVENTING_SINKS=kafka).
@@ -124,6 +134,11 @@ type Config struct {
 			SASL     string         `yaml:"sasl"` // PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512; none if empty
 			Username secrets.Secret `yaml:"username"`
 			Password secrets.Secret `yaml:"password"`
+			// Certificate and Key are PEM files of DataLink's client
+			// certificate with its chain and of its private key, sent if the
+			// broker asks for one (mTLS); they need TLS, as ca does.
+			Certificate string `yaml:"certificate"`
+			Key         string `yaml:"key"`
 		} `yaml:"kafka"`
 		Resync time.Duration `yaml:"resync"`
 	} `yaml:"events"`
@@ -208,9 +223,7 @@ func (c *Config) check() error {
 		}
 		c.AAS.Origins[i] = secrets.Origin(o)
 	}
-	if t := c.AAS.TLS; (t.Certificate == "") != (t.Key == "") {
-		problems = append(problems, "aas.tls.certificate and aas.tls.key go together")
-	}
+	problems = append(problems, pairProblems("aas.tls", c.AAS.TLS.Certificate, c.AAS.TLS.Key)...)
 	if o := c.AAS.Auth.OIDC; o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != (secrets.Secret{}) || o.ClientKey != (secrets.Secret{}) {
 		u, err := url.Parse(o.TokenURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
@@ -272,9 +285,10 @@ func (c *Config) check() error {
 		if m.Username.Env != "" && m.Username.File != "" || m.Password.Env != "" && m.Password.File != "" {
 			problems = append(problems, "events.mqtt.username and password need either env or file, not both")
 		}
-		if m.CA != "" && !strings.HasPrefix(m.Broker, "mqtts:") && !strings.HasPrefix(m.Broker, "tls:") {
-			problems = append(problems, "events.mqtt.ca needs mqtts:// or tls://")
+		if (m.CA != "" || m.Certificate != "") && !strings.HasPrefix(m.Broker, "mqtts:") && !strings.HasPrefix(m.Broker, "tls:") {
+			problems = append(problems, "events.mqtt.ca, certificate and key need mqtts:// or tls://")
 		}
+		problems = append(problems, pairProblems("events.mqtt", m.Certificate, m.Key)...)
 	case "amqp":
 		a := &c.Events.AMQP
 		u, err := url.Parse(a.Broker)
@@ -296,9 +310,10 @@ func (c *Config) check() error {
 			problems = append(problems, "events.amqp.address is required, such as /queues/datalink.events")
 		}
 		problems = append(problems, credentialProblems("events.amqp", a.Username, a.Password, a.Username != (secrets.Secret{}) || a.Password != (secrets.Secret{}))...)
-		if a.CA != "" && !strings.HasPrefix(a.Broker, "amqps:") {
-			problems = append(problems, "events.amqp.ca needs amqps://")
+		if (a.CA != "" || a.Certificate != "") && !strings.HasPrefix(a.Broker, "amqps:") {
+			problems = append(problems, "events.amqp.ca, certificate and key need amqps://")
 		}
+		problems = append(problems, pairProblems("events.amqp", a.Certificate, a.Key)...)
 	case "kafka":
 		k := &c.Events.Kafka
 		if len(k.Brokers) == 0 {
@@ -320,9 +335,10 @@ func (c *Config) check() error {
 		if k.SASL == "" && (k.Username != (secrets.Secret{}) || k.Password != (secrets.Secret{})) {
 			problems = append(problems, "events.kafka.username and password need events.kafka.sasl")
 		}
-		if k.CA != "" && !k.TLS {
-			problems = append(problems, "events.kafka.ca needs events.kafka.tls")
+		if (k.CA != "" || k.Certificate != "") && !k.TLS {
+			problems = append(problems, "events.kafka.ca, certificate and key need events.kafka.tls")
 		}
+		problems = append(problems, pairProblems("events.kafka", k.Certificate, k.Key)...)
 	default:
 		problems = append(problems, fmt.Sprintf("events.source %q is not supported; use feed, mqtt, amqp, kafka or none", c.Events.Source))
 	}
@@ -438,6 +454,15 @@ func SecureURL(raw string) bool {
 func loopback(host string) bool {
 	ip, err := netip.ParseAddr(host)
 	return host == "localhost" || err == nil && ip.IsLoopback()
+}
+
+// pairProblems checks that a client certificate and its key are set
+// together.
+func pairProblems(section, certificate, key string) []string {
+	if (certificate == "") != (key == "") {
+		return []string{section + ".certificate and " + section + ".key go together"}
+	}
+	return nil
 }
 
 // credentialProblems checks a user name and password that are used

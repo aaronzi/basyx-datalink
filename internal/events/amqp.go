@@ -23,6 +23,9 @@ type AMQP struct {
 	Address  string         // the source address, such as /queues/datalink.events
 	HostName string         // the connection's hostname, such as vhost:basyx; the broker's host if empty
 	RootCAs  *x509.CertPool // to check the broker's certificate; the system's if nil
+	// ClientCertificate gives DataLink's client certificate to a broker that
+	// asks for one (mTLS); none if nil.
+	ClientCertificate func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
 	// Credential gives the user name and password for SASL PLAIN, read at
 	// each connection so that a rotated secret is used on the next one.
 	// Without a user name, no SASL is used.
@@ -69,7 +72,8 @@ func (a *AMQP) receive(ctx context.Context, deliver func(Event), lost func()) er
 		}
 	}
 	if a.Broker.Scheme == "amqps" {
-		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: a.Broker.Hostname(), RootCAs: a.RootCAs}
+		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: a.Broker.Hostname(), RootCAs: a.RootCAs,
+			GetClientCertificate: a.ClientCertificate}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

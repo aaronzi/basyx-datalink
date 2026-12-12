@@ -134,7 +134,11 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		source := &events.MQTT{Broker: broker, TopicPrefix: m.TopicPrefix, ClientID: m.ClientID, RootCAs: roots, Log: log,
+		cert, err := clientCertificate("events.mqtt", m.Certificate, m.Key, log)
+		if err != nil {
+			return err
+		}
+		source := &events.MQTT{Broker: broker, TopicPrefix: m.TopicPrefix, ClientID: m.ClientID, RootCAs: roots, ClientCertificate: cert, Log: log,
 			Credential: credential("events.mqtt", m.Username, m.Password)}
 		// The broker keeps sending while a discovery runs. The queue keeps
 		// one event per submodel and change; past that, a full discovery
@@ -150,7 +154,11 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		source := &events.AMQP{Broker: broker, Address: a.Address, HostName: a.HostName, RootCAs: roots, Log: log,
+		cert, err := clientCertificate("events.amqp", a.Certificate, a.Key, log)
+		if err != nil {
+			return err
+		}
+		source := &events.AMQP{Broker: broker, Address: a.Address, HostName: a.HostName, RootCAs: roots, ClientCertificate: cert, Log: log,
 			Credential: credential("events.amqp", a.Username, a.Password)}
 		go source.Run(ctx, deliver, missed)
 	case "kafka":
@@ -159,7 +167,11 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		source := &events.Kafka{Brokers: k.Brokers, Topic: k.Topic, TLS: k.TLS, RootCAs: roots, SASL: k.SASL, Log: log,
+		cert, err := clientCertificate("events.kafka", k.Certificate, k.Key, log)
+		if err != nil {
+			return err
+		}
+		source := &events.Kafka{Brokers: k.Brokers, Topic: k.Topic, TLS: k.TLS, RootCAs: roots, ClientCertificate: cert, SASL: k.SASL, Log: log,
 			Credential: credential("events.kafka", k.Username, k.Password)}
 		go source.Run(ctx, time.Now(), deliver, missed)
 	}
@@ -253,36 +265,11 @@ func aasHTTPClient(cfg *config.Config, log *slog.Logger) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	if t := cfg.AAS.TLS; t.Certificate != "" {
-		// Read for every handshake, so that a renewed certificate is used
-		// without a restart, and once now, so that a wrong one fails early.
-		var last atomic.Pointer[tls.Certificate]
-		load := func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			c, err := tls.LoadX509KeyPair(t.Certificate, t.Key)
-			switch {
-			case err == nil:
-				last.Store(&c)
-			case last.Load() == nil:
-				return nil, fmt.Errorf("aas.tls: %w", err)
-			default:
-				// Such as between the writes of a renewal that writes the
-				// certificate and the key one after the other.
-				log.Warn("using the last client certificate that could be read", "error", fmt.Errorf("aas.tls: %w", err))
-			}
-			cert := last.Load()
-			// As Go does with Certificates: a server that trusts other CAs
-			// gets none, rather than one it refuses.
-			if cri != nil && cri.SupportsCertificate(cert) != nil {
-				return new(tls.Certificate), nil
-			}
-			return cert, nil
-		}
-		if _, err := load(nil); err != nil {
-			return nil, err
-		}
-		transport.TLSClientConfig.GetClientCertificate = load
+	cert, err := clientCertificate("aas.tls", cfg.AAS.TLS.Certificate, cfg.AAS.TLS.Key, log)
+	if err != nil {
+		return nil, err
 	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12, GetClientCertificate: cert}
 	c := &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	if o := cfg.AAS.Auth.OIDC; o.TokenURL != "" {
 		t := &aasclient.OIDC{Base: transport, Origins: aasOrigins(cfg), TokenURL: o.TokenURL,
@@ -311,6 +298,41 @@ func aasOrigins(cfg *config.Config) []string {
 		}
 	}
 	return out
+}
+
+// clientCertificate gives DataLink's client certificate for
+// tls.Config.GetClientCertificate, or nil if certificate is empty. The pair
+// is read for every handshake, so that a renewed certificate is used without
+// a restart, and once now, so that a wrong one fails early.
+func clientCertificate(setting, certificate, key string, log *slog.Logger) (func(*tls.CertificateRequestInfo) (*tls.Certificate, error), error) {
+	if certificate == "" {
+		return nil, nil
+	}
+	var last atomic.Pointer[tls.Certificate]
+	load := func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		c, err := tls.LoadX509KeyPair(certificate, key)
+		switch {
+		case err == nil:
+			last.Store(&c)
+		case last.Load() == nil:
+			return nil, fmt.Errorf("%s: %w", setting, err)
+		default:
+			// Such as between the writes of a renewal that writes the
+			// certificate and the key one after the other.
+			log.Warn("using the last client certificate that could be read", "error", fmt.Errorf("%s: %w", setting, err))
+		}
+		cert := last.Load()
+		// As Go does with Certificates: a server that trusts other CAs
+		// gets none, rather than one it refuses.
+		if cri != nil && cri.SupportsCertificate(cert) != nil {
+			return new(tls.Certificate), nil
+		}
+		return cert, nil
+	}
+	if _, err := load(nil); err != nil {
+		return nil, err
+	}
+	return load, nil
 }
 
 // certificates reads the CAs of a PEM file, or gives nil for the system's
