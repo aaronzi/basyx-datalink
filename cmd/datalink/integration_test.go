@@ -105,7 +105,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		server[k] = v
 	}
 	var files []testcontainers.ContainerFile
-	st := stack{tokens: &atomic.Int32{}, refuse: &atomic.Int32{}, rejected: &atomic.Int32{}}
+	st := stack{tokens: &atomic.Int32{}, refuse: &atomic.Int32{}, forbid: &atomic.Bool{}, rejected: &atomic.Int32{}}
 	dir := t.TempDir()
 	write := func(name string, v any) string {
 		b, ok := v.([]byte)
@@ -395,6 +395,10 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		var mu sync.Mutex
 		revoked := map[string]bool{}
 		proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPatch && st.forbid.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			auth := r.Header.Get("Authorization")
 			mu.Lock()
 			if auth != "" && r.Method == http.MethodPatch && st.refuse.Add(-1) >= 0 {
@@ -460,6 +464,7 @@ type stack struct {
 	auth     string                          // the aas.auth section of DataLink's configuration
 	tokens   *atomic.Int32                   // token requests
 	refuse   *atomic.Int32                   // writes the proxy still refuses with 401
+	forbid   *atomic.Bool                    // the proxy refuses writes with 403 while set
 	rejected *atomic.Int32                   // 401s from BaSyx Go itself
 }
 
@@ -691,6 +696,7 @@ func registries(t *testing.T, provider idp) {
 
 	t.Setenv("PM200_USER", "user")
 	t.Setenv("PM200_PASSWORD", "password")
+	t.Setenv("ADMIN_TOKEN", "registries-admin-token")
 	out := startDataLink(t, fmt.Sprintf(`aas:
   aasRegistry: %[1]s
   submodelRegistry: %[1]s
@@ -709,6 +715,9 @@ events:
     url: %[1]s
     interval: 200ms
   resync: 10m
+admin:
+  listen: 127.0.0.1:0
+  token: { env: ADMIN_TOKEN }
 `, url, aidID, device.URL, st.auth))
 	plan0, plan1 := aimcID+"#0", aimcID+"#1"
 	out.waitFor(t, "plan started", plan0, 1)
@@ -764,6 +773,41 @@ events:
 		if n := st.rejected.Load(); n != 0 {
 			t.Errorf("BaSyx Go refused %d expired or invalid tokens", n)
 		}
+	}
+
+	// A write the AAS refuses shows in the plan's status, at its sink,
+	// until a write succeeds again.
+	failing := func() string {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+out.value("admin API listening", "address")+"/mappings", nil)
+		req.Header.Set("Authorization", "Bearer registries-admin-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var list struct{ Mappings []runtime.Status }
+		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range list.Mappings {
+			if m.State == "failing" && m.Sink != "" && strings.Contains(m.Error, "403") {
+				return m.Sink
+			}
+		}
+		return ""
+	}
+	st.forbid.Store(true)
+	voltage.Store(232)
+	for deadline := time.Now().Add(30 * time.Second); failing() == ""; time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no plan is failing at a sink while the AAS refuses writes")
+		}
+	}
+	st.forbid.Store(false)
+	voltage.Store(233)
+	average("233")
+	if sink := failing(); sink != "" {
+		t.Errorf("still failing at %s after a write", sink)
 	}
 
 	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {
@@ -1003,7 +1047,9 @@ func TestAdminOIDC(t *testing.T) {
 
 	// Studio's service account has the viewer and operator roles.
 	tokenURL := st.idp + "/realms/basyx/protocol/openid-connect/token"
-	tok, err := (&clientcredentials.Config{ClientID: "studio", ClientSecret: "studio-secret", TokenURL: tokenURL}).Token(context.Background())
+	// The realm's tokens expire after 15 seconds; the source renews them.
+	studio := (&clientcredentials.Config{ClientID: "studio", ClientSecret: "studio-secret", TokenURL: tokenURL}).TokenSource(context.Background())
+	tok, err := studio.Token()
 	if err != nil {
 		t.Fatal(err)
 	}

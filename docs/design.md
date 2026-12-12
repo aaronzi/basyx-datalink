@@ -1008,7 +1008,9 @@ EdDSA). The keys come from `jwksUrl`, or from the `jwks_uri` that discovery
 at the issuer gives. DataLink fetches them at the first token, and again
 when no key verifies a token, such as after the issuer rotated its keys,
 but at most every 10 seconds, so that forged tokens do not make it ask the
-issuer for each. The fetch does not depend on the caller's request. While
+issuer for each. The fetch does not depend on the caller's request. Keys
+it can not use, such as encryption keys or keys of other algorithms, are
+left out. While
 the keys can not be fetched, requests get 503. The audience should be one
 that only DataLink accepts, not that of the AAS API, so that a token for
 another service does not reach the admin API. `jwksUrl` is for an

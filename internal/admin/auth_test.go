@@ -13,6 +13,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -32,9 +33,11 @@ import (
 type issuer struct {
 	*httptest.Server
 	rsa, ec   crypto.Signer
-	discovery atomic.Int32 // discovery requests
-	fetches   atomic.Int32 // key requests
+	discovery atomic.Int32 // discovery requests, also while down
+	fetches   atomic.Int32 // key requests, also while down
 	down      atomic.Bool
+	hang      chan struct{}     // if set before requests, key requests wait for it
+	extra     []json.RawMessage // keys published besides the issuer's
 }
 
 func newIssuer(t *testing.T) *issuer {
@@ -49,21 +52,33 @@ func newIssuer(t *testing.T) *issuer {
 	}
 	is := &issuer{rsa: rk, ec: ek}
 	is.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			is.discovery.Add(1)
+		case "/certs":
+			is.fetches.Add(1)
+			if is.hang != nil {
+				<-is.hang
+			}
+		}
 		if is.down.Load() {
 			http.Error(w, "down", http.StatusBadGateway)
 			return
 		}
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			is.discovery.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": is.URL, "jwks_uri": is.URL + "/certs",
 				"id_token_signing_alg_values_supported": []string{"RS256", "ES256"}})
 		case "/certs":
-			is.fetches.Add(1)
-			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
-				{Key: rk.Public(), KeyID: "RS256", Algorithm: "RS256", Use: "sig"},
+			keys := slices.Clone(is.extra)
+			for _, k := range []jose.JSONWebKey{
+				{Key: is.rsa.Public(), KeyID: "RS256", Algorithm: "RS256", Use: "sig"},
 				{Key: ek.Public(), KeyID: "ES256", Algorithm: "ES256", Use: "sig"},
-			}})
+			} {
+				b, _ := k.MarshalJSON()
+				keys = append(keys, b)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
 		default:
 			http.NotFound(w, r)
 		}
@@ -168,6 +183,14 @@ func TestOIDC(t *testing.T) {
 			t.Errorf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.status)
 		}
 	}
+	// The scheme is case-insensitive.
+	r := httptest.NewRequest(http.MethodGet, "/mappings", nil)
+	r.Header.Set("Authorization", "bearer "+is.token(t, "RS256", viewer(Viewer)))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Errorf("lowercase scheme: %d %s", w.Code, w.Body)
+	}
 	// One fetch: the forged token came within refetch of it.
 	if n, f := is.discovery.Load(), is.fetches.Load(); n != 1 || f != 1 {
 		t.Errorf("%d discoveries, %d fetches", n, f)
@@ -230,8 +253,9 @@ func TestOIDCUnavailable(t *testing.T) {
 		t.Errorf("no token: %d", w.Code)
 	}
 
-	if f := is.discovery.Load() + is.fetches.Load(); f != 0 {
-		t.Errorf("%d requests to the provider while down", f)
+	// One discovery, then none within refetch.
+	if n, f := is.discovery.Load(), is.fetches.Load(); n != 1 || f != 0 {
+		t.Errorf("%d discoveries and %d fetches while down", n, f)
 	}
 
 	// With jwksUrl and the provider down, also 503.
@@ -249,8 +273,91 @@ func TestOIDCUnavailable(t *testing.T) {
 	if w := get(h, "/mappings", is.token(t, "RS256", map[string]any{"iss": a.Issuer, "realm_access": viewer(Viewer)["realm_access"]})); w.Code != http.StatusOK {
 		t.Errorf("with jwksUrl: %d %s", w.Code, w.Body)
 	}
-	if n := is.discovery.Load(); n != 0 {
+	if n := is.discovery.Load(); n != 1 {
 		t.Errorf("%d discoveries", n)
+	}
+}
+
+// backdate makes the last fetch of the keys older than refetch.
+func backdate(k *keySet) {
+	k.mu.Lock()
+	k.fetched = k.fetched.Add(-refetch)
+	k.mu.Unlock()
+}
+
+// TestRecoveryAndRotation: after the provider was down, and after it
+// rotated its keys, the keys are fetched again once refetch has passed.
+func TestRecoveryAndRotation(t *testing.T) {
+	is := newIssuer(t)
+	k := &keySet{issuer: is.URL, client: is.Client(), log: discard}
+	ctx := context.Background()
+	is.down.Store(true)
+	if _, err := k.VerifySignature(ctx, is.token(t, "RS256", nil)); !errors.Is(err, errUnavailable) {
+		t.Fatalf("while down: %v", err)
+	}
+	is.down.Store(false)
+	if _, err := k.VerifySignature(ctx, is.token(t, "RS256", nil)); !errors.Is(err, errUnavailable) {
+		t.Fatalf("within refetch of the failure: %v", err)
+	}
+	backdate(k)
+	if _, err := k.VerifySignature(ctx, is.token(t, "RS256", nil)); err != nil {
+		t.Fatalf("after the outage: %v", err)
+	}
+
+	rotated, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	is.rsa = rotated
+	if _, err := k.VerifySignature(ctx, is.token(t, "RS256", nil)); err == nil || errors.Is(err, errUnavailable) {
+		t.Fatalf("a new key within refetch: %v", err)
+	}
+	backdate(k)
+	if _, err := k.VerifySignature(ctx, is.token(t, "RS256", nil)); err != nil {
+		t.Fatalf("after the rotation: %v", err)
+	}
+	if f := is.fetches.Load(); f != 2 {
+		t.Errorf("%d fetches", f)
+	}
+}
+
+// TestUnusableKeys: keys DataLink can not use do not spoil the others.
+func TestUnusableKeys(t *testing.T) {
+	is := newIssuer(t)
+	is.extra = []json.RawMessage{
+		[]byte(`{"kty":"OKP","crv":"Ed448","x":"AAAA","kid":"ed448"}`),
+		[]byte(`{"kty":"EC","crv":"secp256k1","x":"AAAA","y":"AAAA","kid":"k1","alg":"ES256K"}`),
+	}
+	// Keycloak's encryption key, here the issuer's own RSA key: tokens
+	// signed with it do not get in.
+	enc, _ := jose.JSONWebKey{Key: is.rsa.Public(), KeyID: "RS256", Algorithm: "RSA-OAEP", Use: "enc"}.MarshalJSON()
+	is.extra = append(is.extra, enc)
+	k := &keySet{issuer: is.URL, client: is.Client(), log: discard}
+	keys, err := k.load()
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("%d keys, %v", len(keys), err)
+	}
+	h := API{Auth: is.auth(), Plans: func() []runtime.Status { return nil }, Log: discard}.Handler()
+	if w := get(h, "/mappings", is.token(t, "RS256", viewer(Viewer))); w.Code != http.StatusOK {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
+// TestWaitingCallerGivesUp: a caller that waits for a slow fetch returns at
+// its own deadline.
+func TestWaitingCallerGivesUp(t *testing.T) {
+	is := newIssuer(t)
+	is.hang = make(chan struct{})
+	defer close(is.hang)
+	h := API{Auth: is.auth(), Plans: func() []runtime.Status { return nil }, Log: discard}.Handler()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/mappings", nil)
+	r.Header.Set("Authorization", "Bearer "+is.token(t, "RS256", viewer(Viewer)))
+	start := time.Now()
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("returned after %v", d)
 	}
 }
 

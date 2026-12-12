@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,11 +108,11 @@ type keySet struct {
 	client      *http.Client
 	log         *slog.Logger
 
-	fetch   sync.Mutex // held while fetching
-	mu      sync.Mutex
-	keys    []jose.JSONWebKey
-	fetched time.Time // of the last attempt
-	failed  bool      // the last attempt
+	mu       sync.Mutex
+	keys     []jose.JSONWebKey
+	fetched  time.Time     // when the last attempt ended
+	failed   bool          // the last attempt
+	inflight chan struct{} // closed when the running fetch ends
 }
 
 func (k *keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error) {
@@ -123,43 +124,51 @@ func (k *keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
-	keys, fetched := k.current()
-	if payload, ok := verifyWith(jws, keys); ok {
-		return payload, nil
-	}
-	k.fetch.Lock()
-	defer k.fetch.Unlock()
-	if keys, last := k.current(); !last.Equal(fetched) || time.Since(last) < refetch {
-		// Fetched meanwhile, or just before: no new fetch.
+	for started := false; ; {
+		k.mu.Lock()
+		keys, at := k.keys, k.fetched
+		k.mu.Unlock()
 		if payload, ok := verifyWith(jws, keys); ok {
 			return payload, nil
 		}
 		k.mu.Lock()
-		failed := k.failed
+		if !k.fetched.Equal(at) {
+			k.mu.Unlock()
+			continue // new keys meanwhile
+		}
+		failed, wait := k.failed, k.inflight
+		if wait == nil && !started && time.Since(at) >= refetch {
+			wait, started = make(chan struct{}), true
+			k.inflight = wait
+			go k.refresh(wait)
+		}
 		k.mu.Unlock()
-		return nil, k.unavailable(ctx, failed)
+		if wait == nil {
+			// No fetch now: answer with the keys there are.
+			return nil, k.unavailable(ctx, failed)
+		}
+		// Waiting is up to the caller; the fetch goes on without it.
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	keys, err = k.load()
+}
+
+// refresh fetches the keys and closes done.
+func (k *keySet) refresh(done chan struct{}) {
+	keys, err := k.load()
+	if err != nil {
+		k.log.Warn("fetching the keys of the admin API's identity provider failed", "issuer", k.issuer, "error", err, "retry", refetch.String())
+	}
 	k.mu.Lock()
-	k.fetched, k.failed = time.Now(), err != nil
+	k.fetched, k.failed, k.inflight = time.Now(), err != nil, nil
 	if err == nil {
 		k.keys = keys
 	}
 	k.mu.Unlock()
-	if err != nil {
-		k.log.Warn("fetching the keys of the admin API's identity provider failed", "issuer", k.issuer, "error", err, "retry", refetch.String())
-		return nil, k.unavailable(ctx, true)
-	}
-	if payload, ok := verifyWith(jws, keys); ok {
-		return payload, nil
-	}
-	return nil, errors.New("no key of the issuer verifies the token")
-}
-
-func (k *keySet) current() ([]jose.JSONWebKey, time.Time) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.keys, k.fetched
+	close(done)
 }
 
 // unavailable flags the caller's request if the keys could not be fetched.
@@ -215,11 +224,22 @@ func (k *keySet) load() ([]jose.JSONWebKey, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", url, resp.Status)
 	}
-	var set jose.JSONWebKeySet
+	var set struct{ Keys []json.RawMessage }
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&set); err != nil {
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
-	return set.Keys, nil
+	// Keys DataLink can not use are left out (RFC 7517, section 5), such
+	// as encryption keys or those of curves go-jose does not know.
+	var keys []jose.JSONWebKey
+	for _, raw := range set.Keys {
+		var key jose.JSONWebKey
+		if json.Unmarshal(raw, &key) != nil || (key.Use != "" && key.Use != "sig") ||
+			(key.Algorithm != "" && !slices.Contains(algorithms, key.Algorithm)) {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // roles reads the roles at the claim: a claim of that name, else the path
@@ -253,8 +273,9 @@ func roles(claims map[string]any, claim string) []string {
 // require serves next to callers with the role.
 func require(auth Auth, role string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || token == "" {
+		// The scheme is case-insensitive (RFC 9110, section 11.1).
+		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			fail(w, http.StatusUnauthorized, "a bearer token is required")
 			return
