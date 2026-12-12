@@ -975,7 +975,11 @@ pair it read and logs a warning. Without
 `clientSecret` and `clientKey`, the certificate authenticates DataLink at
 the token endpoint (`tls_client_auth`, RFC 8705), which then must be
 `https`. A provider can also bind the token to the certificate (RFC 8705,
-section 3), which is tested with Keycloak. BaSyx Go 1.1.7 serves plain
+section 3), which is tested with Keycloak. Connections that stay open keep
+the certificate they started with, so after a renewal a new token can be
+bound to the new certificate while requests still go over a connection
+with the old one: where a server or gateway enforces the binding, a
+renewal needs a restart of DataLink. BaSyx Go 1.1.7 serves plain
 HTTP and does not check such a binding, so with BaSyx Go, mTLS ends at the
 ingress or reverse proxy in front of it. Its identity needs read access to the
 AIMC, AID and source submodels and write access to the sink elements. With
@@ -1227,7 +1231,10 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
   Mosquitto and an HTTP mock, and BaSyx Go with ABAC behind each identity
   provider of BaSyx Go's examples that runs in a container: Keycloak, with
-  a client secret and with a client key, and Ory Hydra. Their tokens expire
+  a client secret, with a client key and with a client certificate, and Ory
+  Hydra. With the certificate, Keycloak serves HTTPS and authenticates
+  DataLink by it, and BaSyx Go is behind a proxy in the test that requires
+  it (mTLS), as an ingress would. Their tokens expire
   after 15 seconds, so the tests see DataLink replace them before BaSyx Go
   refuses one, and a proxy refuses one write with 401 to see DataLink get a
   new token and send it again. Entra ID, the third provider of the

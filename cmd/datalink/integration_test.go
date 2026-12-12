@@ -12,12 +12,14 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"math/big"
 	"net"
@@ -126,7 +128,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		var endpoint, issuer, tokenPath string
 		var formula map[string]any
 		switch provider {
-		case keycloak, keycloakKey:
+		case keycloak, keycloakKey, keycloakCert:
 			client := map[string]any{"clientAuthenticatorType": "client-secret", "secret": "datalink-secret"}
 			st.auth = "clientSecret: { env: DATALINK_SECRET }"
 			t.Setenv("DATALINK_SECRET", "datalink-secret")
@@ -149,20 +151,44 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 				// assertion.
 				st.auth = fmt.Sprintf("clientKey: { file: %s }, keyId: datalink-1, assertionAudience: \"http://keycloak:8080/realms/basyx\"", pemPath)
 			}
+			cmd := []string{"start-dev", "--import-realm", "--hostname=http://keycloak:8080", "--hostname-backchannel-dynamic=true"}
+			ports := []string{"8080/tcp"}
+			var kcFiles []testcontainers.ContainerFile
+			if provider == keycloakCert {
+				// Keycloak also serves HTTPS, where it authenticates
+				// DataLink by its client certificate, as the AAS proxy
+				// does. One CA signs both servers' certificates.
+				var cert, key string
+				st.ca, cert, key = testCertificates(t, t.TempDir(), "keycloak")
+				st.clientCA, st.clientCert, st.clientKey = testCertificates(t, t.TempDir())
+				client = map[string]any{"clientAuthenticatorType": "client-x509", "attributes": map[string]string{"x509.subjectdn": "CN=broker"}}
+				cmd = append(cmd, "--https-certificate-file=/certs/cert.pem", "--https-certificate-key-file=/certs/key.pem",
+					"--https-client-auth=request", "--truststore-paths=/certs/client-ca.pem")
+				ports = append(ports, "8443/tcp")
+				kcFiles = append(kcFiles,
+					testcontainers.ContainerFile{HostFilePath: cert, ContainerFilePath: "/certs/cert.pem", FileMode: 0o644},
+					testcontainers.ContainerFile{HostFilePath: key, ContainerFilePath: "/certs/key.pem", FileMode: 0o644},
+					testcontainers.ContainerFile{HostFilePath: st.clientCA, ContainerFilePath: "/certs/client-ca.pem", FileMode: 0o644})
+			}
 			// The issuer is the same for DataLink on the host and BaSyx Go
 			// in the network, which checks it and fetches the keys from it.
 			// The token endpoint answers on whatever address it is called,
 			// which is the audience of a client assertion.
 			kc := start("keycloak/keycloak:26.8.1", []string{"keycloak"},
-				testcontainers.WithCmd("start-dev", "--import-realm", "--hostname=http://keycloak:8080", "--hostname-backchannel-dynamic=true"),
-				testcontainers.WithFiles(testcontainers.ContainerFile{
+				testcontainers.WithCmd(cmd...),
+				testcontainers.WithFiles(append(kcFiles, testcontainers.ContainerFile{
 					HostFilePath: write("realm.json", keycloakRealm(client)), ContainerFilePath: "/opt/keycloak/data/import/basyx.json", FileMode: 0o644,
-				}),
-				testcontainers.WithExposedPorts("8080/tcp"),
+				})...),
+				testcontainers.WithExposedPorts(ports...),
 				testcontainers.WithWaitStrategy(wait.ForHTTP("/realms/basyx").WithPort("8080/tcp").WithStartupTimeout(3*time.Minute)))
 			var err error
 			if endpoint, err = kc.PortEndpoint(ctx, "8080/tcp", "http"); err != nil {
 				t.Fatal(err)
+			}
+			if provider == keycloakCert {
+				if st.secureIDP, err = kc.PortEndpoint(ctx, "8443/tcp", "https"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			st.idp = endpoint
 			issuer, tokenPath = "http://keycloak:8080/realms/basyx", "/realms/basyx/protocol/openid-connect/token"
@@ -223,6 +249,12 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		}))
 		t.Cleanup(tokens.Close)
 		st.auth = fmt.Sprintf("  auth:\n    oidc: { tokenUrl: %s%s, clientId: datalink, %s }\n", tokens.URL, tokenPath, st.auth)
+		if provider == keycloakCert {
+			// No proxy can count these token requests, since Keycloak must
+			// see the certificate; the AAS proxy counts new tokens instead.
+			st.auth = fmt.Sprintf("  tls: { ca: %s, certificate: %s, key: %s }\n  auth:\n    oidc: { tokenUrl: \"%s%s\", clientId: datalink }\n",
+				st.ca, st.clientCert, st.clientKey, st.secureIDP, tokenPath)
+		}
 		files = append(files,
 			testcontainers.ContainerFile{HostFilePath: write("trustlist.json", []map[string]any{
 				{"issuer": issuer, "audience": "basyx-api"},
@@ -394,14 +426,18 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		// It refuses as many writes as refuse says, and from then on every
 		// request with their tokens, as a gateway would after revoking them.
 		var mu sync.Mutex
-		revoked := map[string]bool{}
-		proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		revoked, seen := map[string]bool{}, map[string]bool{}
+		proxy = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodPatch && st.forbid.Load() {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
 			auth := r.Header.Get("Authorization")
 			mu.Lock()
+			if provider == keycloakCert && auth != "" && !seen[auth] {
+				seen[auth] = true
+				st.tokens.Add(1)
+			}
 			if auth != "" && r.Method == http.MethodPatch && st.refuse.Add(-1) >= 0 {
 				revoked[auth] = true
 			}
@@ -413,6 +449,22 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			}
 			forward.ServeHTTP(w, r)
 		}))
+		if provider == keycloakCert {
+			// mTLS, as at an ingress in front of BaSyx Go.
+			pair, err := tls.LoadX509KeyPair(filepath.Join(filepath.Dir(st.ca), "cert.pem"), filepath.Join(filepath.Dir(st.ca), "key.pem"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			clients, err := certificates("client CA", st.clientCA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients}
+			proxy.Config.ErrorLog = log.New(io.Discard, "", 0) // the refused handshake of the test
+			proxy.StartTLS()
+		} else {
+			proxy.Start()
+		}
 		t.Cleanup(proxy.Close)
 		server["GENERAL_AASREGISTRYINTEGRATION"] = "true"
 		server["GENERAL_SUBMODELREGISTRYINTEGRATION"] = "true"
@@ -453,7 +505,10 @@ const (
 	noProvider  idp = ""
 	keycloak    idp = "Keycloak"
 	keycloakKey idp = "Keycloak with a client key"
-	hydra       idp = "Ory Hydra"
+	// keycloakCert authenticates DataLink by its client certificate, at
+	// Keycloak over HTTPS and at an mTLS proxy in front of BaSyx Go.
+	keycloakCert idp = "Keycloak with a client certificate"
+	hydra        idp = "Ory Hydra"
 )
 
 // stack is what basyx started.
@@ -467,6 +522,9 @@ type stack struct {
 	refuse   *atomic.Int32                   // writes the proxy still refuses with 401
 	forbid   *atomic.Bool                    // the proxy refuses writes with 403 while set
 	rejected *atomic.Int32                   // 401s from BaSyx Go itself
+	// With keycloakCert: the CA of the servers, Keycloak's HTTPS address,
+	// and DataLink's client certificate with its CA.
+	ca, secureIDP, clientCA, clientCert, clientKey string
 }
 
 // keycloakRealm has the confidential client datalink, authenticated as
@@ -638,7 +696,7 @@ func TestRegistries(t *testing.T) { registries(t, noProvider) }
 // BaSyx Go's examples that runs in a container. DataLink replaces expiring
 // tokens, and gets a new one when a write is refused with 401.
 func TestAuthenticated(t *testing.T) {
-	for _, provider := range []idp{keycloak, keycloakKey, hydra} {
+	for _, provider := range []idp{keycloak, keycloakKey, keycloakCert, hydra} {
 		t.Run(string(provider), func(t *testing.T) { registries(t, provider) })
 	}
 }
@@ -660,14 +718,27 @@ func registries(t *testing.T, provider idp) {
 		if aasClient, err = aasHTTPClient(cfg, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 			t.Fatal(err)
 		}
-		// Without a token, BaSyx Go refuses.
-		resp, err := http.Get(submodelURL(url, aidID))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
-			t.Fatalf("without a token: %s", resp.Status)
+		if provider == keycloakCert {
+			// Without a client certificate, the proxy refuses the handshake.
+			roots, err := certificates("ca", st.ca)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+			if resp, err := c.Get(submodelURL(url, aidID)); err == nil {
+				_ = resp.Body.Close()
+				t.Fatalf("without a client certificate: %s", resp.Status)
+			}
+		} else {
+			// Without a token, BaSyx Go refuses.
+			resp, err := http.Get(submodelURL(url, aidID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("without a token: %s", resp.Status)
+			}
 		}
 	}
 	// The PM-200's voltages, at a device in the test that the AID points to.
