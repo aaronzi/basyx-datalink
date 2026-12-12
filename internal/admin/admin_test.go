@@ -12,12 +12,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+	"github.com/gopcua/opcua/ua"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/dryrun"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
@@ -50,15 +56,46 @@ func (f *fakeBrowser) BrowseOPCUA(_ context.Context, server *aid.OPCUA, node, pa
 	return []endpoint.Node{{NodeID: "ns=2;s=T", NodeClass: "Variable", Type: "number"}}, true, nil
 }
 
+// fakeTester records the read or dry run and answers with its fields.
+type fakeTester struct {
+	ref     types.IReference
+	mapping types.ISubmodelElement
+	value   any
+	err     error
+	result  dryrun.Result
+	wait    chan struct{} // if set, calls wait for it
+}
+
+func (f *fakeTester) Read(_ context.Context, ref types.IReference) (any, error) {
+	if f.wait != nil {
+		<-f.wait
+	}
+	f.ref = ref
+	return f.value, f.err
+}
+
+func (f *fakeTester) DryRun(_ context.Context, mapping types.ISubmodelElement) dryrun.Result {
+	f.mapping = mapping
+	return f.result
+}
+
 var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 // handler serves the API with the static token and no plans.
 func handler(b Browser) http.Handler {
-	return API{Auth: Token(token), Browser: b, Plans: func() []runtime.Status { return nil }, Ready: func() bool { return true }, Reload: func() {}, Log: discard}.Handler()
+	return serve(b, &fakeTester{})
+}
+
+func serve(b Browser, t Tester) http.Handler {
+	return API{Auth: Token(token), Browser: b, Tester: t, Plans: func() []runtime.Status { return nil }, Ready: func() bool { return true }, Reload: func() {}, Log: discard}.Handler()
 }
 
 func call(h http.Handler, auth, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(http.MethodPost, "/browse", strings.NewReader(body))
+	return post(h, "/browse", auth, body)
+}
+
+func post(h http.Handler, path, auth, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	if auth != "" {
 		r.Header.Set("Authorization", auth)
 	}
@@ -129,20 +166,28 @@ func TestBrowse(t *testing.T) {
 	}
 }
 
-// TestBrowseLimit: at most maxBrowses run at once; more are refused.
+// TestBrowseLimit: at most maxDeviceCalls browses, reads and dry runs run
+// at once; more are refused.
 func TestBrowseLimit(t *testing.T) {
 	f := &fakeBrowser{wait: make(chan struct{}), entered: make(chan struct{})}
-	h := handler(f)
+	tester := &fakeTester{}
+	h := serve(f, tester)
 	done := make(chan int)
-	for range maxBrowses {
+	for range maxDeviceCalls {
 		go func() { done <- call(h, "Bearer "+token, `{"base": "opc.tcp://h"}`).Code }()
 		<-f.entered
 	}
 	if w := call(h, "Bearer "+token, `{"base": "opc.tcp://h"}`); w.Code != http.StatusTooManyRequests {
 		t.Errorf("one more: %d", w.Code)
 	}
+	if w := post(h, "/read", "Bearer "+token, readBody); w.Code != http.StatusTooManyRequests || tester.ref != nil {
+		t.Errorf("a read: %d", w.Code)
+	}
+	if w := post(h, "/dry-run", "Bearer "+token, dryRunBody); w.Code != http.StatusTooManyRequests || tester.mapping != nil {
+		t.Errorf("a dry run: %d", w.Code)
+	}
 	close(f.wait)
-	for range maxBrowses {
+	for range maxDeviceCalls {
 		if code := <-done; code != http.StatusOK {
 			t.Errorf("a waiting browse: %d", code)
 		}
@@ -154,6 +199,83 @@ func TestBrowseNothing(t *testing.T) {
 	w := call(h, "Bearer "+token, `{"base": "opc.tcp://h"}`)
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"nodes":[],"truncated":false}` {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
+const (
+	readBody   = `{"property": {"type": "ModelReference", "keys": [{"type": "Submodel", "value": "urn:aid"}, {"type": "SubmodelElementCollection", "value": "InterfaceHTTP"}]}}`
+	dryRunBody = `{"mapping": {"modelType": "SubmodelElementCollection", "idShort": "m", "value": []}}`
+)
+
+func TestRead(t *testing.T) {
+	f := &fakeTester{value: 230.5}
+	h := serve(&fakeBrowser{}, f)
+	w := post(h, "/read", "Bearer "+token, readBody)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"value":230.5}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if keys := f.ref.Keys(); len(keys) != 2 || keys[0].Value() != "urn:aid" {
+		t.Errorf("read %+v", keys)
+	}
+	for _, c := range []struct {
+		name, auth, body string
+		err              error
+		status           int
+	}{
+		{"no token", "", readBody, nil, http.StatusUnauthorized},
+		{"no JSON", "Bearer " + token, `property`, nil, http.StatusBadRequest},
+		{"no property", "Bearer " + token, `{}`, nil, http.StatusBadRequest},
+		{"no reference", "Bearer " + token, `{"property": "urn:aid"}`, nil, http.StatusBadRequest},
+		{"unresolved", "Bearer " + token, readBody, fmt.Errorf("%w: not found", dryrun.ErrUnresolved), http.StatusUnprocessableEntity},
+		{"denied", "Bearer " + token, readBody, fmt.Errorf("dial 10.1.2.3:80: %w", netguard.ErrDenied), http.StatusForbidden},
+		{"no message", "Bearer " + token, readBody, fmt.Errorf("%w within 10s", dryrun.ErrNoMessage), http.StatusGatewayTimeout},
+		{"timeout", "Bearer " + token, readBody, fmt.Errorf("read: %w", context.DeadlineExceeded), http.StatusGatewayTimeout},
+		{"Modbus timeout", "Bearer " + token, readBody, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, http.StatusGatewayTimeout},
+		{"OPC UA timeout", "Bearer " + token, readBody, fmt.Errorf("ns=2;s=x: %w", ua.StatusBadTimeout), http.StatusGatewayTimeout},
+		{"unreachable", "Bearer " + token, readBody, errors.New("connection refused"), http.StatusBadGateway},
+	} {
+		f.err, f.ref = c.err, nil
+		w := post(h, "/read", c.auth, c.body)
+		var e map[string]string
+		if w.Code != c.status || json.Unmarshal(w.Body.Bytes(), &e) != nil || e["error"] == "" {
+			t.Errorf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.status)
+		}
+		if c.name == "denied" && strings.Contains(e["error"], "10.1.2.3") {
+			t.Errorf("%s: the error tells the address: %s", c.name, e["error"])
+		}
+		if c.err == nil && f.ref != nil {
+			t.Errorf("%s: read anyway", c.name)
+		}
+	}
+}
+
+func TestDryRun(t *testing.T) {
+	f := &fakeTester{result: dryrun.Result{Sources: []dryrun.Value{{ID: "a", Value: 1.5}}, Sinks: []dryrun.Value{{ID: "b", Value: "1.5"}}}}
+	h := serve(&fakeBrowser{}, f)
+	w := post(h, "/dry-run", "Bearer "+token, dryRunBody)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"sources":[{"id":"a","value":1.5}],"sinks":[{"id":"b","value":"1.5"}]}` {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if f.mapping == nil || *f.mapping.IDShort() != "m" {
+		t.Errorf("ran %v", f.mapping)
+	}
+	f.result = dryrun.Result{Findings: []string{"f"}, Sources: []dryrun.Value{}, Sinks: []dryrun.Value{}}
+	if w := post(h, "/dry-run", "Bearer "+token, dryRunBody); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"findings":["f"]`) {
+		t.Errorf("findings: %d %s", w.Code, w.Body)
+	}
+	for name, body := range map[string]string{
+		"no JSON":    `mapping`,
+		"no mapping": `{}`,
+		"no element": `{"mapping": {"modelType": "Submodel", "id": "urn:x"}}`,
+		"too large":  `{"mapping": {"modelType": "Blob", "idShort": "b", "contentType": "text/x-lua", "value": "` + strings.Repeat("a", 1<<20) + `"}}`,
+	} {
+		f.mapping = nil
+		if w := post(h, "/dry-run", "Bearer "+token, body); w.Code != http.StatusBadRequest || f.mapping != nil {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if w := post(h, "/dry-run", "", dryRunBody); w.Code != http.StatusUnauthorized {
+		t.Errorf("no token: %d", w.Code)
 	}
 }
 
@@ -170,7 +292,7 @@ func TestOpenAPI(t *testing.T) {
 		t.Fatalf("%d %v", w.Code, err)
 	}
 	// Each route of the handler is described.
-	for path, method := range map[string]string{"/healthz": "get", "/readyz": "get", "/mappings": "get", "/mappings/{id}": "get", "/reload": "post", "/browse": "post"} {
+	for path, method := range map[string]string{"/healthz": "get", "/readyz": "get", "/mappings": "get", "/mappings/{id}": "get", "/reload": "post", "/browse": "post", "/read": "post", "/dry-run": "post"} {
 		op, ok := doc.Paths[path][method]
 		if !ok {
 			t.Errorf("%s %s is not described", method, path)
@@ -241,21 +363,23 @@ func TestEndpoints(t *testing.T) {
 		t.Errorf("mappings without a token: %d", w.Code)
 	}
 
-	post := func(token string) int {
+	reload := func(token string) int {
 		r := httptest.NewRequest(http.MethodPost, "/reload", nil)
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	if code := post(viewerToken); code != http.StatusForbidden || reloads != 0 {
+	if code := reload(viewerToken); code != http.StatusForbidden || reloads != 0 {
 		t.Errorf("reload as viewer: %d, %d reloads", code, reloads)
 	}
-	if code := post(operatorToken); code != http.StatusAccepted || reloads != 1 {
+	if code := reload(operatorToken); code != http.StatusAccepted || reloads != 1 {
 		t.Errorf("reload as operator: %d, %d reloads", code, reloads)
 	}
-	if w := call(h, "Bearer "+viewerToken, `{"base": "opc.tcp://h"}`); w.Code != http.StatusForbidden {
-		t.Errorf("browse as viewer: %d", w.Code)
+	for _, path := range []string{"/browse", "/read", "/dry-run"} {
+		if w := post(h, path, "Bearer "+viewerToken, `{}`); w.Code != http.StatusForbidden {
+			t.Errorf("%s as viewer: %d", path, w.Code)
+		}
 	}
 
 	// No plans give an empty list, and without authentication only the

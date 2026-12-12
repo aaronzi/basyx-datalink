@@ -216,3 +216,9 @@ func notFound(err error) bool {
 	var unexpected *client.UnexpectedResponseError
 	return errors.As(err, &unexpected) && unexpected.StatusCode == http.StatusNotFound
 }
+
+// Getter reads each submodel once, without Blob values, for a mapping
+// that is not stored, such as for a dry run.
+func Getter(ctx context.Context, aas aasclient.Submodels) plan.Getter {
+	return newReader(ctx, aas, nil).get
+}

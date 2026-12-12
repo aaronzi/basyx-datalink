@@ -745,6 +745,8 @@ admin:
 		}
 	}
 	average("230")
+	dryRun(t, "http://"+out.value("admin API listening", "address"), "registries-admin-token")
+	average("230")
 
 	if provider != noProvider {
 		// The tokens expire after 15 seconds, so DataLink replaces them
@@ -815,6 +817,62 @@ admin:
 	}
 	out.waitFor(t, "plan stopped", plan0, 1)
 	out.waitFor(t, "plan stopped", plan1, 1)
+}
+
+// dryRun reads the PM-200's voltage once through the admin API, and dry
+// runs the voltage mapping with an average 1000 too high, which must not
+// reach the AAS.
+func dryRun(t *testing.T, base, token string) {
+	t.Helper()
+	post := func(path string, body any) (int, map[string]any) {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var got map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&got)
+		return resp.StatusCode, got
+	}
+	keys := []map[string]string{{"type": "Submodel", "value": aidID}}
+	for _, k := range []string{"InterfaceHTTP", "InteractionMetadata", "properties", "voltage_l1"} {
+		keys = append(keys, map[string]string{"type": "SubmodelElementCollection", "value": k})
+	}
+	if code, got := post("/read", map[string]any{"property": map[string]any{"type": "ModelReference", "keys": keys}}); code != http.StatusOK || got["value"] != 230.0 {
+		t.Errorf("read: %d %v", code, got)
+	}
+
+	b, err := os.ReadFile("../../testdata/pm-200.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct{ Submodels []map[string]any }
+	if err := json.Unmarshal(b, &env); err != nil {
+		t.Fatal(err)
+	}
+	var mapping map[string]any
+	for _, sm := range env.Submodels {
+		if sm["id"] == aimcID {
+			mapping = sm["submodelElements"].([]any)[0].(map[string]any)["value"].([]any)[1].(map[string]any)
+		}
+	}
+	for _, e := range mapping["value"].([]any) {
+		if e := e.(map[string]any); e["idShort"] == "Transformation" {
+			lua, _ := base64.StdEncoding.DecodeString(e["value"].(string))
+			e["value"] = base64.StdEncoding.EncodeToString([]byte(strings.Replace(string(lua), "voltage_average = average,", "voltage_average = average + 1000,", 1)))
+		}
+	}
+	code, got := post("/dry-run", map[string]any{"mapping": mapping})
+	if sinks, _ := got["sinks"].([]any); code != http.StatusOK || len(sinks) != 2 || fmt.Sprint(sinks[0]) != "map[id:voltage_average value:1230]" {
+		t.Errorf("dry run: %d %v", code, got)
+	}
 }
 
 // TestBrokerEvents: DataLink follows BaSyx Go's events over each broker
@@ -1075,7 +1133,9 @@ func TestAdminOIDC(t *testing.T) {
 		t.Errorf("reload: %d %s", code, b)
 	}
 	out.waitFor(t, "a full discovery was requested through the admin API", "", 1)
-	if code, _ := call(http.MethodPost, "/browse", tok.AccessToken); code != http.StatusForbidden {
-		t.Errorf("browse without the device role: %d", code)
+	for _, path := range []string{"/browse", "/read", "/dry-run"} {
+		if code, _ := call(http.MethodPost, path, tok.AccessToken); code != http.StatusForbidden {
+			t.Errorf("%s without the device role: %d", path, code)
+		}
 	}
 }

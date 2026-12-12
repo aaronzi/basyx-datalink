@@ -1,0 +1,250 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package dryrun
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eclipse-aascw/aas-core3.2-golang/jsonization"
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasutil"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
+	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
+	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+const aimcID = "urn:studio:test:sm:asset-interfaces:aimc"
+
+// fakeAAS serves the submodels of Studio's PM-200 demo and fails on writes.
+type fakeAAS struct {
+	t    *testing.T
+	byID map[string]types.ISubmodel
+}
+
+func (f fakeAAS) Get(_ context.Context, id string, _ bool) (types.ISubmodel, error) {
+	if sm, ok := f.byID[id]; ok {
+		return sm, nil
+	}
+	return nil, fmt.Errorf("submodel not found: %w", aasclient.ErrNotRegistered) // not an outage
+}
+
+func (f fakeAAS) List(context.Context, ...string) (map[string][]string, error) {
+	return nil, errors.New("not listed")
+}
+
+func (f fakeAAS) Value(context.Context, string, string) (types.JsonValue, error) {
+	return nil, errors.New("no value")
+}
+
+func (f fakeAAS) Patch(context.Context, string, string, types.ISubmodelElement) error {
+	f.t.Error("a dry run wrote to the AAS")
+	return nil
+}
+
+func (f fakeAAS) Where(string) string { return "" }
+
+// fakeSources gives the value or error of each source by its ID, an MQTT
+// source's after its subscription. A source with neither sends nothing.
+type fakeSources struct {
+	mu     sync.Mutex
+	values map[string]any
+	errs   map[string]error
+	read   []plan.Source
+}
+
+func (f *fakeSources) Read(_ context.Context, src plan.Source) (any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read = append(f.read, src)
+	return f.values[src.ID], f.errs[src.ID]
+}
+
+func (f *fakeSources) Subscribe(_ context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read = append(f.read, src)
+	v, ok := f.values[src.ID]
+	if err := f.errs[src.ID]; err != nil || ok {
+		go deliver(v, err)
+	}
+	return func() {}, nil
+}
+
+func demo(t *testing.T, sources *fakeSources) (Tester, []types.ISubmodelElement) {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/pm-200.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j any
+	if err := json.Unmarshal(b, &j); err != nil {
+		t.Fatal(err)
+	}
+	env, err := jsonization.EnvironmentFromJsonable(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]types.ISubmodel{}
+	for _, sm := range env.Submodels() {
+		byID[sm.ID()] = sm
+	}
+	mappings := aasutil.Children(byID[aimcID].SubmodelElements()[0])
+	options := plan.Options{DefaultPolling: 10 * time.Second, MinimumPolling: time.Second,
+		Lua: luasandbox.Limits{Timeout: time.Second, CallStackSize: 256, RegistryMaxSize: 65536}}
+	return Tester{AAS: fakeAAS{t, byID}, Sources: sources, Options: options}, mappings
+}
+
+func values(vs []Value) map[string]Value {
+	out := map[string]Value{}
+	for _, v := range vs {
+		out[v.ID] = v
+	}
+	return out
+}
+
+func TestDryRunTransformation(t *testing.T) {
+	sources := &fakeSources{values: map[string]any{"voltage_l1": 230.0, "voltage_l2": 231.0, "voltage_l3": 229.0}}
+	tester, mappings := demo(t, sources)
+	res := tester.DryRun(context.Background(), mappings[1])
+	sinks := values(res.Sinks)
+	if res.Error != "" || len(res.Findings) > 0 || len(res.Sources) != 3 || values(res.Sources)["voltage_l2"].Value != 231.0 ||
+		sinks["voltage_average"].Value != "230" || sinks["voltage_imbalance"].Value != "0.43478260869565216" {
+		t.Errorf("%+v", res)
+	}
+	if len(sources.read) != 3 || sources.read[0].Device == nil {
+		t.Errorf("read %+v", sources.read)
+	}
+}
+
+func TestDryRunMQTT(t *testing.T) {
+	defer func(w time.Duration) { mqttWait = w }(mqttWait)
+	mqttWait = 50 * time.Millisecond
+	// No transformation, and energy_total publishes nothing.
+	sources := &fakeSources{values: map[string]any{"power_total": 1.5}}
+	tester, mappings := demo(t, sources)
+	res := tester.DryRun(context.Background(), mappings[0])
+	src, sinks := values(res.Sources), values(res.Sinks)
+	if res.Error != "" || src["power_total"].Value != 1.5 || sinks["power_total"].Value != "1.5" {
+		t.Errorf("%+v", res)
+	}
+	if !strings.Contains(src["energy_total"].Error, ErrNoMessage.Error()) || sinks["energy_total"] != (Value{ID: "energy_total"}) {
+		t.Errorf("the silent source: %+v", res)
+	}
+}
+
+func TestDryRunErrors(t *testing.T) {
+	tester, mappings := demo(t, &fakeSources{errs: map[string]error{"temperature": fmt.Errorf("dial 10.1.2.3:4840: %w", netguard.ErrDenied)}})
+	res := tester.DryRun(context.Background(), mappings[3])
+	// Without a value, nothing is evaluated.
+	if e := values(res.Sources)["temperature"].Error; e != "the address is not on the allowlist" || res.Error != "" || len(res.Sinks) != 2 || res.Sinks[0].Value != nil {
+		t.Errorf("denied: %+v", res)
+	}
+
+	tester.Sources = &fakeSources{values: map[string]any{"temperature": "hot"}}
+	if res := tester.DryRun(context.Background(), mappings[3]); !strings.Contains(res.Error, "compare") || res.Sinks[0].Value != nil {
+		t.Errorf("a failing transformation: %+v", res)
+	}
+
+	// A value that does not fit the sink's value type.
+	tester.Sources = &fakeSources{values: map[string]any{"current_l1": "abc", "current_l2": 1.0}}
+	sinks := values(tester.DryRun(context.Background(), mappings[2]).Sinks)
+	// Without a transformation, the pairs are written apart.
+	if !strings.Contains(sinks["current_l1"].Error, "does not fit") || sinks["current_l1"].Value != nil || sinks["current_l2"].Value != "1" {
+		t.Errorf("value types: %+v", sinks)
+	}
+}
+
+func TestDryRunMisfit(t *testing.T) {
+	sources := &fakeSources{values: map[string]any{"voltage_l1": 230.0, "voltage_l2": 231.0, "voltage_l3": 229.0}}
+	tester, mappings := demo(t, sources)
+	// The average, 230, does not fit xs:byte.
+	for _, sink := range aimc.ParseMapping(1, mappings[1]).Sinks {
+		if sink.ID != "voltage_average" {
+			continue
+		}
+		target, err := aasutil.TargetOf(sink.Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		element, _, err := target.Resolve(tester.AAS.(fakeAAS).byID[target.SubmodelID])
+		if err != nil {
+			t.Fatal(err)
+		}
+		element.(types.IProperty).SetValueType(types.DataTypeDefXSDByte)
+	}
+	res := tester.DryRun(context.Background(), mappings[1])
+	sinks := values(res.Sinks)
+	// The writer writes a transformation's results whole or not at all.
+	if !strings.Contains(res.Error, "nothing would be written") || !strings.Contains(sinks["voltage_average"].Error, "does not fit") ||
+		sinks["voltage_average"].Value != nil || sinks["voltage_imbalance"] != (Value{ID: "voltage_imbalance"}) {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestDryRunAASSource(t *testing.T) {
+	sources := &fakeSources{values: map[string]any{"power_total": 1.5, "energy_total": 2.0}}
+	tester, mappings := demo(t, sources)
+	// energy_total now reads a stored Property, which DataLink would read
+	// with its own identity.
+	m := aimc.ParseMapping(0, mappings[0])
+	m.Sources[1].Ref.SetKeys(m.Sinks[0].Ref.Keys())
+	res := tester.DryRun(context.Background(), mappings[0])
+	src, sinks := values(res.Sources), values(res.Sinks)
+	if len(res.Findings) > 0 || src["energy_total"].Error != "AAS sources are not read in a dry run" || src["energy_total"].Value != nil ||
+		sinks["power_total"].Value != "1.5" || sinks["energy_total"].Value != nil {
+		t.Errorf("%+v", res)
+	}
+	if len(sources.read) != 1 || sources.read[0].ID != "power_total" {
+		t.Errorf("read %+v", sources.read)
+	}
+}
+
+func TestDryRunFindings(t *testing.T) {
+	sources := &fakeSources{}
+	tester, mappings := demo(t, sources)
+	if res := tester.DryRun(context.Background(), types.NewSubmodelElementCollection()); len(res.Findings) == 0 || res.Sources == nil {
+		t.Errorf("an empty mapping: %+v", res)
+	}
+	delete(tester.AAS.(fakeAAS).byID, "urn:studio:test:sm:asset-interfaces:aid")
+	res := tester.DryRun(context.Background(), mappings[1])
+	if len(res.Findings) != 3 || !strings.Contains(res.Findings[0], "not found") {
+		t.Errorf("no AID: %+v", res)
+	}
+	if len(sources.read) != 0 {
+		t.Errorf("an invalid mapping read %+v", sources.read)
+	}
+}
+
+func TestRead(t *testing.T) {
+	sources := &fakeSources{values: map[string]any{"": 230.5}}
+	tester, mappings := demo(t, sources)
+	m := aimc.ParseMapping(1, mappings[1])
+	v, err := tester.Read(context.Background(), m.Sources[0].Ref)
+	if err != nil || v != 230.5 || len(sources.read) != 1 || sources.read[0].Device.Href == "" {
+		t.Errorf("%v %v %+v", v, err, sources.read)
+	}
+	// A sink is an AAS element, not an AID property.
+	if _, err := tester.Read(context.Background(), m.Sinks[0].Ref); !errors.Is(err, ErrUnresolved) || !strings.Contains(err.Error(), "no AID property") {
+		t.Errorf("an AAS element: %v", err)
+	}
+	delete(tester.AAS.(fakeAAS).byID, "urn:studio:test:sm:asset-interfaces:aid")
+	if _, err := tester.Read(context.Background(), m.Sources[0].Ref); !errors.Is(err, ErrUnresolved) || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("no AID: %v", err)
+	}
+	if len(sources.read) != 1 {
+		t.Errorf("read %+v", sources.read)
+	}
+}

@@ -114,58 +114,22 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		if s.Ref == nil {
 			continue
 		}
-		target, sm, err := lookup(s.Ref, get)
-		if err != nil {
-			fail("source %q: %v", s.ID, err)
-			reads(target.SubmodelID)
-			continue
-		}
-		device, isDevice, err := aid.PropertyAt(sm, target)
-		if err != nil {
-			fail("source %q: %v", s.ID, err)
-			reads(target.SubmodelID)
-			continue
-		}
-		if isDevice {
-			reads(target.SubmodelID)
-		}
 		interval := s.Polling
 		if interval == 0 {
 			interval = m.DefaultPolling
 		}
-		if interval == 0 {
-			interval = options.DefaultPolling
-		}
-		interval = max(interval, options.MinimumPolling)
-
-		src := Source{ID: s.ID}
+		src, target, err := source(s.ID, s.Ref, interval, get, options)
 		switch {
-		case !isDevice:
-			if _, _, err := target.Resolve(sm); err != nil {
-				fail("source %q: %v", s.ID, err)
-				reads(target.SubmodelID)
-				continue
-			}
-			src.Submodel, src.Path, src.Interval = target.SubmodelID, target.Path(), interval
-			uses(target.SubmodelID)
-		case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus:
-			src.Device, src.Interval = device, interval
-		case device.Binding == aid.BindingMQTT:
-			src.Device = device // pushed
-		case device.Binding == aid.BindingOPCUA && device.Observable:
-			src.Device, src.Sampling = device, interval // pushed
-		case device.Binding == aid.BindingOPCUA:
-			src.Device, src.Interval = device, interval
-		default:
-			fail("source %q: the %s binding is not supported yet", s.ID, device.Binding)
+		case err != nil:
+			fail("source %q: %v", s.ID, err)
+			reads(target.SubmodelID)
 			continue
-		}
-		if src.Device != nil {
-			if err := checkSecurity(src.Device); err != nil {
-				fail("source %q: %v", s.ID, err)
-				continue
-			}
-			inputs = append(inputs, device.Binding, jsonable(device.Endpoint), jsonable(device.Definition))
+		case src.Device != nil:
+			reads(target.SubmodelID)
+			d := src.Device
+			inputs = append(inputs, d.Binding, jsonable(d.Endpoint), jsonable(d.Definition))
+		default:
+			uses(target.SubmodelID)
 		}
 		p.Sources = append(p.Sources, src)
 	}
@@ -209,6 +173,62 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		p.Script = script
 	}
 	return p, inputs
+}
+
+// CompileOne compiles a mapping configuration that is not stored, such as
+// for a dry run. It has no fingerprint.
+func CompileOne(element types.ISubmodelElement, get Getter, options Options) Plan {
+	p, _ := compile("dry-run", aimc.ParseMapping(0, element), get, options)
+	return p
+}
+
+// SourceOf resolves a reference to an AID property or an AAS element as a
+// source with the default polling interval, such as for a one-off read.
+func SourceOf(ref types.IReference, get Getter, options Options) (Source, error) {
+	src, _, err := source("", ref, 0, get, options)
+	return src, err
+}
+
+// source resolves the reference of a source: an AID property, or else an
+// AAS element. The target is set also when resolving fails after the
+// reference was read.
+func source(id string, ref types.IReference, interval time.Duration, get Getter, options Options) (Source, aasutil.Target, error) {
+	target, sm, err := lookup(ref, get)
+	if err != nil {
+		return Source{}, target, err
+	}
+	device, isDevice, err := aid.PropertyAt(sm, target)
+	if err != nil {
+		return Source{}, target, err
+	}
+	if interval == 0 {
+		interval = options.DefaultPolling
+	}
+	interval = max(interval, options.MinimumPolling)
+
+	src := Source{ID: id}
+	switch {
+	case !isDevice:
+		if _, _, err := target.Resolve(sm); err != nil {
+			return Source{}, target, err
+		}
+		src.Submodel, src.Path, src.Interval = target.SubmodelID, target.Path(), interval
+		return src, target, nil
+	case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus:
+		src.Device, src.Interval = device, interval
+	case device.Binding == aid.BindingMQTT:
+		src.Device = device // pushed
+	case device.Binding == aid.BindingOPCUA && device.Observable:
+		src.Device, src.Sampling = device, interval // pushed
+	case device.Binding == aid.BindingOPCUA:
+		src.Device, src.Interval = device, interval
+	default:
+		return Source{}, target, fmt.Errorf("the %s binding is not supported yet", device.Binding)
+	}
+	if err := checkSecurity(device); err != nil {
+		return Source{}, target, err
+	}
+	return src, target, nil
 }
 
 func lookup(ref types.IReference, get Getter) (aasutil.Target, types.ISubmodel, error) {

@@ -267,42 +267,46 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 // evaluate runs the mapping on the values of the sources that have a fresh
 // one and queues the results.
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
-	if r.plan.Script == nil {
-		// Without a transformation the pairs are independent.
-		var errs []error
-		for _, sink := range r.plan.Sinks {
-			if v, ok := values[sink.ID]; ok {
-				errs = append(errs, r.sinks.Write(&r.plan, map[string]any{sink.ID: v}))
-			}
-		}
-		return errors.Join(errs...)
-	}
-	results, err := r.plan.Script.Run(ctx, maps.Clone(values))
+	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
 		return err
 	}
-	for id := range results {
-		if !r.hasSink(id) {
-			return fmt.Errorf("aimc_main returned %q, which is no SinkId", id)
+	if r.plan.Script != nil {
+		return r.sinks.Write(&r.plan, writes)
+	}
+	// Without a transformation the pairs are independent.
+	var errs []error
+	for _, sink := range r.plan.Sinks {
+		if v, ok := writes[sink.ID]; ok {
+			errs = append(errs, r.sinks.Write(&r.plan, map[string]any{sink.ID: v}))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Evaluate runs the plan's mapping on the values of the sources and gives
+// the value of each sink that gets one, by SinkId.
+func Evaluate(ctx context.Context, p *plan.Plan, values map[string]any) (map[string]any, error) {
+	results := values
+	if p.Script != nil {
+		var err error
+		if results, err = p.Script.Run(ctx, maps.Clone(values)); err != nil {
+			return nil, err
+		}
+		for id := range results {
+			if !slices.ContainsFunc(p.Sinks, func(s plan.Sink) bool { return s.ID == id }) {
+				return nil, fmt.Errorf("aimc_main returned %q, which is no SinkId", id)
+			}
 		}
 	}
 	// A sink without a result is not written in this evaluation.
 	writes := map[string]any{}
-	for _, sink := range r.plan.Sinks {
+	for _, sink := range p.Sinks {
 		if v, ok := results[sink.ID]; ok {
 			writes[sink.ID] = v
 		}
 	}
-	return r.sinks.Write(&r.plan, writes)
-}
-
-func (r *Runner) hasSink(id string) bool {
-	for _, s := range r.plan.Sinks {
-		if s.ID == id {
-			return true
-		}
-	}
-	return false
+	return writes, nil
 }
 
 // Supervisor keeps one runner per valid plan.

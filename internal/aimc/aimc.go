@@ -73,12 +73,13 @@ func Parse(submodel types.ISubmodel) ([]Mapping, error) {
 	}
 	var result []Mapping
 	for i, mc := range aasutil.Children(list) {
-		result = append(result, parseMapping(i, mc))
+		result = append(result, ParseMapping(i, mc))
 	}
 	return result, nil
 }
 
-func parseMapping(index int, element types.ISubmodelElement) Mapping {
+// ParseMapping reads one MappingConfiguration, the index-th of its AIMC.
+func ParseMapping(index int, element types.ISubmodelElement) Mapping {
 	m := Mapping{Index: index, Element: element}
 	children := aasutil.Children(element)
 	var err error

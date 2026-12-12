@@ -998,7 +998,10 @@ configured OIDC issuer, with the roles in a configurable claim. Dry runs,
 reads and browsing reach devices with the bound credentials, so they need
 the `device` role, not just `viewer`. They go through the same allowlist and
 credential bindings as the plans: a dry run can not reach anything a stored
-AIMC could not.
+AIMC could not. A dry run runs the caller's Lua, whose memory the sandbox
+does not bound (see [Transformations](#transformations)), so the role is
+for those who may write AIMC submodels, and dry runs run one
+transformation at a time.
 
 The API listens on `admin.listen` (`:8081`) and serves its OpenAPI
 description at `GET /openapi.yaml`. The probes and the description need no
@@ -1073,6 +1076,30 @@ not be reached or refuses the browse 502, as does a name that does not
 resolve. Studio's side is
 [eclipse-basyx/basyx-studio#301](https://github.com/eclipse-basyx/basyx-studio/issues/301).
 
+`POST /read` takes a model reference to a property of a stored AID and
+reads it once, as a plan would. `POST /dry-run` takes a
+MappingConfiguration in the AAS JSON format, compiles it as a plan, reads
+each source once, runs the transformation and gives each source's value or
+error and the lexical value each sink would be written, or why the value
+does not fit the sink's value type; nothing is written. Sources that could
+not be read are left out of the evaluation, as in a plan. The mapping
+need not be stored, so Studio can try an edit before saving it, but its
+sources and sinks must point to stored submodels: the device addresses and
+the credential bindings come from stored AIDs, so a caller with the
+`device` role reaches only what a stored AIMC could. AAS sources are not
+read, since DataLink would read them with its own identity and not the
+caller's. With a transformation, a sink value that does not fit means that
+nothing would be written, as in a plan, so the other sinks get no value.
+An MQTT source gives the next message on its topic within 10
+seconds, or the retained one if no plan subscribes the topic yet. Reads
+and dry runs share the limit of 4 at once and the 15 seconds with
+browsing, and an address outside the allowlist is reported without the
+resolved address. A read answers 422 for a reference that does not point
+to a readable AID property, 403 outside the allowlist, 504 without an
+answer or MQTT message in time and 502 for other errors of the device. A
+dry run of an invalid mapping answers 422 with its findings and reads
+nothing.
+
 Studio calls this API from its AIMC view and its editor, through an HTTP
 connection bound to the app. That integration needs an ADR in Studio, since
 Studio's ADR 0055 keeps live device access out of Studio.
@@ -1120,6 +1147,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API |
+| `internal/dryrun` | one-off reads and dry runs for the admin API |
 
 `internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA and AAS reads in one
 package; Modbus and OPC UA have files of their own. The bindings share the
@@ -1188,7 +1216,9 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   against BaSyx Go with the feed: writes to sinks restart nothing, a changed
   mapping restarts only its plan, and a deleted AIMC stops its plans.
   Another runs it against BaSyx Go's registries, behind a proxy in the test
-  whose address the descriptors' endpoints have, and another with BaSyx Go
+  whose address the descriptors' endpoints have, and reads the HTTP device
+  and dry runs a changed mapping through the admin API, whose result must
+  not reach the AAS; another with BaSyx Go
   publishing its events to each broker it supports, with the versions of
   its examples: Mosquitto, RabbitMQ 4.2 through an exchange to DataLink's
   own queue in a virtual host, with a user for each side, and Kafka 4.1
@@ -1258,7 +1288,7 @@ content.
 * gopher-lua can not limit the memory a script allocates, and a library
   function that the time limit can not interrupt keeps one goroutine busy
   until it returns. Is this enough, given that only those who can write AIMC
-  submodels can supply Lua? The alternative is running Lua in a separate
+  submodels or have the admin API's `device` role can supply Lua? The alternative is running Lua in a separate
   process with memory and CPU limits, at the cost of latency per evaluation.
 * Sinks other than `Property`: which kinds are needed first?
 * AAS sources are polled. Should they follow the event source instead, which

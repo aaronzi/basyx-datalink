@@ -27,6 +27,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
+	"github.com/eclipse-basyx/basyx-datalink/internal/dryrun"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
@@ -165,7 +166,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		Log:      log,
 	}
 	if cfg.Admin.Listen != "" {
-		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Plans: supervisor.Status, Ready: loop.Ready, Reload: missed, Log: log})
+		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Tester: dryrun.Tester{AAS: aas, Sources: pool, Options: options}, Plans: supervisor.Status, Ready: loop.Ready, Reload: missed, Log: log})
 		if err != nil {
 			return err
 		}

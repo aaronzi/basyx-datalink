@@ -34,9 +34,10 @@ to; otherwise at the next resync (`events.resync`). Toward the AAS servers, Data
 OIDC client credentials (`aas.auth.oidc`). The
 admin API (`admin.listen`, `:8081`) serves health and readiness probes, the
 status of the plans (`GET /mappings`), a full discovery on request (`POST
-/reload`) and the nodes of an OPC UA server for Studio (`POST /browse`), to
-callers with an access token of an OIDC issuer (`admin.oidc`) or a static
-token. OPC UA security, browsing MQTT, dry runs and single reads, and mTLS
+/reload`), and for Studio the nodes of an OPC UA server (`POST /browse`),
+one-off reads of AID properties (`POST /read`) and dry runs of mappings
+(`POST /dry-run`), to callers with an access token of an OIDC issuer
+(`admin.oidc`) or a static token. OPC UA security, browsing MQTT, and mTLS
 toward the AAS follow, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
