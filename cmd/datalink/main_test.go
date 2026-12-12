@@ -8,11 +8,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"math/big"
 	"net"
@@ -186,7 +188,10 @@ func TestAASIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := aasHTTPClient(cfg)
+	c, err := aasHTTPClient(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, s := range []*httptest.Server{registry, endpoint, feed, other} {
 		resp, err := c.Get(s.URL)
 		if err != nil {
@@ -226,8 +231,154 @@ func TestCertificates(t *testing.T) {
 	}
 }
 
-// testCertificates writes a CA (ca.pem) and a server certificate for hosts,
-// localhost and 127.0.0.1 that it signed (cert.pem), and its key in PKCS #8
+// TestAASClientCertificate: DataLink shows its client certificate to the AAS
+// servers and the identity provider, which may authenticate it by the
+// certificate alone (tls_client_auth), reads a renewed one without a
+// restart, and shows none to a server that trusts other CAs.
+func TestAASClientCertificate(t *testing.T) {
+	serverCA, serverCert, serverKey := testCertificates(t, t.TempDir())
+	clientCA, clientCert, clientKey := testCertificates(t, t.TempDir())
+	renewedCA, renewedCert, renewedKey := testCertificates(t, t.TempDir())
+	pair, err := tls.LoadX509KeyPair(serverCert, serverKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clients := x509.NewCertPool()
+	for _, ca := range []string{clientCA, renewedCA} {
+		data, err := os.ReadFile(ca)
+		if err != nil || !clients.AppendCertsFromPEM(data) {
+			t.Fatal(ca, err)
+		}
+	}
+	// Both servers verify the client certificate.
+	mtls := func(h http.HandlerFunc) *httptest.Server {
+		s := httptest.NewUnstartedServer(h)
+		s.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients}
+		s.Config.ErrorLog = log.New(io.Discard, "", 0) // the refused handshake below
+		s.StartTLS()
+		t.Cleanup(s.Close)
+		return s
+	}
+	var tokenRequest string
+	tokens := mtls(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		tokenRequest = fmt.Sprintf("client_id=%s secret=%t header=%q", r.PostForm.Get("client_id"), r.PostForm.Has("client_secret"), r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"t","token_type":"Bearer","expires_in":3600}`)
+	})
+	var shown []string // the certificate of each request, and its token
+	repository := mtls(func(w http.ResponseWriter, r *http.Request) {
+		shown = append(shown, string(r.TLS.PeerCertificates[0].Raw)+r.Header.Get("Authorization"))
+		w.Header().Set("Connection", "close") // a handshake per request
+	})
+	client := func(tlsSettings, auth string) (*http.Client, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "datalink.yaml")
+		text := fmt.Sprintf("aas:\n  submodelRepository: %s\n  tls: { %s }\n%s", repository.URL, tlsSettings, auth)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return aasHTTPClient(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	c, err := client(fmt.Sprintf("ca: %s, certificate: %s, key: %s", serverCA, clientCert, clientKey),
+		fmt.Sprintf("  auth:\n    oidc: { tokenUrl: %s/token, clientId: d }\n", tokens.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func() {
+		t.Helper()
+		resp, err := c.Get(repository.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	first := der(t, clientCert)
+	get()
+	if tokenRequest != `client_id=d secret=false header=""` {
+		t.Errorf("token request: %s", tokenRequest)
+	}
+	replace := func(files map[string]string) {
+		t.Helper()
+		for from, to := range files {
+			data, err := os.ReadFile(from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(to, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// The renewed certificate replaces the files.
+	replace(map[string]string{renewedCert: clientCert, renewedKey: clientKey})
+	get()
+	// A key that does not fit, such as while a renewal writes the files one
+	// after the other, keeps the last pair.
+	replace(map[string]string{serverKey: clientKey})
+	get()
+	renewed := der(t, renewedCert) + "Bearer t"
+	if len(shown) != 3 || shown[0] != first+"Bearer t" || shown[1] != renewed || shown[2] != renewed {
+		t.Errorf("%d requests, not with the first and then twice the renewed certificate", len(shown))
+	}
+	replace(map[string]string{renewedKey: clientKey})
+
+	// A server that asks for a certificate of another CA gets none.
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	others := x509.NewCertPool()
+	others.AddCert(leaf) // a subject that no client certificate has as its issuer
+	optional := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, len(r.TLS.PeerCertificates))
+	}))
+	optional.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: others}
+	optional.StartTLS()
+	defer optional.Close()
+	resp, err := c.Get(optional.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(body) != "0" {
+		t.Errorf("certificates shown to a server that trusts other CAs: %s", body)
+	}
+
+	// Without a certificate, the server refuses the handshake.
+	if c, err = client("ca: "+serverCA, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(repository.URL); err == nil {
+		t.Error("connected without a client certificate")
+	}
+	// A key of another certificate fails at the start.
+	if _, err := client(fmt.Sprintf("ca: %s, certificate: %s, key: %s", serverCA, clientCert, serverKey), ""); err == nil || !strings.Contains(err.Error(), "aas.tls: ") {
+		t.Errorf("a key of another certificate: %v", err)
+	}
+}
+
+// der gives the DER of the first certificate in a PEM file.
+func der(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(data)
+	if block == nil {
+		t.Fatalf("%s has no PEM", path)
+	}
+	return string(block.Bytes)
+}
+
+// testCertificates writes a CA (ca.pem) and a server and client certificate
+// for hosts, localhost and 127.0.0.1 that it signed (cert.pem), and its key in PKCS #8
 // (key.pem), as Kafka needs it. The files can be read by any user, since
 // brokers in containers run as their own.
 func testCertificates(t *testing.T, dir string, hosts ...string) (ca, cert, key string) {
@@ -254,7 +405,7 @@ func testCertificates(t *testing.T, dir string, hosts ...string) (ca, cert, key 
 	serverDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2),
 		Subject: pkix.Name{CommonName: "broker"}, DNSNames: append(hosts, "localhost"), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}},
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}},
 		caCert, &serverKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)

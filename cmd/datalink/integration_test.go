@@ -46,6 +46,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 	"golang.org/x/oauth2/clientcredentials"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
 )
@@ -656,7 +657,9 @@ func registries(t *testing.T, provider idp) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		aasClient = aasHTTPClient(cfg)
+		if aasClient, err = aasHTTPClient(cfg, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+			t.Fatal(err)
+		}
 		// Without a token, BaSyx Go refuses.
 		resp, err := http.Get(submodelURL(url, aidID))
 		if err != nil {
@@ -1137,5 +1140,75 @@ func TestAdminOIDC(t *testing.T) {
 		if code, _ := call(http.MethodPost, path, tok.AccessToken); code != http.StatusForbidden {
 			t.Errorf("%s without the device role: %d", path, code)
 		}
+	}
+}
+
+// TestCertificateBoundToken: Keycloak authenticates DataLink by its client
+// certificate (tls_client_auth) and binds the token to it (RFC 8705).
+func TestCertificateBoundToken(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	serverCA, serverCert, serverKey := testCertificates(t, t.TempDir())
+	clientCA, clientCert, clientKey := testCertificates(t, t.TempDir())
+	client := map[string]any{"clientAuthenticatorType": "client-x509", "attributes": map[string]string{
+		"x509.subjectdn": "CN=broker", "tls.client.certificate.bound.access.tokens": "true",
+	}}
+	realm, err := json.Marshal(keycloakRealm(client))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/realm.json", realm, 0o644); err != nil { // #nosec G306 -- read by Keycloak's user
+		t.Fatal(err)
+	}
+	kc, err := testcontainers.Run(ctx, "keycloak/keycloak:26.8.1",
+		testcontainers.WithCmd("start-dev", "--import-realm", "--https-certificate-file=/certs/cert.pem",
+			"--https-certificate-key-file=/certs/key.pem", "--https-client-auth=request", "--truststore-paths=/certs/client-ca.pem"),
+		testcontainers.WithFiles(
+			testcontainers.ContainerFile{HostFilePath: dir + "/realm.json", ContainerFilePath: "/opt/keycloak/data/import/basyx.json", FileMode: 0o644},
+			testcontainers.ContainerFile{HostFilePath: serverCert, ContainerFilePath: "/certs/cert.pem", FileMode: 0o644},
+			testcontainers.ContainerFile{HostFilePath: serverKey, ContainerFilePath: "/certs/key.pem", FileMode: 0o644},
+			testcontainers.ContainerFile{HostFilePath: clientCA, ContainerFilePath: "/certs/client-ca.pem", FileMode: 0o644}),
+		testcontainers.WithExposedPorts("8443/tcp"),
+		testcontainers.WithWaitStrategy(wait.ForLog("Listening on:").WithStartupTimeout(3*time.Minute)))
+	testcontainers.CleanupContainer(t, kc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := kc.MappedPort(ctx, "8443/tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "datalink.yaml")
+	text := fmt.Sprintf("aas:\n  submodelRepository: https://localhost\n  tls: { ca: %s, certificate: %s, key: %s }\n  auth:\n    oidc: { tokenUrl: \"https://localhost:%s/realms/basyx/protocol/openid-connect/token\", clientId: datalink }\n",
+		serverCA, clientCert, clientKey, port.Port())
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := aasHTTPClient(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := c.Transport.(*aasclient.OIDC).Token(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(token, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct {
+		Confirmation map[string]string `json:"cnf"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatal(err)
+	}
+	thumbprint := sha256.Sum256([]byte(der(t, clientCert)))
+	if got, want := claims.Confirmation["x5t#S256"], base64.RawURLEncoding.EncodeToString(thumbprint[:]); got != want {
+		t.Fatalf("the token is bound to %q, not to %q", got, want)
 	}
 }

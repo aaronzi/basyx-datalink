@@ -40,6 +40,8 @@ type OIDC struct {
 	// rotated secret is used without a restart. Without a Secret, Key reads
 	// the private key in PEM with which the client signs an assertion
 	// instead (private_key_jwt), and KeyID names it to the identity provider.
+	// Without either, the client certificate of TokenClient's TLS
+	// connection authenticates the client (tls_client_auth, RFC 8705).
 	Secret func() (string, error)
 	Key    func() (string, error)
 	KeyID  string
@@ -182,13 +184,16 @@ func (o *OIDC) retrieve() (*oauth2.Token, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	config := clientcredentials.Config{ClientID: o.ClientID, TokenURL: o.TokenURL, Scopes: o.Scopes,
 		AuthStyle: oauth2.AuthStyleInHeader, EndpointParams: url.Values{}}
-	if o.Secret != nil {
+	switch {
+	case o.Secret != nil:
 		secret, err := o.Secret()
 		if err != nil {
 			return nil, fmt.Errorf("aas.auth.oidc.clientSecret: %w", err)
 		}
 		config.ClientSecret = secret
-	} else {
+	case o.Key == nil:
+		config.AuthStyle = oauth2.AuthStyleInParams // client_id, and the certificate
+	default:
 		key, err := o.Key()
 		if err != nil {
 			return nil, fmt.Errorf("aas.auth.oidc.clientKey: %w", err)
