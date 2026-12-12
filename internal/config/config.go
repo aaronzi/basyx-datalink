@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"reflect"
@@ -115,11 +116,20 @@ type Config struct {
 		Resync time.Duration `yaml:"resync"`
 	} `yaml:"events"`
 
-	// Admin is the admin API. Until OIDC, its one caller is whoever has
-	// the static token, with the device role; without a token it is off.
+	// Admin is the admin API. Its callers have a bearer token of the OIDC
+	// issuer, or the static token, which has every role. The probes need
+	// neither; without either, the API serves only them.
 	Admin struct {
-		Listen string         `yaml:"listen"`
+		Listen string         `yaml:"listen"` // "" turns the listener off
 		Token  secrets.Secret `yaml:"token"`
+		OIDC   struct {
+			Issuer   string `yaml:"issuer"`   // the tokens' iss
+			Audience string `yaml:"audience"` // must be in the tokens' aud
+			// JWKSURL is where the issuer's keys are; found by discovery at
+			// the issuer if empty.
+			JWKSURL    string `yaml:"jwksUrl"`
+			RolesClaim string `yaml:"rolesClaim"` // a claim, or a path of claims split by dots
+		} `yaml:"oidc"`
 	} `yaml:"admin"`
 
 	Lua struct {
@@ -142,6 +152,7 @@ func Load(path string) (*Config, error) {
 	c.Events.Kafka.Topic = "basyx.events"
 	c.Events.Resync = 10 * time.Minute
 	c.Admin.Listen = ":8081"
+	c.Admin.OIDC.RolesClaim = "realm_access.roles"
 	c.Lua.Timeout = 100 * time.Millisecond
 	c.Lua.CallStackSize = 256
 	c.Lua.RegistryMaxSize = 65536
@@ -308,6 +319,22 @@ func (c *Config) check() error {
 	if c.Admin.Token.Env != "" && c.Admin.Token.File != "" {
 		problems = append(problems, "admin.token needs either env or file, not both")
 	}
+	if o := c.Admin.OIDC; o.Issuer != "" || o.Audience != "" || o.JWKSURL != "" {
+		if o.Issuer == "" || o.Audience == "" || o.RolesClaim == "" {
+			problems = append(problems, "admin.oidc needs issuer, audience and rolesClaim")
+		}
+		if c.Admin.Token != (secrets.Secret{}) {
+			problems = append(problems, "admin.token and admin.oidc can not be used together")
+		}
+		// The keys come from jwksUrl, or by discovery from the issuer.
+		keys, name := o.JWKSURL, "admin.oidc.jwksUrl"
+		if keys == "" {
+			keys, name = o.Issuer, "admin.oidc.issuer"
+		}
+		if u, err := url.Parse(keys); err != nil || u.Host == "" || u.User != nil || u.Scheme != "https" && !(u.Scheme == "http" && loopback(u.Hostname())) {
+			problems = append(problems, name+" must be an https URL, or http on localhost")
+		}
+	}
 	for i, b := range c.Credentials {
 		if b.AID == "" || b.Interface == "" || b.Scheme == "" {
 			problems = append(problems, fmt.Sprintf("credentials[%d] needs aid, interface, scheme and origin", i))
@@ -379,6 +406,12 @@ func applyEnv(v reflect.Value, prefix string) error {
 		}
 	}
 	return nil
+}
+
+// loopback tells whether host is localhost or a loopback address.
+func loopback(host string) bool {
+	ip, err := netip.ParseAddr(host)
+	return host == "localhost" || err == nil && ip.IsLoopback()
 }
 
 // credentialProblems checks a user name and password that are used

@@ -5,18 +5,116 @@
 openapi: 3.1.0
 info:
   title: Eclipse BaSyx DataLink admin API
-  version: 0.1.0
+  version: 0.2.0
   description: >-
-    The first slice of DataLink's admin API: browsing an OPC UA server for
-    the properties of an AID interface. Until OIDC, every call needs the
-    static bearer token from DataLink's configuration (admin.token). Without
-    a token configured the API is off.
+    DataLink's admin API: the probes, the status of the plans on this
+    replica, a full discovery on request, and browsing an OPC UA server for
+    the properties of an AID interface. Calls other than the probes and this
+    description need a bearer token: an access token of the identity
+    provider in admin.oidc, for its audience, with the role of the call in
+    the roles claim; or the static token admin.token, which has every role.
+    Without either, only the probes and this description are served.
+    The roles are datalink-viewer, datalink-operator and datalink-device;
+    none includes another.
   license:
     name: MIT
     identifier: MIT
 security:
   - token: []
 paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      operationId: healthz
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+  /readyz:
+    get:
+      summary: Readiness probe
+      description: Ready once the first discovery was applied.
+      operationId: readyz
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Status'
+        '503':
+          $ref: '#/components/responses/Status'
+  /mappings:
+    get:
+      summary: The status of every plan on this replica
+      description: >-
+        Each mapping of an AIMC is a plan, valid or not, sorted by ID. Needs
+        the role datalink-viewer.
+      operationId: listMappings
+      responses:
+        '200':
+          description: The plans.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mappings]
+                properties:
+                  mappings:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Mapping'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /mappings/{id}:
+    get:
+      summary: The status of one plan
+      description: Needs the role datalink-viewer.
+      operationId: getMapping
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: >-
+            The plan's ID, such as urn:example:aimc#0, base64url-encoded
+            as AAS Part 2 encodes identifiers; padding is optional.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mapping'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /reload:
+    post:
+      summary: Run a full discovery
+      description: >-
+        Starts a full discovery of the AIMCs and returns without waiting for
+        it. The configuration is not read again. Needs the role
+        datalink-operator.
+      operationId: reload
+      responses:
+        '202':
+          $ref: '#/components/responses/Status'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /browse:
     post:
       summary: List the objects and variables below an OPC UA node
@@ -24,7 +122,7 @@ paths:
         Lists one level below the node, each node once, at most 1000 nodes.
         DataLink connects through its allowlist, with security policy None
         and an anonymous session, as for the plans. At most 4 browses run
-        at once.
+        at once. Needs the role datalink-device.
       operationId: browse
       requestBody:
         required: true
@@ -61,7 +159,9 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '403':
-          description: The allowlist does not cover the server's address.
+          description: >-
+            The caller lacks the role, or the allowlist does not cover the
+            server's address.
           content:
             application/json:
               schema:
@@ -86,6 +186,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 components:
   securitySchemes:
     token:
@@ -98,7 +200,61 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: The identity provider's keys could not be read; try again.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Status:
+      description: The status.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status:
+                type: string
   schemas:
+    Mapping:
+      type: object
+      required: [id, state, sources, sinks]
+      properties:
+        id:
+          type: string
+          description: The AIMC submodel's ID and the mapping's index.
+        state:
+          type: string
+          enum: [starting, running, degraded, failing, invalid]
+          description: >-
+            starting until the first evaluation; degraded while a source has
+            no fresh value; failing while the evaluation or a write fails;
+            invalid for a plan that does not run.
+        since:
+          type: string
+          format: date-time
+          description: When the plan entered the state.
+        error:
+          type: string
+          description: Why the plan is failing, or its source is degraded.
+        source:
+          type: string
+          description: The source without a fresh value of a degraded plan.
+        sink:
+          type: string
+          description: >-
+            The sink whose writes to the AAS fail, if that is why the plan
+            is failing.
+        findings:
+          type: array
+          items:
+            type: string
+          description: Why an invalid plan does not run.
+        sources:
+          type: integer
+        sinks:
+          type: integer
     BrowseRequest:
       type: object
       required: [base]

@@ -119,6 +119,21 @@ func TestBrokerDefaults(t *testing.T) {
 	}
 }
 
+// TestAdminOIDC: the keys may come over http from a loopback address, and
+// the issuer is then only compared, so it may be any URL.
+func TestAdminOIDC(t *testing.T) {
+	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://basyx:5004")
+	t.Setenv("DATALINK_ADMIN_OIDC_ISSUER", "http://keycloak:8080/realms/basyx")
+	t.Setenv("DATALINK_ADMIN_OIDC_AUDIENCE", "datalink")
+	for _, jwks := range []string{"http://localhost:8080/certs", "http://127.0.0.1:8080/certs", "http://[::1]:8080/certs"} {
+		t.Setenv("DATALINK_ADMIN_OIDC_JWKSURL", jwks)
+		c, err := Load("")
+		if err != nil || c.Admin.OIDC.RolesClaim != "realm_access.roles" {
+			t.Fatalf("%s: %+v, %v", jwks, c, err)
+		}
+	}
+}
+
 func TestUnknownSetting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
 	if err := os.WriteFile(path, []byte("aas:\n  submodelRepositroy: http://x\n"), 0o600); err != nil {
@@ -229,6 +244,12 @@ func TestInvalidValues(t *testing.T) {
 		"mqtt prefix with slash":      "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    topicPrefix: basyx/\n",
 		"no feed interval":            "aas:\n  submodelRepository: http://x\nevents:\n  source: feed\n  feed:\n    interval: 0s\n",
 		"admin token env and file":    "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T, file: /f }\n",
+		"admin oidc without audience": "aas:\n  submodelRepository: http://x\nadmin:\n  oidc: { issuer: \"https://idp\" }\n",
+		"admin oidc without issuer":   "aas:\n  submodelRepository: http://x\nadmin:\n  oidc: { audience: datalink }\n",
+		"admin oidc and token":        "aas:\n  submodelRepository: http://x\nadmin:\n  token: { env: T }\n  oidc: { issuer: \"https://idp\", audience: datalink }\n",
+		"admin oidc over http":        "aas:\n  submodelRepository: http://x\nadmin:\n  oidc: { issuer: \"http://idp\", audience: datalink }\n",
+		"admin jwks over http":        "aas:\n  submodelRepository: http://x\nadmin:\n  oidc: { issuer: \"https://idp\", audience: datalink, jwksUrl: \"http://idp/certs\" }\n",
+		"admin oidc empty roles":      "aas:\n  submodelRepository: http://x\nadmin:\n  oidc: { issuer: \"https://idp\", audience: datalink, rolesClaim: \"\" }\n",
 		"no AAS":                      "events:\n  source: none\n",
 		"registries and repository":   "aas:\n  submodelRepository: http://x\n  submodelRegistry: http://r\n",
 		"origin of another scheme":    "aas:\n  submodelRegistry: http://r\n  origins: [\"mqtt://r\"]\n",

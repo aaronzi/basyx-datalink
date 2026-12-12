@@ -32,9 +32,12 @@ and writes the results to Property sinks. With `events.source` set to
 within seconds through BaSyx Go's event feed or the broker it publishes
 to; otherwise at the next resync (`events.resync`). Toward the AAS servers, DataLink can authenticate with
 OIDC client credentials (`aas.auth.oidc`). The
-first slice of the admin API lists the nodes of an OPC UA server for
-Studio (`POST /browse`), behind a static token. OPC UA security, browsing
-MQTT, the rest of the admin API with OIDC, and mTLS toward the AAS follow, tracked in
+admin API (`admin.listen`, `:8081`) serves health and readiness probes, the
+status of the plans (`GET /mappings`), a full discovery on request (`POST
+/reload`) and the nodes of an OPC UA server for Studio (`POST /browse`), to
+callers with an access token of an OIDC issuer (`admin.oidc`) or a static
+token. OPC UA security, browsing MQTT, dry runs and single reads, and mTLS
+toward the AAS follow, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
 ## Try It
@@ -59,6 +62,12 @@ folder `ns=2;i=85`:
 
 ```bash
 curl -H "Authorization: Bearer pm200-demo-admin-token" -d '{"base": "opc.tcp://pm-200.local:4840", "node": "ns=2;i=85", "browsePath": "/Objects/urn&:datalink&:opcuasim"}' http://localhost:18081/browse
+```
+
+The state of each mapping:
+
+```bash
+curl -H "Authorization: Bearer pm200-demo-admin-token" http://localhost:18081/mappings
 ```
 
 Its OpenAPI description is at `http://localhost:18081/openapi.yaml`.

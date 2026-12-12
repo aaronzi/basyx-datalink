@@ -44,8 +44,10 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+	"golang.org/x/oauth2/clientcredentials"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
+	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
 )
 
 // The integration tests run DataLink against BaSyx Go with its event feed,
@@ -161,6 +163,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			if endpoint, err = kc.PortEndpoint(ctx, "8080/tcp", "http"); err != nil {
 				t.Fatal(err)
 			}
+			st.idp = endpoint
 			issuer, tokenPath = "http://keycloak:8080/realms/basyx", "/realms/basyx/protocol/openid-connect/token"
 			formula = map[string]any{"$contains": []any{
 				map[string]any{"$attribute": map[string]any{"CLAIMPATH": "/realm_access/roles"}}, map[string]any{"$strVal": "datalink"},
@@ -453,6 +456,7 @@ type stack struct {
 	url      string
 	events   string                          // the events section of DataLink's configuration, without resync
 	broker   *testcontainers.DockerContainer // the AMQP or Kafka broker
+	idp      string                          // Keycloak's address on the host
 	auth     string                          // the aas.auth section of DataLink's configuration
 	tokens   *atomic.Int32                   // token requests
 	refuse   *atomic.Int32                   // writes the proxy still refuses with 401
@@ -462,6 +466,9 @@ type stack struct {
 // keycloakRealm has the confidential client datalink, authenticated as
 // client says, whose service account has the realm role datalink, and
 // whose tokens have the audience basyx-api that the trustlist asks for.
+// The client studio, with the secret studio-secret, calls DataLink's admin
+// API: its tokens have the audience datalink-admin and the roles
+// datalink-viewer and datalink-operator.
 func keycloakRealm(client map[string]any) map[string]any {
 	c := map[string]any{
 		"clientId": "datalink", "publicClient": false, "serviceAccountsEnabled": true,
@@ -476,11 +483,21 @@ func keycloakRealm(client map[string]any) map[string]any {
 	}
 	return map[string]any{
 		"realm": "basyx", "enabled": true, "accessTokenLifespan": 15,
-		"roles":   map[string]any{"realm": []map[string]any{{"name": "datalink"}}},
-		"clients": []map[string]any{c},
+		"roles": map[string]any{"realm": []map[string]any{{"name": "datalink"}, {"name": "datalink-viewer"}, {"name": "datalink-operator"}}},
+		"clients": []map[string]any{c, {
+			"clientId": "studio", "publicClient": false, "serviceAccountsEnabled": true, "secret": "studio-secret",
+			"standardFlowEnabled": false, "directAccessGrantsEnabled": false,
+			"protocolMappers": []map[string]any{{
+				"name": "audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+				"config": map[string]string{"included.custom.audience": "datalink-admin", "access.token.claim": "true"},
+			}},
+		}},
 		"users": []map[string]any{{
 			"username": "service-account-datalink", "enabled": true, "serviceAccountClientId": "datalink",
 			"realmRoles": []string{"datalink"},
+		}, {
+			"username": "service-account-studio", "enabled": true, "serviceAccountClientId": "studio",
+			"realmRoles": []string{"datalink-viewer", "datalink-operator"},
 		}},
 	}
 }
@@ -547,6 +564,20 @@ func (l *logs) waitFor(t *testing.T, msg, plan string, n int) {
 	}
 }
 
+// value gives the attribute of the first record with the message.
+func (l *logs) value(msg, key string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for line := range strings.SplitSeq(l.buf.String(), "\n") {
+		var r map[string]any
+		if json.Unmarshal([]byte(line), &r) == nil && r["msg"] == msg {
+			v, _ := r[key].(string)
+			return v
+		}
+	}
+	return ""
+}
+
 // settle waits until no record with the message came for 2s, longer than
 // a feed poll and the debounce together.
 func (l *logs) settle(t *testing.T, msg string) {
@@ -566,8 +597,12 @@ func (l *logs) settle(t *testing.T, msg string) {
 }
 
 // startDataLink runs DataLink with the configuration until the test ends.
+// Without an admin section, the admin API listens on a free port.
 func startDataLink(t *testing.T, config string) *logs {
 	t.Helper()
+	if !strings.Contains(config, "\nadmin:") {
+		config += "admin:\n  listen: 127.0.0.1:0\n"
+	}
 	path := filepath.Join(t.TempDir(), "datalink.yaml")
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
@@ -929,5 +964,72 @@ func rabbitDefinitions() map[string]any {
 			"arguments": map[string]any{}}},
 		"bindings": []any{map[string]any{"source": "basyx.events", "vhost": "basyx", "destination": "datalink.events",
 			"destination_type": "queue", "routing_key": "", "arguments": map[string]any{}}},
+	}
+}
+
+// TestAdminOIDC: the admin API accepts Keycloak's access tokens for its
+// audience with the roles of the realm, and the probes need none.
+func TestAdminOIDC(t *testing.T) {
+	st := basyx(t, false, "", keycloak)
+	out := startDataLink(t, fmt.Sprintf("aas:\n  submodelRepository: %s\n%sevents:\n  source: none\n"+
+		"admin:\n  listen: 127.0.0.1:0\n  oidc:\n    issuer: http://keycloak:8080/realms/basyx\n    audience: datalink-admin\n"+
+		"    jwksUrl: %s/realms/basyx/protocol/openid-connect/certs\n", st.url, st.auth, st.idp))
+	out.waitFor(t, "plan started", aimcID+"#0", 1)
+	out.waitFor(t, "plan started", aimcID+"#1", 1)
+	base := "http://" + out.value("admin API listening", "address")
+
+	call := func(method, path, token string) (int, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, base+path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	for _, path := range []string{"/healthz", "/readyz"} {
+		if code, b := call(http.MethodGet, path, ""); code != http.StatusOK {
+			t.Errorf("%s: %d %s", path, code, b)
+		}
+	}
+	if code, _ := call(http.MethodGet, "/mappings", ""); code != http.StatusUnauthorized {
+		t.Errorf("without a token: %d", code)
+	}
+
+	// Studio's service account has the viewer and operator roles.
+	tokenURL := st.idp + "/realms/basyx/protocol/openid-connect/token"
+	tok, err := (&clientcredentials.Config{ClientID: "studio", ClientSecret: "studio-secret", TokenURL: tokenURL}).Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// DataLink's own token is for the AAS API, not for the admin API.
+	own, err := (&clientcredentials.Config{ClientID: "datalink", ClientSecret: "datalink-secret", TokenURL: tokenURL}).Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := call(http.MethodGet, "/mappings", own.AccessToken); code != http.StatusUnauthorized {
+		t.Errorf("a token for the AAS API: %d", code)
+	}
+	code, b := call(http.MethodGet, "/mappings", tok.AccessToken)
+	var list struct{ Mappings []runtime.Status }
+	// The demo's four plans, and its AIMC 1.0, which does not run.
+	if err := json.Unmarshal(b, &list); code != http.StatusOK || err != nil || len(list.Mappings) != 5 || list.Mappings[0].ID != aimcID+"#0" ||
+		list.Mappings[4].State != "invalid" || len(list.Mappings[4].Findings) == 0 {
+		t.Fatalf("mappings: %d %s", code, b)
+	}
+	if code, b := call(http.MethodGet, "/mappings/"+base64.RawURLEncoding.EncodeToString([]byte(aimcID+"#1")), tok.AccessToken); code != http.StatusOK || !strings.Contains(string(b), aimcID+"#1") {
+		t.Errorf("one mapping: %d %s", code, b)
+	}
+	if code, b := call(http.MethodPost, "/reload", tok.AccessToken); code != http.StatusAccepted {
+		t.Errorf("reload: %d %s", code, b)
+	}
+	out.waitFor(t, "a full discovery was requested through the admin API", "", 1)
+	if code, _ := call(http.MethodPost, "/browse", tok.AccessToken); code != http.StatusForbidden {
+		t.Errorf("browse without the device role: %d", code)
 	}
 }

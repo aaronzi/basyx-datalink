@@ -8,6 +8,18 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* The admin API accepts access tokens of an OIDC issuer: set
+  `admin.oidc.issuer` and `audience`, and optionally `jwksUrl` and
+  `rolesClaim` (`realm_access.roles` by default). Callers need the role
+  `datalink-viewer`, `datalink-operator` or `datalink-device` for the call.
+  The static `admin.token` now has every role and can not be combined with
+  `admin.oidc`.
+* New admin API calls: `GET /healthz` and `GET /readyz` without a token,
+  `GET /mappings` and `GET /mappings/{id}` for the state of each plan, and
+  `POST /reload` for a full discovery.
+* The admin API now listens on `admin.listen` (`:8081`) also without
+  `admin.token`, serving only the probes then. Set `admin.listen` to `""`
+  to turn it off.
 * Follow BaSyx Go's events over AMQP 1.0 or Kafka. Set `events.source` to
   `amqp`, with `events.amqp.broker`, `address` (a queue of DataLink's own,
   bound to the exchange BaSyx Go publishes to), and optionally `hostName`,

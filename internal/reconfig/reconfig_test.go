@@ -95,6 +95,7 @@ type harness struct {
 	applied [][]string // fingerprints per Apply
 	cancel  context.CancelFunc
 	done    chan struct{}
+	loop    *Loop
 }
 
 func start(t *testing.T, f *fake) *harness { return startWith(t, f, time.Hour) }
@@ -117,7 +118,7 @@ func startWith(t *testing.T, f *fake, resync time.Duration) *harness {
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h.cancel = cancel
+	h.cancel, h.loop = cancel, l
 	go func() { l.Run(ctx, h.in, h.lost); close(h.done) }()
 	t.Cleanup(func() { cancel(); <-h.done })
 	return h
@@ -310,6 +311,9 @@ func TestNoEventsBeforeTheFirstDiscovery(t *testing.T) {
 	if _, one := h.calls(); len(one) != 0 {
 		t.Fatalf("an event was applied before a discovery: %v", one)
 	}
+	if h.loop.Ready() {
+		t.Fatal("ready before a discovery")
+	}
 	f.mu.Lock()
 	f.down = false
 	f.mu.Unlock()
@@ -317,6 +321,9 @@ func TestNoEventsBeforeTheFirstDiscovery(t *testing.T) {
 	h.wait(2)
 	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a"}) {
 		t.Fatalf("recompiled %v", one)
+	}
+	if !h.loop.Ready() {
+		t.Fatal("not ready after the discovery")
 	}
 }
 

@@ -2,15 +2,16 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Package admin serves DataLink's admin API. Its first slice is POST
-// /browse, which lists the nodes of an OPC UA server for Studio, behind a
-// static bearer token until OIDC.
+// Package admin serves DataLink's admin API: the probes, the status of the
+// plans, a full discovery on request, and POST /browse, which lists the
+// nodes of an OPC UA server for Studio. Callers other than probes need a
+// bearer token with the role of the request.
 package admin
 
 import (
 	"context"
-	"crypto/subtle"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
 )
 
 //go:embed openapi.yaml
@@ -38,27 +40,69 @@ type Browser interface {
 	BrowseOPCUA(ctx context.Context, server *aid.OPCUA, node, path string) ([]endpoint.Node, bool, error)
 }
 
-// Handler serves the admin API to the caller with the token.
-func Handler(token string, browser Browser, log *slog.Logger) http.Handler {
+// API is what the admin API serves.
+type API struct {
+	Auth    Auth // nil serves only the probes and the OpenAPI description
+	Browser Browser
+	Plans   func() []runtime.Status
+	Ready   func() bool // whether the first discovery was applied
+	Reload  func()      // starts a full discovery
+	Log     *slog.Logger
+}
+
+// Handler serves the API.
+func (a API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /openapi.yaml", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
 		_, _ = w.Write(openAPI)
 	})
-	mux.Handle("POST /browse", authorized(token, browse(browser, log)))
-	return mux
-}
-
-func authorized(token string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			fail(w, http.StatusUnauthorized, "a valid bearer token is required")
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !a.Ready() {
+			reply(w, http.StatusServiceUnavailable, map[string]string{"status": "the first discovery has not finished"})
 			return
 		}
-		next.ServeHTTP(w, r)
+		reply(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
+	if a.Auth == nil {
+		return mux
+	}
+	mux.Handle("POST /browse", require(a.Auth, Device, browse(a.Browser, a.Log)))
+	mux.Handle("GET /mappings", require(a.Auth, Viewer, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plans := a.Plans()
+		if plans == nil {
+			plans = []runtime.Status{}
+		}
+		reply(w, http.StatusOK, map[string]any{"mappings": plans})
+	})))
+	mux.Handle("GET /mappings/{id}", require(a.Auth, Viewer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Padding is optional, as in BaSyx Go.
+		enc, raw := base64.RawURLEncoding.Strict(), r.PathValue("id")
+		if strings.HasSuffix(raw, "=") {
+			enc = base64.URLEncoding.Strict()
+		}
+		id, err := enc.DecodeString(raw)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "the ID must be base64url-encoded")
+			return
+		}
+		for _, p := range a.Plans() {
+			if p.ID == string(id) {
+				reply(w, http.StatusOK, p)
+				return
+			}
+		}
+		fail(w, http.StatusNotFound, "no mapping has this ID on this replica")
+	})))
+	mux.Handle("POST /reload", require(a.Auth, Operator, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		a.Log.Info("a full discovery was requested through the admin API")
+		a.Reload()
+		reply(w, http.StatusAccepted, map[string]string{"status": "a full discovery runs"})
+	})))
+	return mux
 }
 
 type browseRequest struct {
@@ -110,8 +154,7 @@ func browse(browser Browser, log *slog.Logger) http.Handler {
 			if nodes == nil {
 				nodes = []endpoint.Node{}
 			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(browseResponse{Nodes: nodes, Truncated: truncated})
+			reply(w, http.StatusOK, browseResponse{Nodes: nodes, Truncated: truncated})
 			return
 		}
 		log.Info("browse failed", "base", req.Base, "node", req.Node, "error", err)
@@ -128,7 +171,11 @@ func browse(browser Browser, log *slog.Logger) http.Handler {
 }
 
 func fail(w http.ResponseWriter, status int, message string) {
+	reply(w, status, map[string]string{"error": message})
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+	_ = json.NewEncoder(w).Encode(v)
 }

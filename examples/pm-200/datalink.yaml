@@ -21,7 +21,8 @@ credentials:
     username: { env: PM200_USER }
     password: { env: PM200_PASSWORD }
 
-# The admin API, for browsing the OPC UA server (POST /browse).
+# The admin API, with a static token that has every role. A real setup uses
+# admin.oidc instead (see docs/design.md).
 admin:
   listen: ":8081"
   token: { env: PM200_ADMIN_TOKEN }

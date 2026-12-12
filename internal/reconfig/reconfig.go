@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
@@ -41,7 +42,11 @@ type Loop struct {
 	readers map[string][]string    // submodel ID to the AIMCs whose plans read it
 	users   map[string][]string    // submodel ID to the AIMCs whose plans use it
 	seen    seen
+	ready   atomic.Bool
 }
+
+// Ready tells whether the first discovery was applied.
+func (l *Loop) Ready() bool { return l.ready.Load() }
 
 // seenMax is how many event IDs are remembered to drop duplicates; feeds
 // deliver again only what they delivered shortly before.
@@ -76,6 +81,7 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case <-full.C:
 			applied, complete := l.discover(ctx)
 			ready = ready || applied
+			l.ready.Store(ready)
 			if complete {
 				retry = min(time.Second, l.Resync)
 				full.Reset(l.Resync)

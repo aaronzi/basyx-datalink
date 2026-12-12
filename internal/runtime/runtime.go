@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,9 @@ type Sinks interface {
 	// Write queues the values, keyed by SinkId, all or none of them.
 	Write(p *plan.Plan, values map[string]any) error
 	Forget(p *plan.Plan)
+	// Failure gives the first sink whose last write failed, why, and since
+	// when; an empty sink if none.
+	Failure(p *plan.Plan) (sink string, since time.Time, err error)
 }
 
 // subscribeRetry is the first delay before a failed subscription is tried
@@ -58,6 +63,28 @@ type Runner struct {
 	mu     sync.Mutex
 	latest map[string]update
 	wake   chan struct{}
+	status Status
+}
+
+// Status is the state of a plan, for the admin API.
+type Status struct {
+	ID    string    `json:"id"`
+	State string    `json:"state"` // starting, running, degraded, failing or invalid
+	Since time.Time `json:"since,omitzero"`
+	// Error is why the plan is failing, or why its source is degraded.
+	Error    string   `json:"error,omitempty"`
+	Source   string   `json:"source,omitempty"` // the stale source of a degraded plan
+	Sink     string   `json:"sink,omitempty"`   // the sink whose writes fail
+	Findings []string `json:"findings,omitempty"`
+	Sources  int      `json:"sources"`
+	Sinks    int      `json:"sinks"`
+}
+
+// Status gives the runner's state.
+func (r *Runner) Status() Status {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status
 }
 
 // Start starts a runner for the plan.
@@ -70,6 +97,7 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 		done:   make(chan struct{}),
 		latest: map[string]update{},
 		wake:   make(chan struct{}, 1),
+		status: Status{ID: p.ID, State: "starting", Since: time.Now(), Sources: len(p.Sources), Sinks: len(p.Sinks)},
 	}
 	go r.run(ctx)
 	return r
@@ -114,6 +142,21 @@ func (r *Runner) run(ctx context.Context) {
 			state = s
 			r.log.Info("plan "+s, args...)
 		}
+		// The error and source may change in the same state.
+		r.mu.Lock()
+		if r.status.State != s {
+			r.status.State, r.status.Since = s, time.Now()
+		}
+		r.status.Error, r.status.Source = "", ""
+		for i := 0; i+1 < len(args); i += 2 {
+			switch args[i] {
+			case "error":
+				r.status.Error, _ = args[i+1].(string)
+			case "source":
+				r.status.Source, _ = args[i+1].(string)
+			}
+		}
+		r.mu.Unlock()
 	}
 	for {
 		select {
@@ -267,37 +310,71 @@ type Supervisor struct {
 	sources Sources
 	sinks   Sinks
 	log     *slog.Logger
+
+	mu      sync.Mutex         // for the status while Apply runs
 	runners map[string]*Runner // by fingerprint
-	invalid map[string]bool    // fingerprints of invalid plans already reported
+	invalid map[string]Status  // the invalid plans already reported, by fingerprint
 }
 
 // NewSupervisor creates a supervisor.
 func NewSupervisor(sources Sources, sinks Sinks, log *slog.Logger) *Supervisor {
-	return &Supervisor{sources: sources, sinks: sinks, log: log, runners: map[string]*Runner{}, invalid: map[string]bool{}}
+	return &Supervisor{sources: sources, sinks: sinks, log: log, runners: map[string]*Runner{}, invalid: map[string]Status{}}
+}
+
+// Status gives the state of every plan, valid or not, sorted by ID.
+func (s *Supervisor) Status() []Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := slices.Collect(maps.Values(s.invalid))
+	for _, r := range s.runners {
+		st := r.Status()
+		// Writes fail apart from the evaluation, in the writer.
+		if st.State == "running" || st.State == "degraded" {
+			if sink, since, err := s.sinks.Failure(&r.plan); sink != "" {
+				st.State, st.Since, st.Error, st.Source, st.Sink = "failing", since, short(err), "", sink
+			}
+		}
+		out = append(out, st)
+	}
+	slices.SortFunc(out, func(a, b Status) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }
 
 // Apply makes the running plans the valid ones of plans: plans with an
 // unchanged fingerprint keep running, others start or stop.
 func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	want := map[string]plan.Plan{}
-	invalid := map[string]bool{}
+	invalid := map[string]Status{}
 	for _, p := range plans {
 		if len(p.Findings) > 0 {
-			if !s.invalid[p.Fingerprint] {
+			st, ok := s.invalid[p.Fingerprint]
+			if !ok {
 				s.log.Warn("plan is invalid and does not run", "plan", p.ID, "findings", p.Findings)
+				st = Status{ID: p.ID, State: "invalid", Since: time.Now(), Findings: p.Findings, Sources: len(p.Sources), Sinks: len(p.Sinks)}
 			}
-			invalid[p.Fingerprint] = true
+			invalid[p.Fingerprint] = st
 			continue
 		}
 		want[p.Fingerprint] = p
 	}
 	s.invalid = invalid
+	var stop []*Runner
 	for fp, r := range s.runners {
 		if _, ok := want[fp]; !ok {
-			r.Stop()
+			stop = append(stop, r)
 			delete(s.runners, fp)
 		}
 	}
+	// Stopping waits for the sources to unsubscribe, which can take
+	// seconds per device, so the status stays readable meanwhile. Plans
+	// stop before their successors start.
+	s.mu.Unlock()
+	for _, r := range stop {
+		r.Stop()
+	}
+	s.mu.Lock()
 	for fp, p := range want {
 		if _, ok := s.runners[fp]; !ok {
 			s.runners[fp] = Start(ctx, p, s.sources, s.sinks, s.log)

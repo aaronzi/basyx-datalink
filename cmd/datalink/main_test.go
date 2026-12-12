@@ -26,9 +26,11 @@ import (
 	"time"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
+	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
 func TestServeAdmin(t *testing.T) {
@@ -42,12 +44,12 @@ func TestServeAdmin(t *testing.T) {
 		if err := os.WriteFile(file, []byte(short), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := serveAdmin(cfg, pool, log); err == nil || !strings.Contains(err.Error(), "16 characters") {
+		if _, _, err := serveAdmin(cfg, admin.API{Browser: pool, Log: log}); err == nil || !strings.Contains(err.Error(), "16 characters") {
 			t.Errorf("token %q: %v", short, err)
 		}
 	}
 	cfg.Admin.Token.File = filepath.Join(t.TempDir(), "missing")
-	if _, _, err := serveAdmin(cfg, pool, log); err == nil {
+	if _, _, err := serveAdmin(cfg, admin.API{Browser: pool, Log: log}); err == nil {
 		t.Error("missing token file accepted")
 	}
 
@@ -57,7 +59,7 @@ func TestServeAdmin(t *testing.T) {
 	if err := os.WriteFile(file, []byte("0123456789abcdef\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr, stop, err := serveAdmin(cfg, pool, log)
+	addr, stop, err := serveAdmin(cfg, admin.API{Browser: pool, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +76,24 @@ func TestServeAdmin(t *testing.T) {
 		_ = resp.Body.Close()
 		if resp.StatusCode != want {
 			t.Errorf("token %q: %d, want %d", auth, resp.StatusCode, want)
+		}
+	}
+
+	// Without a token or OIDC, only the probes are served.
+	cfg.Admin.Token = secrets.Secret{}
+	addr, stopProbes, err := serveAdmin(cfg, admin.API{Browser: pool, Ready: func() bool { return true }, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopProbes()
+	for path, want := range map[string]int{"/readyz": http.StatusOK, "/mappings": http.StatusNotFound} {
+		resp, err := http.Get("http://" + addr + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)
 		}
 	}
 }
@@ -101,7 +121,7 @@ func TestStopAdmin(t *testing.T) {
 	if err := os.WriteFile(cfg.Admin.Token.File, []byte("0123456789abcdef"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	addr, stop, err := serveAdmin(cfg, pool, log)
+	addr, stop, err := serveAdmin(cfg, admin.API{Browser: pool, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

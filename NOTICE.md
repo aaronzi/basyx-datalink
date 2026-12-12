@@ -75,6 +75,14 @@ Apache-2.0 and MIT) and lz4 (BSD-3-Clause):
 * https://github.com/klauspost/compress
 * https://github.com/pierrec/lz4
 
+go-oidc (Apache-2.0), which verifies the access tokens of the admin API,
+and go-jose (Apache-2.0), which it uses. go-oidc's NOTICE file says: "CoreOS
+Project. Copyright 2014 CoreOS, Inc. This product includes software
+developed at CoreOS, Inc. (http://www.coreos.com/)."
+
+* https://github.com/coreos/go-oidc
+* https://github.com/go-jose/go-jose
+
 Gorilla WebSocket (BSD-2-Clause) and golang.org/x/net (BSD-3-Clause), which
 the Paho client uses:
 

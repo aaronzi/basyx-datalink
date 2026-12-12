@@ -49,7 +49,13 @@ type Writer struct {
 	last     map[key]string    // last lexical value written, or refused for good
 	failures map[key]int       // failed writes since the last success
 	held     map[key]time.Time // no write before this time, after a failure
+	failed   map[key]failure   // since the last success, for the status
 	wake     chan struct{}
+}
+
+type failure struct {
+	err   error
+	since time.Time
 }
 
 // New creates a writer that sends at most maxPerSecond writes per second.
@@ -63,6 +69,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 		last:     map[key]string{},
 		failures: map[key]int{},
 		held:     map[key]time.Time{},
+		failed:   map[key]failure{},
 		wake:     make(chan struct{}, 1),
 	}
 	w.patch = func(ctx context.Context, sink plan.Sink, p types.IProperty) error {
@@ -121,8 +128,22 @@ func (w *Writer) Forget(p *plan.Plan) {
 			delete(w.last, k)
 			delete(w.failures, k)
 			delete(w.held, k)
+			delete(w.failed, k)
 		}
 	}
+}
+
+// Failure gives the first sink of the plan whose last write failed, why,
+// and since when its writes fail; an empty sink if none does.
+func (w *Writer) Failure(p *plan.Plan) (sink string, since time.Time, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, s := range p.Sinks {
+		if f, ok := w.failed[key{p.Fingerprint, s.ID}]; ok {
+			return s.ID, f.since, f.err
+		}
+	}
+	return "", time.Time{}, nil
 }
 
 func (w *Writer) signal() {
@@ -201,11 +222,18 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 		w.last[k] = it.lexical
 		delete(w.failures, k)
 		delete(w.held, k)
+		delete(w.failed, k)
 		w.log.Debug("wrote value", "plan", it.planID, "sink", it.sink.ID, "value", it.lexical)
 		return
 	}
 	// Back off per sink, so newer values do not undo it.
 	w.failures[k]++
+	f, ok := w.failed[k]
+	if !ok {
+		f.since = time.Now()
+	}
+	f.err = err
+	w.failed[k] = f
 	delay := min(30*time.Second, w.backoff<<min(w.failures[k]-1, 5))
 	w.held[k] = time.Now().Add(delay)
 	time.AfterFunc(delay, w.signal)

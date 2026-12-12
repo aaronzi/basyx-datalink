@@ -94,15 +94,6 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 			RegistryMaxSize: cfg.Lua.RegistryMaxSize,
 		},
 	}
-	if cfg.Admin.Token != (secrets.Secret{}) {
-		_, stopAdmin, err := serveAdmin(cfg, pool, log)
-		if err != nil {
-			return err
-		}
-		defer stopAdmin() // before the pool closes
-	} else {
-		log.Info("the admin API is off, since admin.token is not set")
-	}
 	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository,
 		"aasRegistry", cfg.AAS.AASRegistry, "submodelRegistry", cfg.AAS.SubmodelRegistry,
 		"events", cfg.Events.Source, "resync", cfg.Events.Resync.String())
@@ -173,19 +164,36 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		Debounce: 500 * time.Millisecond,
 		Log:      log,
 	}
+	if cfg.Admin.Listen != "" {
+		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Plans: supervisor.Status, Ready: loop.Ready, Reload: missed, Log: log})
+		if err != nil {
+			return err
+		}
+		defer stopAdmin() // before the pool closes
+	}
 	loop.Run(ctx, in, lost)
 	return nil
 }
 
 // serveAdmin serves the admin API at the returned address until the
-// returned func stops it, and with it the requests still running.
-func serveAdmin(cfg *config.Config, pool *endpoint.Pool, log *slog.Logger) (string, func(), error) {
-	token, err := cfg.Admin.Token.Read()
-	if err != nil {
-		return "", nil, fmt.Errorf("admin.token: %w", err)
-	}
-	if len(token) < 16 {
-		return "", nil, errors.New("admin.token must have at least 16 characters")
+// returned func stops it, and with it the requests still running. The
+// caller's authentication comes from the configuration.
+func serveAdmin(cfg *config.Config, api admin.API) (string, func(), error) {
+	switch o := cfg.Admin.OIDC; {
+	case cfg.Admin.Token != (secrets.Secret{}):
+		token, err := cfg.Admin.Token.Read()
+		if err != nil {
+			return "", nil, fmt.Errorf("admin.token: %w", err)
+		}
+		if len(token) < 16 {
+			return "", nil, errors.New("admin.token must have at least 16 characters")
+		}
+		api.Auth = admin.Token(token)
+	case o.Issuer != "":
+		api.Auth = &admin.OIDC{Issuer: o.Issuer, Audience: o.Audience, JWKSURL: o.JWKSURL, RolesClaim: o.RolesClaim,
+			Client: &http.Client{Timeout: 10 * time.Second}, Log: api.Log}
+	default:
+		api.Log.Info("the admin API serves only the probes, since neither admin.token nor admin.oidc is set")
 	}
 	l, err := net.Listen("tcp", cfg.Admin.Listen)
 	if err != nil {
@@ -196,14 +204,14 @@ func serveAdmin(cfg *config.Config, pool *endpoint.Pool, log *slog.Logger) (stri
 	base, cancelRequests := context.WithCancel(context.Background())
 	srv := &http.Server{
 		BaseContext:       func(net.Listener) context.Context { return base },
-		Handler:           admin.Handler(token, pool, log),
+		Handler:           api.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
 	go func() { _ = srv.Serve(l) }()
-	log.Info("admin API listening", "address", l.Addr().String())
+	api.Log.Info("admin API listening", "address", l.Addr().String())
 	return l.Addr().String(), func() {
 		cancelRequests()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

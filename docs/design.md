@@ -216,12 +216,17 @@ lua:
   registryMaxSize: 65536
 
 admin:
-  listen: :8081
-  token: { file: /run/secrets/datalink-admin-token }
+  listen: :8081     # "" turns the listener off, the probes included
+  oidc:
+    issuer: https://keycloak.example.com/realms/basyx
+    audience: datalink   # must be in the tokens' aud
+    # jwksUrl: the issuer's keys, if not found by discovery at the issuer
+    rolesClaim: realm_access.roles   # Keycloak's realm roles, the default
+  # token: { file: /run/secrets/datalink-admin-token }   # instead of oidc, every role
 ```
 
-The file is read at startup and on `POST /reload` of the admin API. The
-milestone that adds a setting also adds it to this example.
+The file is read at startup. The milestone that adds a setting also adds
+it to this example.
 
 ## From Submodels to Mappings
 
@@ -828,13 +833,16 @@ type, is picked up at the next resync.
 
 Each plan has a status:
 
-* `state`: `starting`, `running`, `degraded` (running, but a source or the
-  last write failed), `failed` (cannot run, such as a compile error or a Lua
-  error on every evaluation) or `invalid` (the AIMC content is wrong),
-* the findings of an invalid mapping, with the path of the element,
-* the last value of each source and each sink, with timestamps,
-* the last error, with its time and the source, sink or endpoint it belongs
-  to.
+* `state`: `starting` (until the first evaluation), `running`,
+  `degraded` (running, but a source has no fresh value), `failing` (the
+  last evaluation failed, such as with a Lua error, or a sink's writes to
+  the AAS fail) or `invalid` (the AIMC content is wrong, so the plan does
+  not run), with the time it entered the state,
+* the findings of an invalid mapping,
+* the last error, with the source or sink it belongs to.
+
+The last value of each source and sink, with timestamps, follows with the
+metrics in milestone 4.
 
 A failing source keeps its last value in the cache, marked stale, and the
 plan is `degraded`. The runner does not evaluate with a stale value: the
@@ -974,7 +982,7 @@ milestone 3. A sketch:
 |---|---|---|
 | `GET /mappings` | status of all plans on this replica | `viewer` |
 | `GET /mappings/{id}` | status of one plan | `viewer` |
-| `POST /reload` | rediscover and reread the configuration | `operator` |
+| `POST /reload` | run a full discovery | `operator` |
 | `POST /dry-run` | evaluate an AIMC mapping given in the body once, without writing | `device` |
 | `POST /read` | read one AID property once | `device` |
 | `POST /browse` | list OPC UA nodes or MQTT topics of an AID interface | `device` |
@@ -988,15 +996,48 @@ the `device` role, not just `viewer`. They go through the same allowlist and
 credential bindings as the plans: a dry run can not reach anything a stored
 AIMC could not.
 
-The first slice can not wait for OIDC, so it accepts a static bearer token
-from the configuration (from an environment variable or a file, like other
-secrets) that has the `device` role. Without a token configured the API is
-off, which DataLink logs at startup, and a token must have at least 16
-characters. As for other settings, `DATALINK_ADMIN_TOKEN_FILE` or
-`DATALINK_ADMIN_TOKEN_ENV` set the token's source. It listens on
-`admin.listen` (`:8081`) and serves its OpenAPI description at `GET
-/openapi.yaml`. OIDC replaces the token in milestone 3. Browsing MQTT lists
-only the topics published while DataLink listens, so it follows later.
+The API listens on `admin.listen` (`:8081`) and serves its OpenAPI
+description at `GET /openapi.yaml`. The probes and the description need no
+token, so the listener runs also without authentication configured, and
+then serves only them; DataLink logs that at startup. An empty
+`admin.listen` turns the listener off.
+
+With `admin.oidc`, a caller sends an access token of `issuer` whose `aud`
+has `audience`, signed with an asymmetric key of the issuer (RS, ES, PS or
+EdDSA). The keys come from `jwksUrl`, or from the `jwks_uri` that discovery
+at the issuer gives. DataLink fetches them at the first token, and again
+when no key verifies a token, such as after the issuer rotated its keys,
+but at most every 10 seconds, so that forged tokens do not make it ask the
+issuer for each. The fetch does not depend on the caller's request. While
+the keys can not be fetched, requests get 503. The audience should be one
+that only DataLink accepts, not that of the AAS API, so that a token for
+another service does not reach the admin API. `jwksUrl` is for an
+issuer that DataLink can not reach at its own address, such as a Keycloak
+whose public hostname differs from the one inside the cluster. The URL the
+keys come from must be https, or http on localhost. The roles are read from
+`rolesClaim`: a claim of that name, such as an Auth0 claim named by a URL,
+else a path of claims split by dots, such as `realm_access.roles` (the
+default) or `resource_access.datalink.roles` for Keycloak's client roles.
+The claim is a list of strings or one string of roles split by spaces. The
+roles are named `datalink-viewer`, `datalink-operator` and
+`datalink-device`, so that the generic names of other applications in the
+same realm do not grant them, and none includes another.
+
+The static token `admin.token` (from an environment variable or a file,
+like other secrets, at least 16 characters) has every role. It is for a
+single operator or development; it can not be used together with
+`admin.oidc`. As for other settings, `DATALINK_ADMIN_TOKEN_FILE` or
+`DATALINK_ADMIN_TOKEN_ENV` set its source.
+
+`GET /mappings` lists each plan on this replica, sorted by ID, with its
+state (see [Errors and Status](#errors-and-status)) and since when, the
+error and the stale source or failing sink, an invalid plan's findings,
+and the numbers of sources and sinks. `GET /mappings/{id}` gives one; the ID is base64url-encoded, with or
+without padding, as AAS Part 2 encodes identifiers, since an AIMC ID may have
+slashes that proxies decode. `POST /reload` starts a full discovery and
+returns 202 without waiting for it; it does not read the configuration
+again, which needs a restart. Browsing MQTT lists only the topics published
+while DataLink listens, so it follows later.
 
 `POST /browse` takes the interface's `base` and a node ID, the Objects
 folder by default, and lists the objects and variables one level below it,
@@ -1096,12 +1137,13 @@ Foundation in the change that first uses it.
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
+| Admin tokens | `github.com/coreos/go-oidc/v3` | Apache-2.0 | 3 |
 | Leases | `k8s.io/client-go` | Apache-2.0 | 4 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
 | Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
-brokers. HTTP uses `net/http`. Modbus TCP needs only the four read
+brokers, and go-oidc the one it verifies tokens with. HTTP uses `net/http`. Modbus TCP needs only the four read
 functions, a few lines of framing, so DataLink implements them rather than
 adding a library, and dials through the allowlist like HTTP and MQTT.
 
@@ -1143,7 +1185,9 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   own queue in a virtual host, with a user for each side, and Kafka 4.1
   with three partitions. Each broker runs a second time with DataLink
   connecting over TLS, trusting a CA that the test generates, and to Kafka
-  with SCRAM-SHA-512. The MQTT clients are tested against
+  with SCRAM-SHA-512. Another calls the admin API with an access token of
+  Keycloak, whose issuer is the address inside the network, with the keys
+  from `jwksUrl`. The MQTT clients are tested against
   `internal/mqtttest`, a minimal broker in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and
@@ -1189,6 +1233,9 @@ content.
 * The allowlist and environment/file secrets move from milestone 3 to 1.
 * Writing from the AAS back to the asset is a goal after the MVP rather than
   a non-goal.
+* `POST /reload` runs a full discovery but does not read the configuration
+  again: much of it, such as the AAS servers, the event source and the
+  listener, is set up once at startup, so a change needs a restart.
 * Credential bindings name the origin they are for, in addition to the AID
   submodel, interface and scheme.
 * The unit of ownership across replicas is the AIMC submodel, not the single
