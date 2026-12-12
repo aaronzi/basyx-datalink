@@ -146,6 +146,13 @@ aas:
   # origins of the registries.
   origins:
     - https://aas.example.com
+  # For the AAS servers, the event feed and the identity provider.
+  # tls:
+  #   # Instead of the system's CAs, also for the identity provider, so it
+  #   # must hold the provider's CA too, such as a public one.
+  #   ca: /etc/datalink/aas-ca.pem
+  #   certificate: /etc/datalink/tls/tls.crt  # client certificate (mTLS)
+  #   key: /etc/datalink/tls/tls.key
   auth:
     oidc:
       tokenUrl: https://login.example.com/realms/basyx/protocol/openid-connect/token
@@ -157,6 +164,8 @@ aas:
       # clientKey: { file: /run/secrets/datalink-key.pem }
       # keyId: datalink-1
       # assertionAudience: https://login.example.com/realms/basyx  # Keycloak 26
+      # Or neither, and aas.tls.certificate authenticates DataLink
+      # (tls_client_auth, RFC 8705).
       # Only if the identity provider asks for them:
       # scopes: [aas]                          # Entra ID: [api://<app>/.default]
       # audience: https://aas.example.com/api  # Auth0
@@ -950,8 +959,29 @@ stalled identity provider does not hold up requests past theirs. The client
 secret goes in the `Authorization` header only (`client_secret_basic`), and
 a redirect of the token endpoint is not followed, so the secret reaches no
 other host. The secret or key is read again for every new token, so a
-rotated one needs no restart. mTLS toward the AAS, and client certificates
-toward the identity provider (RFC 8705), follow. Its identity needs read access to the
+rotated one needs no restart.
+
+With `aas.tls.certificate` and `key`, DataLink sends a client certificate
+to the AAS servers, the event feed and the identity provider when they ask
+for one of its CA (mTLS); a server that asks for one of another CA gets
+none, as Go does by default. `aas.tls.ca` replaces the system's CAs for all
+three, so it must also hold the identity provider's CA, and is read at
+startup. The certificate and key are read again for every TLS handshake,
+so a certificate that cert-manager or another tool renews is used from the
+next connection on, and once at startup, so that a wrong pair stops
+DataLink there. If they can not be read later, such as between the writes
+of a renewal that writes one file after the other, DataLink keeps the last
+pair it read and logs a warning. Without
+`clientSecret` and `clientKey`, the certificate authenticates DataLink at
+the token endpoint (`tls_client_auth`, RFC 8705), which then must be
+`https`. A provider can also bind the token to the certificate (RFC 8705,
+section 3), which is tested with Keycloak. Connections that stay open keep
+the certificate they started with, so after a renewal a new token can be
+bound to the new certificate while requests still go over a connection
+with the old one: where a server or gateway enforces the binding, a
+renewal needs a restart of DataLink. BaSyx Go 1.1.7 serves plain
+HTTP and does not check such a binding, so with BaSyx Go, mTLS ends at the
+ingress or reverse proxy in front of it. Its identity needs read access to the
 AIMC, AID and source submodels and write access to the sink elements. With
 ABAC on BaSyx Go, the operator can restrict writes to exactly the sinks.
 DataLink can not do more than its identity allows, whatever an AIMC says.
@@ -1201,7 +1231,10 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
 * Integration tests use testcontainers: BaSyx Go with the event feed enabled,
   Mosquitto and an HTTP mock, and BaSyx Go with ABAC behind each identity
   provider of BaSyx Go's examples that runs in a container: Keycloak, with
-  a client secret and with a client key, and Ory Hydra. Their tokens expire
+  a client secret, with a client key and with a client certificate, and Ory
+  Hydra. With the certificate, Keycloak serves HTTPS and authenticates
+  DataLink by it, and BaSyx Go is behind a proxy in the test that requires
+  it (mTLS), as an ingress would. Their tokens expire
   after 15 seconds, so the tests see DataLink replace them before BaSyx Go
   refuses one, and a proxy refuses one write with 401 to see DataLink get a
   new token and send it again. Entra ID, the third provider of the
@@ -1226,7 +1259,9 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   connecting over TLS, trusting a CA that the test generates, and to Kafka
   with SCRAM-SHA-512. Another calls the admin API with an access token of
   Keycloak, whose issuer is the address inside the network, with the keys
-  from `jwksUrl`. The MQTT clients are tested against
+  from `jwksUrl`. Another gets a token from Keycloak over HTTPS with the
+  client certificate alone and checks that it is bound to the certificate.
+  The MQTT clients are tested against
   `internal/mqtttest`, a minimal broker in the test.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and

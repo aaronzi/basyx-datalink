@@ -31,14 +31,15 @@ and writes the results to Property sinks. With `events.source` set to
 `feed`, `mqtt`, `amqp` or `kafka`, changes to an AIMC or an AID take effect
 within seconds through BaSyx Go's event feed or the broker it publishes
 to; otherwise at the next resync (`events.resync`). Toward the AAS servers, DataLink can authenticate with
-OIDC client credentials (`aas.auth.oidc`). The
+OIDC client credentials (`aas.auth.oidc`) and a client certificate
+(`aas.tls`), which can also authenticate it at the identity provider. The
 admin API (`admin.listen`, `:8081`) serves health and readiness probes, the
 status of the plans (`GET /mappings`), a full discovery on request (`POST
 /reload`), and for Studio the nodes of an OPC UA server (`POST /browse`),
 one-off reads of AID properties (`POST /read`) and dry runs of mappings
 (`POST /dry-run`), to callers with an access token of an OIDC issuer
-(`admin.oidc`) or a static token. OPC UA security, browsing MQTT, and mTLS
-toward the AAS follow, tracked in
+(`admin.oidc`) or a static token. OPC UA security and browsing MQTT
+follow, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
 ## Try It

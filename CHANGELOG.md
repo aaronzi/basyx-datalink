@@ -8,6 +8,14 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* DataLink can send a client certificate to the AAS servers, the event feed
+  and the identity provider: set `aas.tls.certificate` and `key`, and
+  `aas.tls.ca` for CAs to trust instead of the system's, the identity
+  provider's included. The certificate and key are read for every
+  connection, so a renewed certificate needs no restart, unless a server
+  enforces certificate-bound tokens. Without
+  `clientSecret` and `clientKey`, the certificate authenticates DataLink at
+  the token endpoint (`tls_client_auth`, RFC 8705).
 * New admin API calls for the role `datalink-device`: `POST /read` reads a
   property of a stored AID once, and `POST /dry-run` evaluates a mapping
   configuration from the request once and gives what it would write,

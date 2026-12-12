@@ -205,6 +205,18 @@ func TestOIDCClientKey(t *testing.T) {
 	}
 }
 
+func TestOIDCClientCertificate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	text := "aas:\n  submodelRepository: https://x\n  tls: { ca: /ca.pem, certificate: /c.pem, key: /k.pem }\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d }\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil || c.AAS.TLS.CA != "/ca.pem" || c.AAS.TLS.Certificate != "/c.pem" || c.AAS.TLS.Key != "/k.pem" {
+		t.Fatalf("%+v, %v", c, err)
+	}
+}
+
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
 		"NaN writes":                  "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
@@ -263,6 +275,9 @@ func TestInvalidValues(t *testing.T) {
 		"oidc key env and file":       "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientKey: { env: K, file: /k } }\n",
 		"oidc relative resource":      "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S }, resource: api }\n",
 		"oidc resource with fragment": "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: d, clientSecret: { env: S }, resource: \"https://api#x\" }\n",
+		"tls certificate without key": "aas:\n  submodelRepository: http://x\n  tls: { certificate: /c.pem }\n",
+		"tls key without certificate": "aas:\n  submodelRepository: http://x\n  tls: { key: /k.pem }\n",
+		"oidc certificate over http":  "aas:\n  submodelRepository: http://x\n  tls: { certificate: /c.pem, key: /k.pem }\n  auth:\n    oidc: { tokenUrl: http://idp/token, clientId: d }\n",
 		"oidc token URL over ftp":     "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: ftp://idp/token, clientId: d, clientSecret: { env: S } }\n",
 		"secret from env and file":    "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: http://h, username: { env: U, file: /f }, password: { env: P } }\n",
 	}

@@ -38,6 +38,16 @@ type Config struct {
 		// Origins are the origins of the submodel endpoints from descriptors
 		// that DataLink calls; by default those of the registries.
 		Origins []string `yaml:"origins"`
+		// TLS is for the connections to the AAS servers, the event feed and
+		// the identity provider of Auth.
+		TLS struct {
+			CA string `yaml:"ca"` // PEM file of the CAs to trust instead of the system's
+			// Certificate and Key are PEM files of DataLink's client
+			// certificate with its chain and of its private key, sent to
+			// servers that ask for one (mTLS).
+			Certificate string `yaml:"certificate"`
+			Key         string `yaml:"key"`
+		} `yaml:"tls"`
 		// Auth is DataLink's identity toward the AAS servers; without it,
 		// DataLink sends no credentials to them.
 		Auth struct {
@@ -48,6 +58,8 @@ type Config struct {
 				ClientSecret secrets.Secret `yaml:"clientSecret"`
 				// ClientKey is a private key in PEM instead of the secret,
 				// for private_key_jwt; KeyID is its kid at the provider.
+				// Without either, the client certificate of aas.tls
+				// authenticates DataLink (tls_client_auth, RFC 8705).
 				ClientKey secrets.Secret `yaml:"clientKey"`
 				KeyID     string         `yaml:"keyId"`
 				// AssertionAudience is the audience of the signed
@@ -196,6 +208,9 @@ func (c *Config) check() error {
 		}
 		c.AAS.Origins[i] = secrets.Origin(o)
 	}
+	if t := c.AAS.TLS; (t.Certificate == "") != (t.Key == "") {
+		problems = append(problems, "aas.tls.certificate and aas.tls.key go together")
+	}
 	if o := c.AAS.Auth.OIDC; o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != (secrets.Secret{}) || o.ClientKey != (secrets.Secret{}) {
 		u, err := url.Parse(o.TokenURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
@@ -206,8 +221,12 @@ func (c *Config) check() error {
 		}
 		secret, key := o.ClientSecret != (secrets.Secret{}), o.ClientKey != (secrets.Secret{})
 		switch {
-		case secret == key:
+		case secret && key:
 			problems = append(problems, "aas.auth.oidc needs either clientSecret or clientKey")
+		case !secret && !key && c.AAS.TLS.Certificate == "":
+			problems = append(problems, "aas.auth.oidc needs clientSecret, clientKey or aas.tls.certificate")
+		case !secret && !key && u != nil && u.Scheme != "https":
+			problems = append(problems, "aas.auth.oidc.tokenUrl must be https when the client certificate authenticates DataLink")
 		case secret && (o.ClientSecret.Env == "") == (o.ClientSecret.File == ""),
 			key && (o.ClientKey.Env == "") == (o.ClientKey.File == ""):
 			problems = append(problems, "aas.auth.oidc.clientSecret and clientKey need either env or file")

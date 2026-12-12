@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"flag"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -65,7 +67,10 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		return fmt.Errorf("configuration: %w", err)
 	}
 
-	httpClient := aasHTTPClient(cfg)
+	httpClient, err := aasHTTPClient(cfg, log)
+	if err != nil {
+		return err
+	}
 	var aas aasclient.Submodels = aasclient.Repository{Server: client.Server{HTTPClient: httpClient, BaseURL: cfg.AAS.SubmodelRepository}}
 	if cfg.AAS.SubmodelRepository == "" {
 		aas = &aasclient.Registries{
@@ -236,25 +241,62 @@ func (l loader) One(ctx context.Context, id string) ([]plan.Plan, error) {
 }
 
 // aasHTTPClient is the client toward the AAS servers and the event feed,
-// with DataLink's identity if one is configured.
-func aasHTTPClient(cfg *config.Config) *http.Client {
+// with DataLink's identity if one is configured. Its TLS settings hold for
+// the identity provider too, so that the client certificate can
+// authenticate DataLink there and bind its tokens (RFC 8705).
+func aasHTTPClient(cfg *config.Config, log *slog.Logger) (*http.Client, error) {
 	// Runners poll AAS sources and the writer patches sinks on one server,
 	// more than the default transport's two idle connections per host.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 32
+	roots, err := certificates("aas.tls.ca", cfg.AAS.TLS.CA)
+	if err != nil {
+		return nil, err
+	}
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	if t := cfg.AAS.TLS; t.Certificate != "" {
+		// Read for every handshake, so that a renewed certificate is used
+		// without a restart, and once now, so that a wrong one fails early.
+		var last atomic.Pointer[tls.Certificate]
+		load := func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			c, err := tls.LoadX509KeyPair(t.Certificate, t.Key)
+			switch {
+			case err == nil:
+				last.Store(&c)
+			case last.Load() == nil:
+				return nil, fmt.Errorf("aas.tls: %w", err)
+			default:
+				// Such as between the writes of a renewal that writes the
+				// certificate and the key one after the other.
+				log.Warn("using the last client certificate that could be read", "error", fmt.Errorf("aas.tls: %w", err))
+			}
+			cert := last.Load()
+			// As Go does with Certificates: a server that trusts other CAs
+			// gets none, rather than one it refuses.
+			if cri != nil && cri.SupportsCertificate(cert) != nil {
+				return new(tls.Certificate), nil
+			}
+			return cert, nil
+		}
+		if _, err := load(nil); err != nil {
+			return nil, err
+		}
+		transport.TLSClientConfig.GetClientCertificate = load
+	}
 	c := &http.Client{Timeout: 30 * time.Second, Transport: transport}
 	if o := cfg.AAS.Auth.OIDC; o.TokenURL != "" {
 		t := &aasclient.OIDC{Base: transport, Origins: aasOrigins(cfg), TokenURL: o.TokenURL,
 			ClientID: o.ClientID, Scopes: o.Scopes, Audience: o.Audience, Resource: o.Resource,
 			TokenClient: &http.Client{Timeout: 30 * time.Second, Transport: transport}}
-		if o.ClientKey != (secrets.Secret{}) {
+		switch {
+		case o.ClientKey != (secrets.Secret{}):
 			t.Key, t.KeyID, t.AssertionAudience = o.ClientKey.Read, o.KeyID, o.AssertionAudience
-		} else {
+		case o.ClientSecret != (secrets.Secret{}):
 			t.Secret = o.ClientSecret.Read
 		}
 		c.Transport = t
 	}
-	return c
+	return c, nil
 }
 
 // aasOrigins are the origins DataLink sends its AAS identity to: those of
