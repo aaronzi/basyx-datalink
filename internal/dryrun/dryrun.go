@@ -199,5 +199,5 @@ func message(err error) string {
 		// Not the error itself: it has the address the name resolved to.
 		return "the address is not on the allowlist"
 	}
-	return err.Error()
+	return netguard.Message(err)
 }

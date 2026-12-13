@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -151,6 +152,12 @@ func TestDryRunErrors(t *testing.T) {
 	// Without a value, nothing is evaluated.
 	if e := values(res.Sources)["temperature"].Error; e != "the address is not on the allowlist" || res.Error != "" || len(res.Sinks) != 2 || res.Sinks[0].Value != nil {
 		t.Errorf("denied: %+v", res)
+	}
+	tester.Sources = &fakeSources{errs: map[string]error{"temperature": &net.OpError{Op: "dial", Net: "tcp",
+		Addr: &net.TCPAddr{IP: net.IPv4(10, 1, 2, 3), Port: 4840}, Err: errors.New("connect: connection refused")}}}
+	res = tester.DryRun(context.Background(), mappings[3])
+	if e := values(res.Sources)["temperature"].Error; e != "dial tcp: connect: connection refused" {
+		t.Errorf("refused: %q, not without the resolved address", e)
 	}
 
 	tester.Sources = &fakeSources{values: map[string]any{"temperature": "hot"}}

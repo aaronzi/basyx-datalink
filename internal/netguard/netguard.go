@@ -165,3 +165,18 @@ func (g *Guard) addrAllowed(a netip.Addr) bool {
 	}
 	return false
 }
+
+// Message is err's text without the addresses a name resolved to or the DNS
+// server asked, for answers to callers who may know a device only by name.
+func Message(err error) string {
+	text := err.Error()
+	if op := (*net.OpError)(nil); errors.As(err, &op) {
+		text = strings.Replace(text, op.Error(), (&net.OpError{Op: op.Op, Net: op.Net, Err: op.Err}).Error(), 1)
+	}
+	if dns := (*net.DNSError)(nil); errors.As(err, &dns) && dns.Server != "" {
+		bare := *dns
+		bare.Server = ""
+		text = strings.Replace(text, dns.Error(), bare.Error(), 1)
+	}
+	return text
+}

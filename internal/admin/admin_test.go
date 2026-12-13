@@ -146,7 +146,7 @@ func TestBrowse(t *testing.T) {
 		{"relative path", "Bearer " + token, `{"base": "opc.tcp://h", "node": "i=85", "browsePath": "Objects"}`, nil, http.StatusBadRequest},
 		{"denied", "Bearer " + token, `{"base": "opc.tcp://h"}`, fmt.Errorf("h:4840: %w", netguard.ErrDenied), http.StatusForbidden},
 		{"unknown node", "Bearer " + token, `{"base": "opc.tcp://h"}`, fmt.Errorf("x: %w", endpoint.ErrUnknownNode), http.StatusNotFound},
-		{"unreachable", "Bearer " + token, `{"base": "opc.tcp://h"}`, errors.New("connection refused"), http.StatusBadGateway},
+		{"unreachable", "Bearer " + token, `{"base": "opc.tcp://h"}`, errRefused, http.StatusBadGateway},
 	} {
 		f.err, f.server = c.err, nil
 		w := call(h, c.auth, c.body)
@@ -156,6 +156,9 @@ func TestBrowse(t *testing.T) {
 		}
 		if strings.HasSuffix(c.name, "URI") && !strings.Contains(e["error"], "not supported yet") {
 			t.Errorf("%s: %s", c.name, e["error"])
+		}
+		if c.name == "unreachable" && strings.Contains(e["error"], "10.1.2.3") {
+			t.Errorf("%s: the error tells the resolved address: %s", c.name, e["error"])
 		}
 		if c.name == "denied" && strings.Contains(e["error"], "h:4840") {
 			t.Errorf("%s: the error tells the address: %s", c.name, e["error"])
@@ -232,7 +235,7 @@ func TestRead(t *testing.T) {
 		{"timeout", "Bearer " + token, readBody, fmt.Errorf("read: %w", context.DeadlineExceeded), http.StatusGatewayTimeout},
 		{"Modbus timeout", "Bearer " + token, readBody, &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, http.StatusGatewayTimeout},
 		{"OPC UA timeout", "Bearer " + token, readBody, fmt.Errorf("ns=2;s=x: %w", ua.StatusBadTimeout), http.StatusGatewayTimeout},
-		{"unreachable", "Bearer " + token, readBody, errors.New("connection refused"), http.StatusBadGateway},
+		{"unreachable", "Bearer " + token, readBody, errRefused, http.StatusBadGateway},
 	} {
 		f.err, f.ref = c.err, nil
 		w := post(h, "/read", c.auth, c.body)
@@ -240,7 +243,7 @@ func TestRead(t *testing.T) {
 		if w.Code != c.status || json.Unmarshal(w.Body.Bytes(), &e) != nil || e["error"] == "" {
 			t.Errorf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.status)
 		}
-		if c.name == "denied" && strings.Contains(e["error"], "10.1.2.3") {
+		if (c.name == "denied" || c.name == "unreachable") && strings.Contains(e["error"], "10.1.2.3") {
 			t.Errorf("%s: the error tells the address: %s", c.name, e["error"])
 		}
 		if c.err == nil && f.ref != nil {
@@ -396,3 +399,7 @@ func TestEndpoints(t *testing.T) {
 		}
 	}
 }
+
+// errRefused is a dial to a name that failed, with the address it resolved to.
+var errRefused = fmt.Errorf("opcua: %w", &net.OpError{Op: "dial", Net: "tcp",
+	Addr: &net.TCPAddr{IP: net.IPv4(10, 1, 2, 3), Port: 4840}, Err: errors.New("connect: connection refused")})

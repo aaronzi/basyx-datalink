@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Answers of `POST /browse`, `/read` and `/dry-run` no longer contain the
+  address a device name resolved to or the DNS server asked, also when the
+  device refuses the connection or the name does not resolve.
 * DataLink can send a client certificate to the event brokers over TLS:
   set `certificate` and `key` under `events.mqtt`, `events.amqp` or
   `events.kafka`. As with `aas.tls`, the pair is read for every
