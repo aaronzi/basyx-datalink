@@ -178,7 +178,7 @@ func browse(browser Browser, running chan struct{}, log *slog.Logger) http.Handl
 		case errors.Is(err, endpoint.ErrUnknownNode):
 			fail(w, http.StatusNotFound, err.Error())
 		default:
-			fail(w, http.StatusBadGateway, err.Error())
+			fail(w, http.StatusBadGateway, netguard.Message(err))
 		}
 	})
 }
@@ -217,9 +217,9 @@ func read(tester Tester, running chan struct{}, log *slog.Logger) http.Handler {
 			fail(w, http.StatusForbidden, "the device's address is not on the allowlist")
 		case errors.Is(err, dryrun.ErrNoMessage), errors.Is(err, context.DeadlineExceeded),
 			errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, ua.StatusBadTimeout):
-			fail(w, http.StatusGatewayTimeout, err.Error())
+			fail(w, http.StatusGatewayTimeout, netguard.Message(err))
 		default:
-			fail(w, http.StatusBadGateway, err.Error())
+			fail(w, http.StatusBadGateway, netguard.Message(err))
 		}
 	})
 }

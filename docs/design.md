@@ -1144,12 +1144,13 @@ nothing would be written, as in a plan, so the other sinks get no value.
 An MQTT source gives the next message on its topic within 10
 seconds, or the retained one if no plan subscribes the topic yet. Reads
 and dry runs share the limit of 4 at once and the 15 seconds with
-browsing, and an address outside the allowlist is reported without the
-resolved address. A read answers 422 for a reference that does not point
-to a readable AID property, 403 outside the allowlist, 504 without an
-answer or MQTT message in time and 502 for other errors of the device. A
-dry run of an invalid mapping answers 422 with its findings and reads
-nothing.
+browsing. No answer of browse, read or dry run has the address a name
+resolved to or the DNS server asked, also when a device refuses the
+connection or a name does not resolve; browse and read log it. A read
+answers 422 for a reference that does not point to a readable AID
+property, 403 outside the allowlist, 504 without an answer or MQTT message
+in time and 502 for other errors of the device. A dry run of an invalid
+mapping answers 422 with its findings and reads nothing.
 
 Studio calls this API from its AIMC view and its editor, through an HTTP
 connection bound to the app. That integration needs an ADR in Studio, since
