@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* DataLink can send a client certificate to the event brokers over TLS:
+  set `certificate` and `key` under `events.mqtt`, `events.amqp` or
+  `events.kafka`. As with `aas.tls`, the pair is read for every
+  connection, so a renewed certificate needs no restart.
 * DataLink can send a client certificate to the AAS servers, the event feed
   and the identity provider: set `aas.tls.certificate` and `key`, and
   `aas.tls.ca` for CAs to trust instead of the system's, the identity

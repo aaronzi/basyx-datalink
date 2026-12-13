@@ -202,6 +202,8 @@ events:
     password: { file: /run/secrets/datalink-mqtt-password }
     # clientId: datalink-<random> by default, must be unique per instance
     # ca: /etc/datalink/broker-ca.pem   # PEM, CAs to trust instead of the system's
+    # certificate: /etc/datalink/broker-tls/tls.crt   # client certificate (mTLS)
+    # key: /etc/datalink/broker-tls/tls.key
   amqp:             # the broker of BASYX_EVENTING_SINKS=amqp
     broker: amqps://rabbitmq.example.com   # port 5672 or 5671 by default
     address: /queues/datalink.events       # DataLink's own queue
@@ -209,6 +211,8 @@ events:
     username: { env: DATALINK_AMQP_USER }
     password: { file: /run/secrets/datalink-amqp-password }
     # ca: /etc/datalink/broker-ca.pem
+    # certificate: /etc/datalink/broker-tls/tls.crt
+    # key: /etc/datalink/broker-tls/tls.key
   kafka:            # the cluster of BASYX_EVENTING_SINKS=kafka
     brokers: [kafka-1.example.com:9093, kafka-2.example.com:9093]
     topic: basyx.events
@@ -217,6 +221,8 @@ events:
     username: { env: DATALINK_KAFKA_USER }
     password: { file: /run/secrets/datalink-kafka-password }
     # ca: /etc/datalink/broker-ca.pem   # needs tls
+    # certificate: /etc/datalink/broker-tls/tls.crt   # needs tls
+    # key: /etc/datalink/broker-tls/tls.key
   resync: 10m       # full rediscovery as a safety net
 
 lua:
@@ -770,6 +776,21 @@ submodel is created, updated or deleted. The event source is one of:
   franz-go's warnings and errors, such as a refused login, are logged.
 * `none`: only the periodic resync.
 
+With TLS, `certificate` and `key` of `mqtt`, `amqp` or `kafka` are PEM
+files of a client certificate with its chain and of its private key, which
+DataLink sends to a broker that asks for one (mTLS). With MQTT and Kafka,
+the certificate can take the place of a user name and password, such as
+with Mosquitto's `use_identity_as_username` or a Kafka listener without
+SASL. With AMQP, DataLink still logs in with SASL PLAIN, as BaSyx Go
+does; SASL EXTERNAL is not supported. They are read as those of `aas.tls`: for
+every handshake, so a renewed certificate is used from the next
+connection on, once at startup, and the last pair that could be read is
+kept if a later read fails. A broker that asks for a certificate of
+another CA gets none. Kafka asks for one on a `SASL_SSL` listener only with
+the listener's `listener.name.<name>.ssl.client.auth`, not with
+`ssl.client.auth` alone. BaSyx Go 1.1.7 sets the same for its own broker
+connections with `certificateFile` and `keyFile`.
+
 All four deliver the event's ID, type, subject (the submodel or shell ID) and
 the submodel's semantic ID. Events are deduplicated by ID, since every
 transport can deliver an event twice; DataLink remembers the last 10,000
@@ -1257,7 +1278,8 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   own queue in a virtual host, with a user for each side, and Kafka 4.1
   with three partitions. Each broker runs a second time with DataLink
   connecting over TLS, trusting a CA that the test generates, and to Kafka
-  with SCRAM-SHA-512. Another calls the admin API with an access token of
+  with SCRAM-SHA-512. There each broker requires a client certificate of
+  that CA, which DataLink sends. Another calls the admin API with an access token of
   Keycloak, whose issuer is the address inside the network, with the keys
   from `jwksUrl`. Another gets a token from Keycloak over HTTPS with the
   client certificate alone and checks that it is bound to the certificate.

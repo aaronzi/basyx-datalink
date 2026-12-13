@@ -32,7 +32,9 @@ and writes the results to Property sinks. With `events.source` set to
 within seconds through BaSyx Go's event feed or the broker it publishes
 to; otherwise at the next resync (`events.resync`). Toward the AAS servers, DataLink can authenticate with
 OIDC client credentials (`aas.auth.oidc`) and a client certificate
-(`aas.tls`), which can also authenticate it at the identity provider. The
+(`aas.tls`), which can also authenticate it at the identity provider.
+Toward the event brokers, it can send a client certificate too
+(`events.mqtt`, `amqp` or `kafka`, `certificate` and `key`). The
 admin API (`admin.listen`, `:8081`) serves health and readiness probes, the
 status of the plans (`GET /mappings`), a full discovery on request (`POST
 /reload`), and for Studio the nodes of an OPC UA server (`POST /browse`),

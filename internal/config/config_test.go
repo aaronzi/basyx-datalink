@@ -217,6 +217,27 @@ func TestOIDCClientCertificate(t *testing.T) {
 	}
 }
 
+func TestBrokerClientCertificates(t *testing.T) {
+	for _, text := range []string{
+		"  source: mqtt\n  mqtt:\n    broker: mqtts://b\n    certificate: /c.pem\n    key: /k.pem\n",
+		"  source: amqp\n  amqp:\n    broker: amqps://b\n    address: /queues/q\n    certificate: /c.pem\n    key: /k.pem\n",
+		"  source: kafka\n  kafka:\n    brokers: [\"k:9093\"]\n    tls: true\n    certificate: /c.pem\n    key: /k.pem\n",
+	} {
+		path := filepath.Join(t.TempDir(), "datalink.yaml")
+		if err := os.WriteFile(path, []byte("aas:\n  submodelRepository: http://x\nevents:\n"+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := c.Events
+		if pairs := [][2]string{{e.MQTT.Certificate, e.MQTT.Key}, {e.AMQP.Certificate, e.AMQP.Key}, {e.Kafka.Certificate, e.Kafka.Key}}; !slices.Contains(pairs, [2]string{"/c.pem", "/k.pem"}) {
+			t.Fatalf("%s: %+v", text, e)
+		}
+	}
+}
+
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
 		"NaN writes":                  "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
@@ -244,6 +265,12 @@ func TestInvalidValues(t *testing.T) {
 		"kafka ca without tls":        "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    ca: /ca.pem\n",
 		"amqp ca without amqps":       "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n    address: /queues/q\n    ca: /ca.pem\n",
 		"mqtt ca without tls":         "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    ca: /ca.pem\n",
+		"mqtt cert without tls":       "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    certificate: /c.pem\n    key: /k.pem\n",
+		"mqtt cert without key":       "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtts://b\n    certificate: /c.pem\n",
+		"amqp cert without amqps":     "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n    address: /queues/q\n    certificate: /c.pem\n    key: /k.pem\n",
+		"amqp key without cert":       "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqps://b\n    address: /queues/q\n    key: /k.pem\n",
+		"kafka cert without tls":      "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    certificate: /c.pem\n    key: /k.pem\n",
+		"kafka cert without key":      "aas:\n  submodelRepository: http://x\nevents:\n  source: kafka\n  kafka:\n    brokers: [\"k:9092\"]\n    tls: true\n    certificate: /c.pem\n",
 		"mqtt without broker":         "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n",
 		"mqtt broker over http":       "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: http://b:1883\n",
 		"mqtt broker with a path":     "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b:1883/x\n",

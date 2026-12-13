@@ -266,18 +266,21 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		server["ABAC_MODELPATH"] = "/app/security/access-rules.json"
 	}
 	// With +tls, DataLink connects over TLS, and to Kafka with SCRAM too,
-	// trusting a CA of the test; BaSyx Go keeps its plain connection.
+	// trusting a CA of the test. Each broker requires a client certificate,
+	// for which DataLink sends the brokers' own; BaSyx Go keeps its plain
+	// connection.
 	broker, secure := strings.CutSuffix(broker, "+tls")
 	var ca, cert, key string
 	if secure {
 		ca, cert, key = testCertificates(t, t.TempDir(), "mosquitto", "rabbitmq", "kafka")
 	}
-	// tlsFiles puts the broker's certificate and key into dir.
+	// tlsFiles puts the broker's certificate, key and CA into dir.
 	tlsFiles := func(dir string, more ...testcontainers.ContainerFile) testcontainers.CustomizeRequestOption {
 		if secure {
 			more = append(more,
 				testcontainers.ContainerFile{HostFilePath: cert, ContainerFilePath: dir + "/cert.pem", FileMode: 0o644},
-				testcontainers.ContainerFile{HostFilePath: key, ContainerFilePath: dir + "/key.pem", FileMode: 0o644})
+				testcontainers.ContainerFile{HostFilePath: key, ContainerFilePath: dir + "/key.pem", FileMode: 0o644},
+				testcontainers.ContainerFile{HostFilePath: ca, ContainerFilePath: dir + "/ca.pem", FileMode: 0o644})
 		}
 		return testcontainers.WithFiles(more...)
 	}
@@ -290,7 +293,8 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	case "mqtt":
 		conf, port, scheme := "listener 1883\nallow_anonymous true\n", "1883/tcp", "mqtt"
 		if secure {
-			conf += "listener 8883\ncertfile /mosquitto/config/cert.pem\nkeyfile /mosquitto/config/key.pem\n"
+			conf += "listener 8883\ncertfile /mosquitto/config/cert.pem\nkeyfile /mosquitto/config/key.pem\n" +
+				"cafile /mosquitto/config/ca.pem\nrequire_certificate true\n"
 			port, scheme = "8883/tcp", "mqtts"
 		}
 		m := start("eclipse-mosquitto:2", []string{"mosquitto"},
@@ -304,7 +308,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		}
 		st.events = fmt.Sprintf("  source: mqtt\n  mqtt:\n    broker: %s\n", endpoint)
 		if secure {
-			st.events += fmt.Sprintf("    ca: %s\n", ca)
+			st.events += fmt.Sprintf("    ca: %s\n    certificate: %s\n    key: %s\n", ca, cert, key)
 		}
 		server["BASYX_EVENTING_MQTT_BROKER"] = "mqtt://mosquitto:1883"
 		server["BASYX_EVENTING_MQTT_CLIENT_ID"] = "basyx"
@@ -317,7 +321,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		conf, port, scheme := "definitions.import_backend = local_filesystem\ndefinitions.local.path = /etc/rabbitmq/definitions.json\n", "5672/tcp", "amqp"
 		if secure {
 			conf += "listeners.ssl.default = 5671\nssl_options.certfile = /etc/rabbitmq/cert.pem\nssl_options.keyfile = /etc/rabbitmq/key.pem\n" +
-				"ssl_options.verify = verify_none\nssl_options.fail_if_no_peer_cert = false\n"
+				"ssl_options.cacertfile = /etc/rabbitmq/ca.pem\nssl_options.verify = verify_peer\nssl_options.fail_if_no_peer_cert = true\n"
 			port, scheme = "5671/tcp", "amqps"
 		}
 		r := start("rabbitmq:4.2.0", []string{"rabbitmq"},
@@ -334,7 +338,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			"    username: { file: %s }\n    password: { file: %s }\n",
 			endpoint, write("amqp-user", []byte("datalink")), write("amqp-password", []byte("datalink-secret")))
 		if secure {
-			st.events += fmt.Sprintf("    ca: %s\n", ca)
+			st.events += fmt.Sprintf("    ca: %s\n    certificate: %s\n    key: %s\n", ca, cert, key)
 		}
 		st.broker = r
 		server["BASYX_EVENTING_AMQP_HOST_NAME"] = "vhost:basyx"
@@ -371,6 +375,11 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			env["KAFKA_LISTENER_NAME_EXTERNAL_SCRAM___SHA___512_SASL_JAAS_CONFIG"] = "org.apache.kafka.common.security.scram.ScramLoginModule required;"
 			env["KAFKA_SSL_KEYSTORE_TYPE"] = "PEM"
 			env["KAFKA_SSL_KEYSTORE_LOCATION"] = "/etc/kafka/datalink/keystore.pem"
+			env["KAFKA_SSL_TRUSTSTORE_TYPE"] = "PEM"
+			env["KAFKA_SSL_TRUSTSTORE_LOCATION"] = "/etc/kafka/datalink/truststore.pem"
+			// For a SASL_SSL listener, Kafka applies ssl.client.auth only
+			// with the listener's prefix (KIP-684).
+			env["KAFKA_LISTENER_NAME_EXTERNAL_SSL_CLIENT_AUTH"] = "required"
 			certPEM, err := os.ReadFile(cert)
 			if err != nil {
 				t.Fatal(err)
@@ -380,7 +389,8 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 				t.Fatal(err)
 			}
 			keystore = append(keystore, testcontainers.ContainerFile{HostFilePath: write("keystore.pem", slices.Concat(keyPEM, certPEM)),
-				ContainerFilePath: "/etc/kafka/datalink/keystore.pem", FileMode: 0o644})
+				ContainerFilePath: "/etc/kafka/datalink/keystore.pem", FileMode: 0o644},
+				testcontainers.ContainerFile{HostFilePath: ca, ContainerFilePath: "/etc/kafka/datalink/truststore.pem", FileMode: 0o644})
 		}
 		k := start("apache/kafka:4.1.1", []string{"kafka"},
 			testcontainers.WithEnv(env),
@@ -405,8 +415,8 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 				b, _ := io.ReadAll(output)
 				t.Fatalf("adding the SCRAM user: %d, %v: %s", code, err, b)
 			}
-			st.events += fmt.Sprintf("    tls: true\n    ca: %s\n    sasl: SCRAM-SHA-512\n    username: { file: %s }\n    password: { file: %s }\n",
-				ca, write("kafka-user", []byte("datalink")), write("kafka-password", []byte("datalink-secret")))
+			st.events += fmt.Sprintf("    tls: true\n    ca: %s\n    certificate: %s\n    key: %s\n    sasl: SCRAM-SHA-512\n    username: { file: %s }\n    password: { file: %s }\n",
+				ca, cert, key, write("kafka-user", []byte("datalink")), write("kafka-password", []byte("datalink-secret")))
 		}
 		st.broker = k
 		server["BASYX_EVENTING_KAFKA_BROKERS"] = "kafka:19092"

@@ -29,6 +29,9 @@ type Kafka struct {
 	Topic   string
 	TLS     bool
 	RootCAs *x509.CertPool // to check the brokers' certificates; the system's if nil
+	// ClientCertificate gives DataLink's client certificate to a broker that
+	// asks for one (mTLS); none if nil.
+	ClientCertificate func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
 	// SASL is PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512, or empty for none.
 	SASL string
 	// Credential gives the user name and password for SASL, read at each
@@ -52,7 +55,8 @@ func (k *Kafka) Run(ctx context.Context, start time.Time, deliver func(Event), l
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtEnd()),
 	}
 	if k.TLS {
-		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: k.RootCAs}))
+		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: k.RootCAs,
+			GetClientCertificate: k.ClientCertificate}))
 	}
 	if k.SASL != "" {
 		opts = append(opts, kgo.SASL(k.mechanism()))
