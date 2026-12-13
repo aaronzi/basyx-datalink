@@ -245,17 +245,11 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	if d.OPCUA != nil {
 		return p.subscribeOPCUA(ctx, d, src.Sampling, deliver)
 	}
-	u, err := url.Parse(d.Base)
+	u, err := aid.MQTTBroker(d.Base)
 	if err != nil {
 		return nil, err
 	}
-	if u.Scheme != "mqtt" && u.Scheme != "tcp" {
-		return nil, fmt.Errorf("MQTT over %s is not supported yet", u.Scheme)
-	}
 	host := u.Host
-	if u.Port() == "" {
-		host = net.JoinHostPort(u.Hostname(), "1883")
-	}
 	// A secret that can not be read yet fails the subscription, which the
 	// runner tries again.
 	if _, _, _, err := p.credential(d, d.Base); err != nil {

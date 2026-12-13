@@ -1098,8 +1098,7 @@ has stopped. `GET /mappings/{id}` gives one; the ID is base64url-encoded, with o
 without padding, as AAS Part 2 encodes identifiers, since an AIMC ID may have
 slashes that proxies decode. `POST /reload` starts a full discovery and
 returns 202 without waiting for it; it does not read the configuration
-again, which needs a restart. Browsing MQTT lists only the topics published
-while DataLink listens, so it follows later.
+again, which needs a restart.
 
 `POST /browse` takes the interface's `base` and a node ID, the Objects
 folder by default, and lists the objects and variables one level below it,
@@ -1126,6 +1125,30 @@ without the resolved address, an unknown node 404, and a server that can
 not be reached or refuses the browse 502, as does a name that does not
 resolve. Studio's side is
 [eclipse-basyx/basyx-studio#301](https://github.com/eclipse-basyx/basyx-studio/issues/301).
+
+With an `mqtt://` or `tcp://` base, `POST /browse` lists the topics of the
+broker instead: DataLink subscribes the request's `filter` (`#` by default,
+with `+` and `#` as MQTT 5.0 4.7 allows them) without credentials, listens
+for 5 seconds and lists the topics it got messages on, retained ones
+included, by name, at most 1000, with `truncated` set if there were more
+or topics longer than 1024 bytes. Topics that publish nothing meanwhile are
+missing, which is why the caller names the filter and Studio says so.
+Shared, queued and exclusive subscriptions (`$share`, `$queue`,
+`$exclusive`) are refused with 400, since they would take messages from
+other subscribers. Each topic has the href for an AID form, the topic after
+a `/`, so that a topic with a leading `/` or a colon stays as it is, and the
+AID type its payloads agree on: `integer` only where every number was
+written without a fraction or exponent, `number` where some were not, none
+where they disagree or DataLink can not read them. A payload that is not JSON suggests `string` with the content type
+`text/plain`, which the form then needs; a message's own content type is
+passed on. `nodes` is empty. The connection is DataLink's own, closed
+afterwards, through the allowlist, with the limit of 4 and the 15 seconds
+of OPC UA browsing; a broker that refuses the connection or the
+subscription, or closes the connection while DataLink listens, gives 502.
+DataLink holds at most 16 messages it has not looked at, so a busy broker
+waits rather than fill the memory, and drops those left when the listening
+ends. Brokers that want credentials are not browsed yet; that comes with
+OPC UA security, through a reference to the stored interface.
 
 `POST /read` takes a model reference to a property of a stored AID and
 reads it once, as a plan would. `POST /dry-run` takes a

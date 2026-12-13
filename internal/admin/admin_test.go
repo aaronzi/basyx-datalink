@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -37,6 +38,8 @@ const token = "0123456789abcdef"
 type fakeBrowser struct {
 	server     *aid.OPCUA
 	node, path string
+	broker     *url.URL
+	filter     string
 	err        error
 	empty      bool
 	wait       chan struct{} // if set, browses wait for it
@@ -54,6 +57,14 @@ func (f *fakeBrowser) BrowseOPCUA(_ context.Context, server *aid.OPCUA, node, pa
 		return nil, false, f.err
 	}
 	return []endpoint.Node{{NodeID: "ns=2;s=T", NodeClass: "Variable", Type: "number"}}, true, nil
+}
+
+func (f *fakeBrowser) BrowseMQTT(_ context.Context, broker *url.URL, filter string) ([]endpoint.Topic, bool, error) {
+	f.broker, f.filter = broker, filter
+	if f.err != nil || f.empty {
+		return []endpoint.Topic{}, false, f.err
+	}
+	return []endpoint.Topic{{Topic: "pm200/power", Href: "/pm200/power", Type: "number"}}, false, nil
 }
 
 // fakeTester records the read or dry run and answers with its fields.
@@ -403,3 +414,48 @@ func TestEndpoints(t *testing.T) {
 // errRefused is a dial to a name that failed, with the address it resolved to.
 var errRefused = fmt.Errorf("opcua: %w", &net.OpError{Op: "dial", Net: "tcp",
 	Addr: &net.TCPAddr{IP: net.IPv4(10, 1, 2, 3), Port: 4840}, Err: errors.New("connect: connection refused")})
+
+// TestBrowseMQTT: an mqtt:// base browses the broker's topics by filter,
+// with the same limit, timeout and answers as OPC UA.
+func TestBrowseMQTT(t *testing.T) {
+	f := &fakeBrowser{}
+	h := handler(f)
+	w := call(h, "Bearer "+token, `{"base": "mqtt://broker.local"}`)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"nodes":[],"topics":[{"topic":"pm200/power","href":"/pm200/power","type":"number"}],"truncated":false}` {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	if f.broker.Host != "broker.local:1883" || f.filter != "#" {
+		t.Errorf("browsed %v %q", f.broker, f.filter)
+	}
+	call(h, "Bearer "+token, `{"base": "tcp://broker.local:1884", "filter": "pm200/+/power"}`)
+	if f.broker.Host != "broker.local:1884" || f.filter != "pm200/+/power" {
+		t.Errorf("browsed %v %q", f.broker, f.filter)
+	}
+	f.empty = true
+	if w := call(h, "Bearer "+token, `{"base": "mqtt://b"}`); !strings.Contains(w.Body.String(), `"topics":[]`) {
+		t.Errorf("no topics: %s", w.Body)
+	}
+	f.empty = false
+	if w := call(h, "Bearer "+token, `{"base": "opc.tcp://h"}`); strings.Contains(w.Body.String(), "topics") {
+		t.Errorf("OPC UA with topics: %s", w.Body)
+	}
+	for _, c := range []struct {
+		name, body string
+		err        error
+		status     int
+	}{
+		{"node", `{"base": "mqtt://b", "node": "i=85"}`, nil, http.StatusBadRequest},
+		{"bad filter", `{"base": "mqtt://b", "filter": "pm200#"}`, nil, http.StatusBadRequest},
+		{"shared subscription", `{"base": "mqtt://b", "filter": "$share/historian/#"}`, nil, http.StatusBadRequest},
+		{"filter for OPC UA", `{"base": "opc.tcp://h", "filter": "#"}`, nil, http.StatusBadRequest},
+		{"TLS", `{"base": "mqtts://b"}`, nil, http.StatusBadRequest},
+		{"denied", `{"base": "mqtt://b"}`, fmt.Errorf("dial 10.1.2.3:1883: %w", netguard.ErrDenied), http.StatusForbidden},
+		{"unreachable", `{"base": "mqtt://b"}`, errRefused, http.StatusBadGateway},
+	} {
+		f.err = c.err
+		w := call(h, "Bearer "+token, c.body)
+		if w.Code != c.status || strings.Contains(w.Body.String(), "10.1.2.3") {
+			t.Errorf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.status)
+		}
+	}
+}

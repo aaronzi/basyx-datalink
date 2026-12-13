@@ -9,8 +9,10 @@ package aid
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasutil"
@@ -214,23 +216,67 @@ func (p *Property) resolveMQTT(controlPacket string) error {
 	if controlPacket != "" && controlPacket != "subscribe" {
 		return fmt.Errorf("mqv_controlPacket %s: a property is read with subscribe", controlPacket)
 	}
-	base, err := baseURL(p.Base, "mqtt", "tcp")
+	topic, err := MQTTTopic(p.Base, p.Href)
 	if err != nil {
 		return err
 	}
-	if t, err := url.Parse(p.Href); err == nil && t.IsAbs() {
+	p.Href = topic
+	return nil
+}
+
+// MQTTTopic is the topic an MQTT form's href names under the base.
+func MQTTTopic(base, href string) (string, error) {
+	u, err := baseURL(base, "mqtt", "tcp")
+	if err != nil {
+		return "", err
+	}
+	if t, err := url.Parse(href); err == nil && t.IsAbs() {
 		// mqtt and tcp both mean MQTT on port 1883 by default.
 		broker := func(u url.URL) string { u.Scheme = "mqtt"; return secrets.Origin(u.String()) }
-		if t.Scheme != "mqtt" && t.Scheme != "tcp" || broker(*t) != broker(*base) {
-			return fmt.Errorf("href %q leaves the endpoint's base %q", p.Href, p.Base)
+		if t.Scheme != "mqtt" && t.Scheme != "tcp" || broker(*t) != broker(*u) {
+			return "", fmt.Errorf("href %q leaves the endpoint's base %q", href, base)
 		}
-		p.Href = t.Path
+		href = t.Path
 	}
 	// The href is a path under the base, which for MQTT is the topic: a
 	// relative "/a/b" and an absolute "mqtt://broker/a/b" both mean "a/b".
-	p.Href = strings.TrimPrefix(p.Href, "/")
-	if p.Href == "" || strings.ContainsAny(p.Href, "+#\x00") {
-		return fmt.Errorf("topic %q must be a topic name without wildcards", p.Href)
+	topic := strings.TrimPrefix(href, "/")
+	if topic == "" || strings.ContainsAny(topic, "+#\x00") {
+		return "", fmt.Errorf("topic %q must be a topic name without wildcards", topic)
+	}
+	return topic, nil
+}
+
+// MQTTBroker parses the base of an MQTT interface: mqtt:// or tcp://, both
+// plain MQTT, with port 1883 if it has none.
+func MQTTBroker(base string) (*url.URL, error) {
+	u, err := baseURL(base, "mqtt", "tcp")
+	if err != nil {
+		return nil, err
+	}
+	if u.Port() == "" {
+		u.Host = net.JoinHostPort(u.Hostname(), "1883")
+	}
+	return u, nil
+}
+
+// CheckTopicFilter checks an MQTT topic filter (MQTT 5.0, 4.7): # only as
+// the whole last level, + only as a whole level. Shared ($share, MQTT 5.0
+// 4.8.2), queued and exclusive subscriptions (EMQX's $queue and $exclusive)
+// are refused: they would take messages from other subscribers.
+func CheckTopicFilter(filter string) error {
+	if filter == "" || len(filter) > 65535 || !utf8.ValidString(filter) || strings.ContainsRune(filter, 0) {
+		return fmt.Errorf("topic filter %q is not a valid filter", filter)
+	}
+	levels := strings.Split(filter, "/")
+	if first := strings.ToLower(levels[0]); first == "$share" || first == "$queue" || first == "$exclusive" {
+		return fmt.Errorf("topic filter %q: %s subscriptions would take messages from other subscribers", filter, levels[0])
+	}
+	for i, level := range levels {
+		if strings.Contains(level, "#") && (level != "#" || i != len(levels)-1) ||
+			strings.Contains(level, "+") && level != "+" {
+			return fmt.Errorf("topic filter %q: # may only be the last level and + only a whole level", filter)
+		}
 	}
 	return nil
 }
