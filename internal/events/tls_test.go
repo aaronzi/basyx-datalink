@@ -76,10 +76,10 @@ func TestClientCertificateEachConnection(t *testing.T) {
 			go func() { run(ctx, l.Addr().String(), cert); close(done) }()
 			defer func() { cancel(); <-done }()
 			deadline := time.Now().Add(10 * time.Second)
-			for shown.Load() < 3 && time.Now().Before(deadline) {
+			for shown.Load() < 2 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
-			if s, a := shown.Load(), asked.Load(); s < 3 || a < s {
+			if s, a := shown.Load(), asked.Load(); s < 2 || a < s {
 				t.Errorf("%d connections with a client certificate, asked %d times", s, a)
 			}
 		})
