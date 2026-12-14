@@ -445,8 +445,10 @@ running plans by fingerprint, not by ID, so a shift alone restarts nothing.
 Each plan has one runner, a goroutine that owns the plan's state:
 
 * the last value of each source, with its timestamp (the last-value cache),
-* the last value written to each sink,
 * the status (see [Errors and Status](#errors-and-status)).
+
+The writer keeps the last value written to each sink, which the status
+shows with the sources' values.
 
 Sources deliver values to the runner over a channel. The runner evaluates the
 mapping when a value arrives, with the sources that have a fresh value, as
@@ -1272,7 +1274,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/discovery` | finding AIMC submodels in registries or a repository |
 | `internal/plan` | compiling a mapping into a plan, fingerprints |
 | `internal/aasutil` | children, semantic IDs and reference targets of submodel elements |
-| `internal/runtime` | supervisor, runners, last values |
+| `internal/runtime` | supervisor, runners, last source values |
 | `internal/endpoint` | the pool, poll scheduler, circuit breakers, decoding |
 | `internal/luasandbox` | compiling and running `aimc_main` |
 | `internal/writer` | writes to the AAS with coalescing and rate limits |
