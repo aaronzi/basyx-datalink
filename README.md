@@ -86,10 +86,11 @@ Each release publishes `eclipsebasyx/datalink` for `linux/amd64`,
 `linux/arm64` and `linux/arm/v7`, tagged with its version, such as `1.2.3`.
 The highest release of a line is also tagged `1.2`, and the highest release
 overall `latest`. Prereleases get only their own tag. The image
-runs as a non-root user and takes the configuration file with `-config`:
+runs as a non-root user and takes the configuration file with `-config`. The
+admin API listens on port 8081:
 
 ```bash
-docker run -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:1.2.3 -config /etc/datalink/datalink.yaml
+docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:1.2.3 -config /etc/datalink/datalink.yaml
 ```
 
 The image is signed keyless with cosign by the release workflow of its tag:
