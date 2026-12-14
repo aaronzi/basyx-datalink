@@ -176,16 +176,11 @@ func (t OPCUASecurity) trusted(der []byte, host string) error {
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
 		return fmt.Errorf("the server's certificate %q is not valid now", leaf.Subject)
 	}
-	if err := leaf.VerifyHostname(host); err != nil {
-		return fmt.Errorf("the server's certificate %q is not for %s", leaf.Subject, host)
-	}
 	// Go takes any root as a CA, so a pinned device certificate must not be
 	// one: its key could issue certificates for other servers.
-	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	pinned, roots, intermediates := false, x509.NewCertPool(), x509.NewCertPool()
 	for _, c := range t.Trust {
-		if c.Equal(leaf) {
-			return nil
-		}
+		pinned = pinned || c.Equal(leaf)
 		if c.BasicConstraintsValid && c.IsCA {
 			roots.AddCert(c)
 		}
@@ -193,9 +188,16 @@ func (t OPCUASecurity) trusted(der []byte, host string) error {
 	for _, c := range certs[1:] {
 		intermediates.AddCert(c)
 	}
-	opts := x509.VerifyOptions{DNSName: host, Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}
-	if _, err := leaf.Verify(opts); err != nil {
-		return fmt.Errorf("the server's certificate %q is not trusted: %w", leaf.Subject, err)
+	if !pinned {
+		// The host is checked below, so that an untrusted certificate is
+		// called that.
+		opts := x509.VerifyOptions{Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}
+		if _, err := leaf.Verify(opts); err != nil {
+			return fmt.Errorf("the server's certificate %q is not trusted: %w", leaf.Subject, err)
+		}
+	}
+	if err := leaf.VerifyHostname(host); err != nil {
+		return fmt.Errorf("the server's certificate %q is not for %s", leaf.Subject, host)
 	}
 	return nil
 }

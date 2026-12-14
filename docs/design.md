@@ -987,7 +987,10 @@ Only certificates that are CAs issue others, so the key of a pinned device
 certificate can not vouch for another server. There is no trust on first
 use and no switch to accept any certificate, since gopcua checks none
 itself. A server that is not trusted fails the plan with an error that names
-its certificate.
+its certificate. Servers in containers often put only the container's own
+host name in the certificate they create, as Microsoft's OPC PLC does; such
+a server needs a certificate, or a host name, for the name DataLink
+connects to.
 
 gopcua does not reconnect secured sessions, since its reconnect does not
 repeat the trust check. DataLink closes a lost secured session instead and

@@ -246,8 +246,8 @@ func TestOPCUATrusted(t *testing.T) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
 	}
-	if err := (OPCUASecurity{Trust: []*x509.Certificate{pinned}}).trusted(issued.Raw, "127.0.0.1"); err == nil {
-		t.Error("a certificate of an untrusted CA is trusted")
+	if err := (OPCUASecurity{Trust: []*x509.Certificate{pinned}}).trusted(issued.Raw, "pm-200.local"); err == nil || !strings.Contains(err.Error(), "is not trusted") {
+		t.Errorf("a certificate of an untrusted CA for another host: %v", err)
 	}
 	// A pinned device certificate is no CA, even if its key can sign.
 	byDevice, _ := testCertificate(t, "server", false, year, pinned, pinnedKey)
