@@ -861,9 +861,7 @@ admin:
 		}
 	}
 
-	// A write the AAS refuses shows in the plan's status, at its sink,
-	// until a write succeeds again.
-	failing := func() string {
+	mappings := func() []runtime.Status {
 		req, _ := http.NewRequest(http.MethodGet, "http://"+out.value("admin API listening", "address")+"/mappings", nil)
 		req.Header.Set("Authorization", "Bearer registries-admin-token")
 		resp, err := http.DefaultClient.Do(req)
@@ -875,7 +873,12 @@ admin:
 		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range list.Mappings {
+		return list.Mappings
+	}
+	// A write the AAS refuses shows in the plan's status, at its sink,
+	// until a write succeeds again.
+	failing := func() string {
+		for _, m := range mappings() {
 			if m.State == "failing" && m.Sink != "" && strings.Contains(m.Error, "403") {
 				return m.Sink
 			}
@@ -894,6 +897,25 @@ admin:
 	average("233")
 	if sink := failing(); sink != "" {
 		t.Errorf("still failing at %s after a write", sink)
+	}
+	// The status shows the voltage the device sent and the average that
+	// BaSyx Go took.
+	var shown bool
+	for _, m := range mappings() {
+		sink, ok := m.SinkValues["voltage_average"]
+		if !ok {
+			continue
+		}
+		shown = true
+		if source := m.SourceValues["voltage_l1"]; fmt.Sprint(source.Value) != "233" || source.At.IsZero() {
+			t.Errorf("source value %+v", source)
+		}
+		if sink.Value != "233" || sink.At.IsZero() {
+			t.Errorf("sink value %+v", sink)
+		}
+	}
+	if !shown {
+		t.Errorf("no plan shows the value written to voltage_average: %+v", mappings())
 	}
 
 	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {
