@@ -29,6 +29,7 @@ type Broker struct {
 	subscribes map[string]int
 	qos        map[string]byte
 	password   string // if set, CONNECTs with another one are refused
+	username   string // likewise
 }
 
 // New starts a broker until the test ends.
@@ -82,6 +83,13 @@ func (b *Broker) RequirePassword(password string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.password = password
+}
+
+// RequireLogin refuses CONNECTs with another user name or password.
+func (b *Broker) RequireLogin(username, password string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.username, b.password = username, password
 }
 
 // Refuse refuses subscriptions to the topic from now on; "" refuses none.
@@ -150,7 +158,7 @@ func (b *Broker) serve(conn net.Conn) {
 		switch p := cp.Content.(type) {
 		case *packets.Connect:
 			b.mu.Lock()
-			refuse := b.password != "" && string(p.Password) != b.password
+			refuse := (b.password != "" && string(p.Password) != b.password) || (b.username != "" && p.Username != b.username)
 			if !refuse {
 				b.connects++
 			}

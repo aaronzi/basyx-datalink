@@ -620,3 +620,77 @@ func TestReads(t *testing.T) {
 		})
 	}
 }
+
+// interfaceRef refers to the demo AID's interface, or to a property of it.
+func interfaceRef(path ...string) types.IReference {
+	keys := []types.IKey{types.NewKey(types.KeyTypesSubmodel, "urn:studio:test:sm:asset-interfaces:aid")}
+	for _, p := range path {
+		keys = append(keys, types.NewKey(types.KeyTypesSubmodelElementCollection, p))
+	}
+	return types.NewReference(types.ReferenceTypesModelReference, keys)
+}
+
+func TestInterfaceOf(t *testing.T) {
+	_, get := demo(t, func(s string) string {
+		var env map[string]any
+		_ = json.Unmarshal([]byte(s), &env)
+		opcuaSecurity(env, "uav_channelsec", "uav_securityMode", "Sign", "uav_securityPolicy", "Basic256Sha256")
+		b, _ := json.Marshal(env)
+		return string(b)
+	})
+	itf, err := plan.InterfaceOf(interfaceRef("InterfaceOPCUA"), get)
+	if err != nil || itf.Binding != aid.BindingOPCUA || itf.Interface != "InterfaceOPCUA" ||
+		itf.OPCUA.Policy != ua.SecurityPolicyURIBasic256Sha256 || itf.OPCUA.Mode != ua.MessageSecurityModeSign || itf.OPCUA.Endpoint == "" {
+		t.Fatalf("OPC UA: %+v, %v", itf, err)
+	}
+	if itf, err := plan.InterfaceOf(interfaceRef("InterfaceMQTT"), get); err != nil || itf.Binding != aid.BindingMQTT || itf.Base == "" || len(itf.Security) == 0 {
+		t.Fatalf("MQTT: %+v, %v", itf, err)
+	}
+	for path, want := range map[string]string{
+		"InterfaceHTTP":                  "can not be browsed",
+		"InterfaceMQTT/EndpointMetadata": "points to no AID interface",
+		"InterfaceMissing":               "InterfaceMissing",
+	} {
+		if _, err := plan.InterfaceOf(interfaceRef(strings.Split(path, "/")...), get); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", path, err, want)
+		}
+	}
+	// Interfaces that can not be browsed.
+	for name, c := range map[string]struct {
+		edit func(env map[string]any)
+		ref  types.IReference
+		want string
+	}{
+		"MQTT with bearer": {func(env map[string]any) {
+			set(dig(endpoint(env, "InterfaceMQTT"), "value", "securityDefinitions", "value", "nosec_sc"), "scheme", "bearer")
+		}, interfaceRef("InterfaceMQTT"), "(bearer) is not supported yet"},
+		"OPC UA with a certificate login": {func(env map[string]any) {
+			opcuaSecurity(env, "uav_authentication", "uav_userIdentityToken", "certificate")
+		}, interfaceRef("InterfaceOPCUA"), "not supported yet"},
+		"no base": {func(env map[string]any) {
+			set(endpoint(env, "InterfaceMQTT"), "base", "")
+		}, interfaceRef("InterfaceMQTT"), "has no base"},
+		"AID 1.0": {func(env map[string]any) {
+			sm := dig(env, "submodels", 0).(map[string]any)
+			key := dig(sm, "semanticId", "keys", 0).(map[string]any)
+			key["value"] = strings.Replace(key["value"].(string), "1/2/Submodel", "1/0/Submodel", 1)
+		}, interfaceRef("InterfaceMQTT"), "is not of version 1.2"},
+	} {
+		_, get := demo(t, func(s string) string {
+			var env map[string]any
+			_ = json.Unmarshal([]byte(s), &env)
+			c.edit(env)
+			b, _ := json.Marshal(env)
+			return string(b)
+		})
+		if _, err := plan.InterfaceOf(c.ref, get); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+	// A submodel that is not an AID.
+	if _, err := plan.InterfaceOf(types.NewReference(types.ReferenceTypesModelReference, []types.IKey{
+		types.NewKey(types.KeyTypesSubmodel, aimcID), types.NewKey(types.KeyTypesSubmodelElementCollection, "MappingConfigurations")}), get); err == nil ||
+		!strings.Contains(err.Error(), "points to no AID interface") {
+		t.Errorf("not an AID: %v", err)
+	}
+}

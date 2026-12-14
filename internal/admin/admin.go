@@ -47,12 +47,14 @@ const maxDeviceCalls = 4
 // broker; the endpoint pool.
 type Browser interface {
 	BrowseOPCUA(ctx context.Context, server *aid.OPCUA, node, path string) ([]endpoint.Node, bool, error)
-	BrowseMQTT(ctx context.Context, broker *url.URL, filter string) ([]endpoint.Topic, bool, error)
+	BrowseMQTT(ctx context.Context, broker *url.URL, filter string, itf *aid.Property) ([]endpoint.Topic, bool, error)
 }
 
-// Tester reads AID properties once and evaluates mappings without writing.
+// Tester reads AID properties once and evaluates mappings without writing,
+// and resolves AID interfaces for browsing.
 type Tester interface {
 	Read(ctx context.Context, ref types.IReference) (any, error)
+	Interface(ctx context.Context, ref types.IReference) (*aid.Property, error)
 	DryRun(ctx context.Context, mapping types.ISubmodelElement) dryrun.Result
 }
 
@@ -88,7 +90,7 @@ func (a API) Handler() http.Handler {
 		return mux
 	}
 	running := make(chan struct{}, maxDeviceCalls)
-	mux.Handle("POST /browse", require(a.Auth, Device, browse(a.Browser, running, a.Log)))
+	mux.Handle("POST /browse", require(a.Auth, Device, browse(a.Browser, a.Tester, running, a.Log)))
 	mux.Handle("POST /read", require(a.Auth, Device, read(a.Tester, running, a.Log)))
 	mux.Handle("POST /dry-run", require(a.Auth, Device, dryRun(a.Tester, running)))
 	mux.Handle("GET /mappings", require(a.Auth, Viewer, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -126,7 +128,11 @@ func (a API) Handler() http.Handler {
 }
 
 type browseRequest struct {
-	Base       string `json:"base"`       // the AID interface's base, such as opc.tcp://pm-200.local:4840
+	// Either Interface, a model reference to a stored AID interface whose
+	// base, security and bound credential are used, or Base, the base of an
+	// interface without security, such as opc.tcp://pm-200.local:4840.
+	Interface  any    `json:"interface"`
+	Base       string `json:"base"`
 	Node       string `json:"node"`       // OPC UA: the node to list; the Objects folder if empty
 	BrowsePath string `json:"browsePath"` // OPC UA: the node's browse path, if known
 	Filter     string `json:"filter"`     // MQTT: the topic filter; # if empty
@@ -138,17 +144,43 @@ type browseResponse struct {
 	Truncated bool              `json:"truncated"`
 }
 
-func browse(browser Browser, running chan struct{}, log *slog.Logger) http.Handler {
+func browse(browser Browser, tester Tester, running chan struct{}, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req browseRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 			fail(w, http.StatusBadRequest, "the body is not a browse request: "+err.Error())
 			return
 		}
-		run, problem := browsing(browser, &req)
-		if problem != "" {
+		var ref types.IReference
+		switch {
+		case req.Interface != nil && req.Base != "":
+			fail(w, http.StatusBadRequest, "give either interface or base")
+			return
+		case req.Interface == nil && req.Base == "":
+			fail(w, http.StatusBadRequest, "give interface or base")
+			return
+		case req.Interface != nil:
+			var err error
+			if ref, err = jsonization.ReferenceFromJsonable(req.Interface); err != nil {
+				fail(w, http.StatusBadRequest, "interface is not a reference: "+err.Error())
+				return
+			}
+		}
+		if problem := checkBrowse(&req); problem != "" {
 			fail(w, http.StatusBadRequest, problem)
 			return
+		}
+		var itf *aid.Property
+		var run func(context.Context) (browseResponse, error)
+		if ref == nil {
+			problem := ""
+			if itf, problem = unsecured(req.Base); problem == "" {
+				run, problem = browsing(browser, itf, &req)
+			}
+			if problem != "" {
+				fail(w, http.StatusBadRequest, problem)
+				return
+			}
 		}
 		if !acquire(w, running) {
 			return
@@ -156,12 +188,29 @@ func browse(browser Browser, running chan struct{}, log *slog.Logger) http.Handl
 		defer func() { <-running }()
 		ctx, cancel := context.WithTimeout(r.Context(), deviceTimeout)
 		defer cancel()
+		attrs := []any{"base", req.Base, "node", req.Node, "filter", req.Filter}
+		if ref != nil {
+			// Resolved after acquire: it reads the AAS repository, which
+			// counts against the limit and the deadline.
+			var err error
+			if itf, err = tester.Interface(ctx, ref); err != nil {
+				log.Info("browse failed", "error", err)
+				fail(w, http.StatusUnprocessableEntity, err.Error())
+				return
+			}
+			attrs = []any{"aid", itf.AIDSubmodelID, "interface", itf.Interface, "base", itf.Base, "node", req.Node, "filter", req.Filter}
+			problem := ""
+			if run, problem = browsing(browser, itf, &req); problem != "" {
+				fail(w, http.StatusBadRequest, problem)
+				return
+			}
+		}
 		res, err := run(ctx)
 		if err == nil {
 			reply(w, http.StatusOK, res)
 			return
 		}
-		log.Info("browse failed", "base", req.Base, "node", req.Node, "filter", req.Filter, "error", err)
+		log.Info("browse failed", append(attrs, "error", err)...)
 		switch {
 		case errors.Is(err, netguard.ErrDenied):
 			// Not the error itself: it has the address the name resolved to.
@@ -174,39 +223,64 @@ func browse(browser Browser, running chan struct{}, log *slog.Logger) http.Handl
 	})
 }
 
-// browsing checks the request and gives the browse it asks for: one level
-// of an OPC UA server, or the topics of an MQTT broker.
-func browsing(browser Browser, req *browseRequest) (run func(context.Context) (browseResponse, error), problem string) {
-	if broker, err := aid.MQTTBroker(req.Base); err == nil {
+// unsecured gives the interface of a base without security: an MQTT
+// broker, else an OPC UA server.
+func unsecured(base string) (*aid.Property, string) {
+	if _, err := aid.MQTTBroker(base); err == nil {
+		return &aid.Property{Binding: aid.BindingMQTT, Base: base}, ""
+	}
+	server, err := aid.OPCUAServer(base)
+	if err != nil {
+		return nil, err.Error()
+	}
+	return &aid.Property{Binding: aid.BindingOPCUA, Base: base, OPCUA: server}, ""
+}
+
+// checkBrowse checks the node, browse path and filter, whatever the
+// binding, before anything is read.
+func checkBrowse(req *browseRequest) string {
+	if req.Node != "" {
+		if err := aid.CheckNodeID(req.Node); err != nil {
+			return err.Error()
+		}
+	}
+	if req.BrowsePath != "" && !strings.HasPrefix(req.BrowsePath, "/") {
+		return "browsePath must start with /"
+	}
+	if req.Filter != "" {
+		if err := aid.CheckTopicFilter(req.Filter); err != nil {
+			return err.Error()
+		}
+	}
+	return ""
+}
+
+// browsing gives the browse the checked request asks for: one level of an
+// OPC UA server, or the topics of an MQTT broker, with the interface's
+// security.
+func browsing(browser Browser, itf *aid.Property, req *browseRequest) (run func(context.Context) (browseResponse, error), problem string) {
+	if itf.Binding == aid.BindingMQTT {
+		broker, err := aid.MQTTBroker(itf.Base)
+		if err != nil {
+			return nil, err.Error()
+		}
 		if req.Node != "" || req.BrowsePath != "" {
 			return nil, "node and browsePath are for OPC UA; an MQTT broker is browsed by filter"
 		}
 		if req.Filter == "" {
 			req.Filter = "#"
 		}
-		if err := aid.CheckTopicFilter(req.Filter); err != nil {
-			return nil, err.Error()
-		}
 		return func(ctx context.Context) (browseResponse, error) {
-			topics, truncated, err := browser.BrowseMQTT(ctx, broker, req.Filter)
+			topics, truncated, err := browser.BrowseMQTT(ctx, broker, req.Filter, itf)
 			return browseResponse{Nodes: []endpoint.Node{}, Topics: &topics, Truncated: truncated}, err
 		}, ""
 	}
-	server, err := aid.OPCUAServer(req.Base)
-	if err != nil {
-		return nil, err.Error()
-	}
+	server := itf.OPCUA
 	if req.Filter != "" {
 		return nil, "filter is for MQTT; an OPC UA server is browsed by node"
 	}
 	if req.Node == "" {
 		req.Node, req.BrowsePath = "i=85", "/Objects"
-	}
-	if err := aid.CheckNodeID(req.Node); err != nil {
-		return nil, err.Error()
-	}
-	if req.BrowsePath != "" && !strings.HasPrefix(req.BrowsePath, "/") {
-		return nil, "browsePath must start with /"
 	}
 	return func(ctx context.Context) (browseResponse, error) {
 		nodes, truncated, err := browser.BrowseOPCUA(ctx, server, req.Node, req.BrowsePath)

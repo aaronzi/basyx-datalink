@@ -1149,15 +1149,24 @@ slashes that proxies decode. `POST /reload` starts a full discovery and
 returns 202 without waiting for it; it does not read the configuration
 again, which needs a restart.
 
-`POST /browse` takes the interface's `base` and a node ID, the Objects
-folder by default, and lists the objects and variables one level below it,
-each once, at most 1000, with `truncated` set if there are more. It follows
+`POST /browse` takes either a model reference to an interface of a stored
+AID (`interface`) or a `base`. With a reference, DataLink reads the AID
+submodel as `POST /read` does and takes the base and the security of the
+interface's EndpointMetadata from it, and the browse connects as a plan
+would: OPC UA with the channel security of `uav_channelsec` and the login of
+`uav_authentication`, MQTT with the credential bound to its `basic` scheme
+(the first by name if there are several). A reference that points to no AID
+1.2 interface, to one with another binding, without a base or with security
+DataLink does not support, or whose submodel can not be read, gives 422. With a base,
+the browse connects without security and credentials. For OPC UA it takes
+a node ID, the Objects folder by default, and lists the objects and
+variables one level below it, each once, at most 1000, with `truncated` set if there are more. It follows
 the server's continuation points. Each node has its node ID, the href for
 an AID form (`?id=…`, with `%`, `#`, `&`, `+`, spaces and control
 characters encoded), its browse and display names and its node class. With
 the node's browse path in the request (`/Objects` for the default), each
 node also has its own, escaped as OPC 10000-4 A.2 writes it, for
-`uav_browsePath`. A variable also has whether the anonymous session can
+`uav_browsePath`. A variable also has whether the browse's session can
 read and write its value, its data type by name, and the AID type DataLink
 reads its values as: that of the first base type among the data type's
 supertypes, `array` for a value rank of one or more, and none for data
@@ -1165,29 +1174,27 @@ types DataLink does not read or a variable it can not read. Attributes are
 read 100 at a time, under the servers' limits per request; if they can not
 be read, the nodes come without them.
 
-Browsing goes through the allowlist and connects as the plans do, with
-security policy None and an anonymous session. It uses a plan's session
-without security to the server if there is one, else a session of its own
-that it closes afterwards, so that browsing leaves no sessions behind.
-Servers that offer only secured endpoints can not be browsed yet; that
-comes with browsing by a reference to the stored interface. At
-most 4 browses run at once; more get 429. A request has 15 seconds, and
+Browsing goes through the allowlist. It uses a plan's session to the
+server with the same security and login if there is one, else a session of
+its own that it closes afterwards, so that browsing leaves no sessions
+behind. At most 4 browses run at once; more get 429. A request has 15 seconds, and
 stopping DataLink ends it. An address outside the allowlist gives 403,
 without the resolved address, an unknown node 404, and a server that can
 not be reached or refuses the browse 502, as does a name that does not
-resolve. Studio's side is
+resolve, an untrusted certificate or a missing credential. Studio's side is
 [eclipse-basyx/basyx-studio#301](https://github.com/eclipse-basyx/basyx-studio/issues/301).
 
 With an `mqtt://` or `tcp://` base, `POST /browse` lists the topics of the
 broker instead: DataLink subscribes the request's `filter` (`#` by default,
-with `+` and `#` as MQTT 5.0 4.7 allows them) without credentials, listens
+with `+` and `#` as MQTT 5.0 4.7 allows them), listens
 for 5 seconds and lists the topics it got messages on, retained ones
 included, by name, at most 1000, with `truncated` set if there were more
 or topics longer than 1024 bytes. Topics that publish nothing meanwhile are
 missing, which is why the caller names the filter and Studio says so.
 Shared, queued and exclusive subscriptions (`$share`, `$queue`,
 `$exclusive`) are refused with 400, since they would take messages from
-other subscribers. Each topic has the href for an AID form, the topic after
+other subscribers. The credential is read for each browse and sent only
+to the binding's origin, as for the plans. Each topic has the href for an AID form, the topic after
 a `/`, so that a topic with a leading `/` or a colon stays as it is, and the
 AID type its payloads agree on: `integer` only where every number was
 written without a fraction or exponent, `number` where some were not, none
@@ -1199,8 +1206,7 @@ of OPC UA browsing; a broker that refuses the connection or the
 subscription, or closes the connection while DataLink listens, gives 502.
 DataLink holds at most 16 messages it has not looked at, so a busy broker
 waits rather than fill the memory, and drops those left when the listening
-ends. Brokers that want credentials are not browsed yet; that comes with
-browsing by a reference to the stored interface.
+ends.
 
 `POST /read` takes a model reference to a property of a stored AID and
 reads it once, as a plan would. `POST /dry-run` takes a

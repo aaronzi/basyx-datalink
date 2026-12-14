@@ -5,7 +5,7 @@
 openapi: 3.1.0
 info:
   title: Eclipse BaSyx DataLink admin API
-  version: 0.4.0
+  version: 0.5.0
   description: >-
     DataLink's admin API: the probes, the status of the plans on this
     replica, a full discovery on request, browsing an OPC UA server or the
@@ -121,11 +121,15 @@ paths:
     post:
       summary: List the nodes below an OPC UA node, or the topics of an MQTT broker
       description: >-
-        With an opc.tcp base, lists one level below the node, each node
-        once, at most 1000 nodes. DataLink connects with security policy
-        None and an anonymous session, as for the plans. With an mqtt or
-        tcp base, DataLink subscribes the topic filter without credentials,
-        listens for 5 seconds and lists the topics it got messages on,
+        Browses either a stored AID interface, by a reference to it, or a
+        base. With a reference, DataLink takes the base and the security of
+        the interface's EndpointMetadata from the stored AID and connects
+        as the plans do: OPC UA with the channel security of uav_channelsec
+        and the login of uav_authentication, MQTT with the credential bound
+        to its basic scheme. With a base, it connects without security and
+        credentials. For OPC UA, lists one level below the node, each node
+        once, at most 1000 nodes. For MQTT, DataLink subscribes the topic
+        filter, listens for 5 seconds and lists the topics it got messages on,
         retained ones included, at most 1000; topics that publish nothing
         meanwhile are missing, as are topics longer than 1024 bytes. A
         broker that closes the connection meanwhile gives 502. DataLink
@@ -149,6 +153,16 @@ paths:
                 value:
                   base: mqtt://broker.local:1883
                   filter: pm200/#
+              interface:
+                value:
+                  interface:
+                    type: ModelReference
+                    keys:
+                      - type: Submodel
+                        value: urn:example:aid
+                      - type: SubmodelElementCollection
+                        value: InterfaceOPCUA
+                  node: ns=2;s=Device
       responses:
         '200':
           description: The nodes below the node, or the broker's topics.
@@ -201,12 +215,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '422':
+          description: >-
+            The reference does not point to an AID interface DataLink can
+            browse, the interface has no base, or its submodel could not be
+            read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '429':
           $ref: '#/components/responses/Busy'
         '502':
           description: >-
             The server or broker could not be reached, its name did not
-            resolve, or it refused the browse, the connection or the
+            resolve, its certificate is not trusted, no credential is bound,
+            or it refused the browse, the connection, the login or the
             subscription.
           content:
             application/json:
@@ -436,13 +460,21 @@ components:
           type: integer
     BrowseRequest:
       type: object
-      required: [base]
+      description: Either interface or base.
+      oneOf:
+        - required: [interface]
+        - required: [base]
       properties:
+        interface:
+          $ref: '#/components/schemas/Reference'
+          description: >-
+            A model reference to an interface of a stored AID 1.2 submodel,
+            with the OPC UA or the MQTT binding.
         base:
           type: string
           description: >-
-            The base of the AID interface: an opc.tcp URL, or an mqtt or tcp
-            URL (plain MQTT, port 1883 by default).
+            The base of an AID interface without security: an opc.tcp URL,
+            or an mqtt or tcp URL (plain MQTT, port 1883 by default).
         node:
           type: string
           description: >-
@@ -540,10 +572,10 @@ components:
             can not read.
         readable:
           type: boolean
-          description: The anonymous session can read the variable's value.
+          description: The browse's session can read the variable's value.
         writable:
           type: boolean
-          description: The anonymous session can write the variable's value.
+          description: The browse's session can write the variable's value.
     Reference:
       type: object
       description: A model reference in the AAS JSON format.

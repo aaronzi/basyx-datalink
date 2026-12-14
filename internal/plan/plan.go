@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -187,6 +188,25 @@ func CompileOne(element types.ISubmodelElement, get Getter, options Options) Pla
 func SourceOf(ref types.IReference, get Getter, options Options) (Source, error) {
 	src, _, err := source("", ref, 0, get, options)
 	return src, err
+}
+
+// InterfaceOf resolves the reference of an AID interface, for browsing.
+func InterfaceOf(ref types.IReference, get Getter) (*aid.Property, error) {
+	target, sm, err := lookup(ref, get)
+	if err != nil {
+		return nil, err
+	}
+	itf, ok, err := aid.InterfaceAt(sm, target)
+	switch {
+	case err != nil:
+		return nil, err
+	case !ok:
+		return nil, errors.New("it points to no AID interface")
+	}
+	if err := checkSecurity(itf); err != nil {
+		return nil, err
+	}
+	return itf, nil
 }
 
 // source resolves the reference of a source: an AID property, or else an
