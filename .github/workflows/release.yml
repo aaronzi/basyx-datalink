@@ -13,15 +13,18 @@ on:
 
 permissions: {}
 
+# One release at a time, so that the moving tags are pushed in order. With
+# queue: max, tags pushed together all wait their turn; the default keeps one
+# waiting run and cancels the others.
+concurrency:
+  group: release
+  queue: max
+
 jobs:
   image:
     if: ${{ github.repository == 'eclipse-basyx/basyx-datalink' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # One release at a time, so that the moving tags are pushed in order.
-    concurrency:
-      group: release
-      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write # keyless signing
