@@ -90,17 +90,17 @@ func (a API) Handler() http.Handler {
 		return mux
 	}
 	running := make(chan struct{}, maxDeviceCalls)
-	mux.Handle("POST /browse", require(a.Auth, Device, browse(a.Browser, a.Tester, running, a.Log)))
-	mux.Handle("POST /read", require(a.Auth, Device, read(a.Tester, running, a.Log)))
-	mux.Handle("POST /dry-run", require(a.Auth, Device, dryRun(a.Tester, running)))
-	mux.Handle("GET /mappings", require(a.Auth, Viewer, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("POST /browse", a.require(Device, browse(a.Browser, a.Tester, running, a.Log)))
+	mux.Handle("POST /read", a.require(Device, read(a.Tester, running, a.Log)))
+	mux.Handle("POST /dry-run", a.require(Device, dryRun(a.Tester, running)))
+	mux.Handle("GET /mappings", a.require(Viewer, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		plans := a.Plans()
 		if plans == nil {
 			plans = []runtime.Status{}
 		}
 		reply(w, http.StatusOK, map[string]any{"mappings": plans})
 	})))
-	mux.Handle("GET /mappings/{id}", require(a.Auth, Viewer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /mappings/{id}", a.require(Viewer, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Padding is optional, as in BaSyx Go.
 		enc, raw := base64.RawURLEncoding.Strict(), r.PathValue("id")
 		if strings.HasSuffix(raw, "=") {
@@ -119,7 +119,7 @@ func (a API) Handler() http.Handler {
 		}
 		fail(w, http.StatusNotFound, "no mapping has this ID on this replica")
 	})))
-	mux.Handle("POST /reload", require(a.Auth, Operator, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("POST /reload", a.require(Operator, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		a.Log.Info("a full discovery was requested through the admin API")
 		a.Reload()
 		reply(w, http.StatusAccepted, map[string]string{"status": "a full discovery runs"})

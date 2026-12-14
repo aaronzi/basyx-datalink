@@ -286,33 +286,37 @@ func roles(claims map[string]any, claim string) []string {
 	return nil
 }
 
-// require serves next to callers with the role.
-func require(auth Auth, role string, next http.Handler) http.Handler {
+// require serves next to callers with the role. Refusals are logged with
+// the reason, never the token, so that a wrong role mapping at the identity
+// provider shows in DataLink's log and not only at the caller.
+func (a API) require(role string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refuse := func(status int, message string, attrs ...any) {
+			a.Log.Info("admin API request refused", append([]any{"method", r.Method, "path", r.URL.Path, "status", status, "reason", message}, attrs...)...)
+			fail(w, status, message)
+		}
 		// The scheme is case-insensitive (RFC 9110, section 11.1).
 		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			fail(w, http.StatusUnauthorized, "a bearer token is required")
+			refuse(http.StatusUnauthorized, "a bearer token is required")
 			return
 		}
-		got, err := auth.Roles(r.Context(), token)
+		got, err := a.Auth.Roles(r.Context(), token)
 		switch {
 		case errors.Is(err, errUnavailable):
-			fail(w, http.StatusServiceUnavailable, "the identity provider is not reachable; try again")
+			refuse(http.StatusServiceUnavailable, "the identity provider is not reachable; try again")
 			return
 		case err != nil:
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-			fail(w, http.StatusUnauthorized, "the bearer token is not valid")
+			refuse(http.StatusUnauthorized, "the bearer token is not valid", "error", err)
 			return
 		}
-		for _, g := range got {
-			if g == role {
-				next.ServeHTTP(w, r)
-				return
-			}
+		if slices.Contains(got, role) {
+			next.ServeHTTP(w, r)
+			return
 		}
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
-		fail(w, http.StatusForbidden, "the role "+role+" is required")
+		refuse(http.StatusForbidden, "the role "+role+" is required", "roles", got)
 	})
 }

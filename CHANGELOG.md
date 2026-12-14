@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* The admin API logs each request it refuses, at info level, with the
+  method, path, status and reason, and for a missing role the roles the
+  token has. A token whose roles do not match DataLink's role names now
+  shows in DataLink's log. Tokens are not logged.
 * `POST /browse` also takes `interface`, a model reference to an interface
   of a stored AID, instead of `base`. DataLink then browses with the
   interface's base and security: secured OPC UA servers with

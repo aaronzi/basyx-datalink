@@ -1130,7 +1130,10 @@ default) or `resource_access.datalink.roles` for Keycloak's client roles.
 The claim is a list of strings or one string of roles split by spaces. The
 roles are named `datalink-viewer`, `datalink-operator` and
 `datalink-device`, so that the generic names of other applications in the
-same realm do not grant them, and none includes another.
+same realm do not grant them, and none includes another. Each refused
+request is logged at info level with its path and reason, and a missing
+role with the roles the token has, so that a claim or role name that does
+not match shows in DataLink's log. The token is not logged.
 
 The static token `admin.token` (from an environment variable or a file,
 like other secrets, at least 16 characters) has every role. It is for a
