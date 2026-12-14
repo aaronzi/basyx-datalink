@@ -6,10 +6,12 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -515,6 +517,12 @@ func TestStatus(t *testing.T) {
 	// A failing source keeps its last value; one without a value has none.
 	if v := s.Status()[0].SourceValues["x"].Value; v != -1.0 {
 		t.Fatalf("value of the failing source: %v", v)
+	}
+	// NaN, which JSON can not carry, is shown as text.
+	sources.push(math.NaN())
+	waitFor(t, "NaN", func() bool { return s.Status()[0].SourceValues["x"].Value == "NaN" })
+	if _, err := json.Marshal(s.Status()); err != nil {
+		t.Fatal(err)
 	}
 	sources.push(nil)
 	waitFor(t, "no value", func() bool { _, ok := s.Status()[0].SourceValues["x"]; return !ok })
