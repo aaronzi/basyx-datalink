@@ -5,7 +5,7 @@
 openapi: 3.1.0
 info:
   title: Eclipse BaSyx DataLink admin API
-  version: 0.5.0
+  version: 0.6.0
   description: >-
     DataLink's admin API: the probes, the status of the plans on this
     replica, a full discovery on request, browsing an OPC UA server or the
@@ -458,6 +458,31 @@ components:
           type: integer
         sinks:
           type: integer
+        sourceValues:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/Value"
+          description: >-
+            The last value of each source that has one, by SourceId, as
+            DataLink decoded it. A failing source keeps its last value; the
+            plan is then degraded.
+        sinkValues:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/Value"
+          description: >-
+            The last value written to each sink, by SinkId, in the lexical
+            form the AAS got. A value the server refused is not listed.
+    Value:
+      type: object
+      required: [value, at]
+      properties:
+        value:
+          description: The value, of any JSON type.
+        at:
+          type: string
+          format: date-time
+          description: When the value arrived from the source or was written.
     BrowseRequest:
       type: object
       description: Either interface or base.

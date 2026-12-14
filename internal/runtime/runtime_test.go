@@ -7,6 +7,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -131,6 +132,13 @@ func (f *fakeSinks) Failure(*plan.Plan) (string, time.Time, error) {
 		return "", time.Time{}, nil
 	}
 	return f.failing, time.Now(), errors.New("401 Unauthorized")
+}
+
+func (f *fakeSinks) Written(_ *plan.Plan, sink string) (string, time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.written[sink]
+	return fmt.Sprint(v), time.Now(), ok
 }
 
 func (f *fakeSinks) Forget(p *plan.Plan) {
@@ -477,6 +485,12 @@ func TestStatus(t *testing.T) {
 	waitFor(t, "subscription", sources.subscribed)
 	sources.push(1.0)
 	waitFor(t, "running", state("running", ""))
+	if st := s.Status()[0]; st.SourceValues["x"].Value != 1.0 || st.SourceValues["x"].At.IsZero() || st.SinkValues["out"].Value != "1" {
+		t.Fatalf("values %+v %+v", st.SourceValues, st.SinkValues)
+	}
+	if st := s.Status()[1]; st.SourceValues != nil || st.SinkValues != nil {
+		t.Fatalf("an invalid plan has values: %+v", st)
+	}
 	// A write that fails in the writer.
 	sinks.mu.Lock()
 	sinks.failing = "out"
@@ -498,6 +512,12 @@ func TestStatus(t *testing.T) {
 		st := s.Status()[0]
 		return st.State == "degraded" && st.Source == "x" && st.Error == "device gone"
 	})
+	// A failing source keeps its last value; one without a value has none.
+	if v := s.Status()[0].SourceValues["x"].Value; v != -1.0 {
+		t.Fatalf("value of the failing source: %v", v)
+	}
+	sources.push(nil)
+	waitFor(t, "no value", func() bool { _, ok := s.Status()[0].SourceValues["x"]; return !ok })
 }
 
 // TestStatusWhileStopping: the status is readable while plans stop, which
