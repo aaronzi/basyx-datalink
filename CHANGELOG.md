@@ -8,6 +8,11 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* `POST /browse` lists the topics of an MQTT broker for an `mqtt://` or
+  `tcp://` base: DataLink subscribes the request's `filter` (`#` by
+  default) for 5 seconds and lists the topics it got messages on, with the
+  type and content type their payloads suggest. Brokers that want
+  credentials are not browsed yet. The admin API is now 0.4.0.
 * Answers of `POST /browse`, `/read` and `/dry-run` no longer contain the
   address a device name resolved to or the DNS server asked, also when the
   device refuses the connection or the name does not resolve.

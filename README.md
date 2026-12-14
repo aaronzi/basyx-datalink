@@ -37,11 +37,11 @@ Toward the event brokers, it can send a client certificate too
 (`events.mqtt`, `amqp` or `kafka`, `certificate` and `key`). The
 admin API (`admin.listen`, `:8081`) serves health and readiness probes, the
 status of the plans (`GET /mappings`), a full discovery on request (`POST
-/reload`), and for Studio the nodes of an OPC UA server (`POST /browse`),
-one-off reads of AID properties (`POST /read`) and dry runs of mappings
-(`POST /dry-run`), to callers with an access token of an OIDC issuer
-(`admin.oidc`) or a static token. OPC UA security and browsing MQTT
-follow, tracked in
+/reload`), and for Studio the nodes of an OPC UA server or the topics of
+an MQTT broker (`POST /browse`), one-off reads of AID properties (`POST
+/read`) and dry runs of mappings (`POST /dry-run`), to callers with an
+access token of an OIDC issuer (`admin.oidc`) or a static token. OPC UA
+security follows, tracked in
 [#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
 
 ## Try It
