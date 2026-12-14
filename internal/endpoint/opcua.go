@@ -6,6 +6,8 @@ package endpoint
 
 import (
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -53,6 +55,12 @@ var opcuaTimeout = 10 * time.Second
 type opcuaSession struct {
 	endpoint string
 	dialer   *net.Dialer
+	security func(ctx context.Context, dialer opcua.Option) ([]opcua.Option, error)
+	// secured sessions are not reconnected by gopcua, whose reconnect does
+	// not repeat DataLink's trust check. restart connects them again through
+	// connect and the check.
+	secured    bool
+	restarting atomic.Bool
 
 	mu        sync.Mutex // held for the calls that change the session
 	client    *opcua.Client
@@ -71,14 +79,14 @@ type opcuaSession struct {
 func (p *Pool) opcuaSession(server *aid.OPCUA) (*opcuaSession, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if s := p.opcua[server.Endpoint]; s != nil {
+	if s := p.opcua[server.Key()]; s != nil {
 		return s, nil
 	}
 	s, err := p.newOPCUASession(server)
 	if err != nil {
 		return nil, err
 	}
-	p.opcua[server.Endpoint] = s
+	p.opcua[server.Key()] = s
 	return s, nil
 }
 
@@ -93,12 +101,105 @@ func (p *Pool) newOPCUASession(server *aid.OPCUA) (*opcuaSession, error) {
 	if err != nil {
 		return nil, err
 	}
+	o := *server
 	return &opcuaSession{
 		endpoint: server.Endpoint,
 		dialer:   p.guard.Dialer(host, n),
+		secured:  server.Policy != "",
+		security: func(ctx context.Context, dialer opcua.Option) ([]opcua.Option, error) {
+			return p.opcuaSecurity(ctx, &o, host, dialer)
+		},
 		handlers: map[string][]*handler{},
 		sampling: map[string]time.Duration{},
 	}, nil
+}
+
+// OPCUASecurity is DataLink's OPC UA application certificate and the server
+// certificates it trusts, for channels with a security policy.
+type OPCUASecurity struct {
+	Certificate []byte // DER, with the application URI in its subject alternative names
+	Key         *rsa.PrivateKey
+	// Trust holds the server certificates and the CAs that DataLink
+	// trusts. A CA's certificate must name the server's host.
+	Trust []*x509.Certificate
+}
+
+// opcuaSecurity gives the options of the server's security: none for policy
+// None and an anonymous session; else the server's endpoint with the policy
+// and mode, once its certificate is trusted, DataLink's certificate, and the
+// login.
+func (p *Pool) opcuaSecurity(ctx context.Context, server *aid.OPCUA, host string, dialer opcua.Option) ([]opcua.Option, error) {
+	if server.Policy == "" {
+		return []opcua.Option{
+			opcua.SecurityMode(ua.MessageSecurityModeNone),
+			opcua.SecurityPolicy(ua.SecurityPolicyURINone),
+			opcua.AuthAnonymous(),
+		}, nil
+	}
+	sec := p.OPCUASecurity
+	if sec.Key == nil {
+		return nil, fmt.Errorf("the interface asks for security policy %s, and opcua.certificate and opcua.key are not configured", server.Policy)
+	}
+	// The list comes over a channel without security; the trust check below
+	// is what makes the certificate in it safe to use.
+	endpoints, err := opcua.GetEndpoints(ctx, server.Endpoint, dialer, opcua.RequestTimeout(opcuaTimeout))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", server.Endpoint, err)
+	}
+	ep, err := opcua.SelectEndpoint(endpoints, server.Policy, server.Mode)
+	if err != nil {
+		return nil, fmt.Errorf("%s offers no endpoint with security policy %s and mode %s", server.Endpoint, server.Policy, server.Mode)
+	}
+	if err := sec.trusted(ep.ServerCertificate, host); err != nil {
+		return nil, fmt.Errorf("%s: %w", server.Endpoint, err)
+	}
+	options := []opcua.Option{opcua.Certificate(sec.Certificate), opcua.PrivateKey(sec.Key)}
+	if l := server.Login; l != nil {
+		user, password, err := p.secrets.Basic(l.AID, l.Interface, l.Scheme, server.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		return append(options, opcua.AuthUsername(user, password), opcua.SecurityFromEndpoint(ep, ua.UserTokenTypeUserName)), nil
+	}
+	return append(options, opcua.SecurityFromEndpoint(ep, ua.UserTokenTypeAnonymous)), nil
+}
+
+// trusted checks the server's certificate, which may come with its chain:
+// it must be valid now and either be in the trust list or be issued for the
+// host by a CA in it.
+func (t OPCUASecurity) trusted(der []byte, host string) error {
+	certs, err := x509.ParseCertificates(der)
+	if err != nil || len(certs) == 0 {
+		return fmt.Errorf("the server's certificate can not be read")
+	}
+	leaf, now := certs[0], time.Now()
+	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return fmt.Errorf("the server's certificate %q is not valid now", leaf.Subject)
+	}
+	// Go takes any root as a CA, so a pinned device certificate must not be
+	// one: its key could issue certificates for other servers.
+	pinned, roots, intermediates := false, x509.NewCertPool(), x509.NewCertPool()
+	for _, c := range t.Trust {
+		pinned = pinned || c.Equal(leaf)
+		if c.BasicConstraintsValid && c.IsCA {
+			roots.AddCert(c)
+		}
+	}
+	for _, c := range certs[1:] {
+		intermediates.AddCert(c)
+	}
+	if !pinned {
+		// The host is checked below, so that an untrusted certificate is
+		// called that.
+		opts := x509.VerifyOptions{Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}
+		if _, err := leaf.Verify(opts); err != nil {
+			return fmt.Errorf("the server's certificate %q is not trusted: %w", leaf.Subject, err)
+		}
+	}
+	if err := leaf.VerifyHostname(host); err != nil {
+		return fmt.Errorf("the server's certificate %q is not for %s", leaf.Subject, host)
+	}
+	return nil
 }
 
 // connect gives the client, connecting it first if needed. The caller holds
@@ -107,32 +208,34 @@ func (s *opcuaSession) connect(ctx context.Context) (*opcua.Client, error) {
 	if s.client != nil {
 		return s.client, nil
 	}
-	c, err := opcua.NewClient(s.endpoint,
-		opcua.SecurityMode(ua.MessageSecurityModeNone),
-		opcua.SecurityPolicy(ua.SecurityPolicyURINone),
-		opcua.AuthAnonymous(),
-		// gopcua dials with a net.Dialer of its own unless given one, and
-		// asks for no message size limit unless told.
-		// shortcut: a server that answers with larger limits is not held to
-		// these; gopcua takes its answer as it is. Clamp it there.
-		opcua.Dialer(&uacp.Dialer{Dialer: s.dialer, ClientACK: &uacp.Acknowledge{
-			ReceiveBufSize: uacp.DefaultReceiveBufSize,
-			SendBufSize:    uacp.DefaultSendBufSize,
-			MaxMessageSize: uacp.DefaultMaxMessageSize,
-			MaxChunkCount:  uacp.DefaultMaxChunkCount,
-		}}),
-		opcua.RequestTimeout(opcuaTimeout),
-		opcua.AutoReconnect(true),
-		opcua.ReconnectInterval(opcuaReconnect),
-		opcua.StateChangedFunc(s.stateChanged),
-	)
-	if err != nil {
-		return nil, err
-	}
+	// gopcua dials with a net.Dialer of its own unless given one, and asks
+	// for no message size limit unless told.
+	// shortcut: a server that answers with larger limits is not held to
+	// these; gopcua takes its answer as it is. Clamp it there.
+	dialer := opcua.Dialer(&uacp.Dialer{Dialer: s.dialer, ClientACK: &uacp.Acknowledge{
+		ReceiveBufSize: uacp.DefaultReceiveBufSize,
+		SendBufSize:    uacp.DefaultSendBufSize,
+		MaxMessageSize: uacp.DefaultMaxMessageSize,
+		MaxChunkCount:  uacp.DefaultMaxChunkCount,
+	}})
 	// gopcua's handshake waits only as long as ctx, and a polling plan's has
 	// no deadline.
 	ctx, cancel := context.WithTimeout(ctx, opcuaTimeout)
 	defer cancel()
+	security, err := s.security(ctx, dialer)
+	if err != nil {
+		return nil, err
+	}
+	c, err := opcua.NewClient(s.endpoint, append(security,
+		dialer,
+		opcua.RequestTimeout(opcuaTimeout),
+		opcua.AutoReconnect(!s.secured),
+		opcua.ReconnectInterval(opcuaReconnect),
+		opcua.StateChangedFunc(s.stateChanged),
+	)...)
+	if err != nil {
+		return nil, err
+	}
 	if err := c.Connect(ctx); err != nil {
 		_ = c.Close(context.Background())
 		return nil, fmt.Errorf("%s: %w", s.endpoint, err)
@@ -149,8 +252,41 @@ func (s *opcuaSession) stateChanged(state opcua.ConnState) {
 	switch state {
 	case opcua.Disconnected, opcua.Reconnecting:
 		s.lost(fmt.Errorf("%s: connection lost, reconnecting", s.endpoint))
+		if state == opcua.Disconnected && s.secured && !s.restarting.Swap(true) {
+			go s.restart()
+		}
 	case opcua.Connected:
 		go s.refresh()
+	}
+}
+
+// restart drops the client of a secured session that gopcua lost, and
+// connects and subscribes again while plans subscribe, every
+// opcuaReconnect. Polled reads connect on their own.
+func (s *opcuaSession) restart() {
+	defer s.restarting.Store(false)
+	for {
+		s.mu.Lock()
+		if s.client != nil && s.client.State() != opcua.Connected {
+			s.close()
+		}
+		s.hmu.Lock()
+		subscribed := len(s.handlers) > 0
+		s.hmu.Unlock()
+		var err error
+		if subscribed && s.sub == nil {
+			var c *opcua.Client
+			if c, err = s.connect(context.Background()); err == nil {
+				err = s.resubscribe(c)
+			}
+		}
+		s.mu.Unlock()
+		if err == nil {
+			go s.refresh()
+			return
+		}
+		s.lost(err)
+		time.Sleep(opcuaReconnect)
 	}
 }
 
@@ -291,7 +427,7 @@ func (p *Pool) opcuaClient(ctx context.Context, server *aid.OPCUA) (*opcua.Clien
 
 // fetchOPCUA reads a polled node, through the endpoint's breaker.
 func (p *Pool) fetchOPCUA(ctx context.Context, d *aid.Property) (*ua.DataValue, error) {
-	v, err := p.guarded(ctx, "opcua "+d.OPCUA.Endpoint, d.Href, func() (any, error) { return p.readNode(ctx, d) })
+	v, err := p.guarded(ctx, "opcua "+d.OPCUA.Key(), d.Href, func() (any, error) { return p.readNode(ctx, d) })
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +502,7 @@ func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling tim
 		return nil, err
 	}
 	if s.sub == nil {
-		if err := s.subscribe(c); err != nil {
+		if err := s.resubscribe(c); err != nil {
 			s.release()
 			return nil, err
 		}
@@ -442,6 +578,34 @@ func (s *opcuaSession) subscribe(c *opcua.Client) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.sub, s.stopWatch = sub, cancel
 	go s.watch(ctx, c)
+	return nil
+}
+
+// resubscribe creates the subscription with an item for each node that
+// plans subscribe, which a restarted session lost. The caller holds s.mu.
+func (s *opcuaSession) resubscribe(c *opcua.Client) error {
+	if err := s.subscribe(c); err != nil {
+		return err
+	}
+	s.hmu.Lock()
+	keys := slices.Collect(maps.Keys(s.handlers))
+	s.hmu.Unlock()
+	var items []monitor.Request
+	for _, key := range keys {
+		items = append(items, monitor.Request{NodeID: ua.MustParseNodeID(key), MonitoringMode: ua.MonitoringModeReporting,
+			MonitoringParameters: &ua.MonitoringParameters{SamplingInterval: float64(s.sampling[key].Milliseconds()), QueueSize: 1, DiscardOldest: true}})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opcuaTimeout)
+	defer cancel()
+	if _, err := s.sub.AddMonitorItems(ctx, items...); err != nil {
+		_ = s.sub.Unsubscribe(ctx)
+		s.sub = nil
+		s.stopWatch()
+		return fmt.Errorf("%s: %w", s.endpoint, err)
+	}
 	return nil
 }
 

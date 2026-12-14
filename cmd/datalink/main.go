@@ -7,8 +7,10 @@ package main
 
 import (
 	"context"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -85,6 +87,9 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		log.Warn("the allowlist is empty, so no device can be reached")
 	}
 	pool := endpoint.NewPool(netguard.New(cfg.Allowlist), secrets.Store(cfg.Credentials), aas, log)
+	if pool.OPCUASecurity, err = opcuaSecurity(cfg); err != nil {
+		return err
+	}
 	defer pool.Close() // after the runners stop
 	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
 	go w.Run(ctx)
@@ -350,6 +355,49 @@ func certificates(setting, path string) (*x509.CertPool, error) {
 		return nil, fmt.Errorf("%s: %s has no PEM certificate", setting, path)
 	}
 	return pool, nil
+}
+
+// opcuaSecurity reads DataLink's OPC UA application certificate, its key and
+// the trust list.
+// shortcut: they are read once at the start; a renewed certificate needs a
+// restart until someone needs it read again.
+func opcuaSecurity(cfg *config.Config) (endpoint.OPCUASecurity, error) {
+	var s endpoint.OPCUASecurity
+	if o := cfg.OPCUA; o.Certificate != "" {
+		pair, err := tls.LoadX509KeyPair(o.Certificate, o.Key)
+		if err != nil {
+			return s, fmt.Errorf("opcua.certificate and key: %w", err)
+		}
+		key, ok := pair.PrivateKey.(*rsa.PrivateKey)
+		if !ok {
+			return s, fmt.Errorf("opcua.key must be an RSA key, as OPC UA's security policies need")
+		}
+		if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err != nil || len(leaf.URIs) == 0 {
+			return s, fmt.Errorf("opcua.certificate needs a URI in its subject alternative names, DataLink's application URI")
+		}
+		s.Certificate, s.Key = pair.Certificate[0], key
+	}
+	if cfg.OPCUA.Trust == "" {
+		return s, nil
+	}
+	data, err := os.ReadFile(cfg.OPCUA.Trust)
+	if err != nil {
+		return s, fmt.Errorf("opcua.trust: %w", err)
+	}
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return s, fmt.Errorf("opcua.trust: %w", err)
+		}
+		s.Trust = append(s.Trust, c)
+	}
+	if len(s.Trust) == 0 {
+		return s, fmt.Errorf("opcua.trust: %s has no PEM certificate", cfg.OPCUA.Trust)
+	}
+	return s, nil
 }
 
 // credential reads a broker's user name and password, at each connection.

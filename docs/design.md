@@ -190,6 +190,11 @@ credentials:
     username: { env: PM200_USER }
     password: { file: /run/secrets/pm200-password }
 
+opcua:              # for OPC UA interfaces with a security policy
+  certificate: /etc/datalink/opcua.crt   # DataLink's application certificate, with its URI
+  key: /etc/datalink/opcua.key           # its RSA key
+  trust: /etc/datalink/opcua-trust.pem   # server certificates and CAs to trust
+
 events:
   source: feed      # feed | mqtt | amqp | kafka | none
   feed:
@@ -399,9 +404,21 @@ mapping, since a `#` or `&` in a node ID must be encoded (`%23`, `%26`).
 The endpoint URL is the base for a relative href such as `?id=` or
 `/?id=`, else the href without its query, and never ends in `/`. Node IDs
 with a namespace URI (`nsu=`), `uav_browsePath` alone without an `id`, and
-nested properties give an invalid mapping for now. Security is not
-supported yet: only `nosec` is accepted, and DataLink connects with
-security policy None and an anonymous session.
+nested properties give an invalid mapping for now.
+
+OPC UA security comes from the schemes of the OPC UA binding in the AID
+template. `uav_channelsec` sets the channel's `uav_securityMode` (`None`,
+`Sign` or `SignAndEncrypt`) and `uav_securityPolicy` (`Basic256Sha256`,
+`Aes128_Sha256_RsaOaep` or `Aes256_Sha256_RsaPss`, as a name or a policy
+URI). Values are compared without case and an optional `uav:` prefix. The
+deprecated `Basic128Rsa15` and `Basic256` give an invalid mapping.
+`uav_authentication` with `uav_userIdentityToken` `anonymous` or
+`username` sets the login. A user name login needs `SignAndEncrypt`, so
+that the password is never readable on the wire, and its credential comes
+from a binding as for HTTP (see [Credentials](#credentials)). Certificate
+and issued token logins, other schemes such as `basic`, and two schemes of
+the same kind give an invalid mapping. Without `uav_channelsec`, DataLink
+connects with security policy None and an anonymous session.
 
 ### Plans and Fingerprints
 
@@ -513,11 +530,14 @@ binding, address and credential, and counts the plans that use them:
   or read, the device is dialed again only after a backoff from one second
   to 30 seconds, with jitter. Until then its reads fail at once with that
   error. A connection that no poll used for a minute is closed.
-* OPC UA: one session per endpoint, with one subscription that carries the
-  monitored items of all plans; a plan that subscribes to a node another
-  plan already monitors reads its current value once. Connecting and each
-  request time out after 10 seconds. gopcua reconnects a lost session and
-  restores or recreates the subscription; meanwhile the plans report the
+* OPC UA: one session per endpoint, security and login, with one
+  subscription that carries the monitored items of all plans; a plan that
+  subscribes to a node another plan already monitors reads its current
+  value once. Connecting and each
+  request time out after 10 seconds. gopcua reconnects a lost session
+  without security and restores or recreates the subscription; DataLink
+  connects a secured one again itself (see
+  [OPC UA Certificates](#opc-ua-certificates)). Meanwhile the plans report the
   lost connection, and once it is back DataLink reads their values again,
   since a restored subscription sends only the changes it missed. gopcua
   notices a server that hangs only when TCP does, so a session with a
@@ -934,7 +954,7 @@ which scheme an interface uses, such as `basic_sc`, and DataLink looks up the
 credential by the AID submodel ID, the interface and the scheme name. The
 binding also names the origin the credential is for, as
 `scheme://host[:port]`. Origins are compared without the default ports 80,
-443 and 1883. If the AID's `base` points elsewhere, DataLink refuses to send
+443, 1883 and 4840. If the AID's `base` points elsewhere, DataLink refuses to send
 the credential and the plan fails. The check runs on the URL of each request,
 which has the origin of `base` (see [Resolving References](#resolving-references)),
 and HTTP redirects are not followed: Go keeps the `Authorization` header on a
@@ -944,9 +964,38 @@ allowlisted host of their own and receive the password.
 Secrets come from environment variables or files in the MVP, and from
 Kubernetes secrets and Vault in milestone 4. They are read when needed, for
 HTTP on each request and for MQTT on each connection attempt, so a corrected
-or rotated secret is used without a restart. They are held only in the
+or rotated secret is used without a restart. OPC UA reads them when it
+creates a session, and gopcua keeps them for its reconnects. They are held
+only in the
 endpoint pool, and never logged, written to the AAS or returned
 by the admin API.
+
+### OPC UA Certificates
+
+A channel with a security policy needs DataLink's application certificate
+and its RSA key (`opcua.certificate` and `key`). The certificate's URI
+subject alternative name is the application URI DataLink sends, and the
+servers must trust the certificate. DataLink does not create one, since a
+certificate that changes with each replica would have to be trusted again
+each time. The files are read at the start.
+
+DataLink gets the server's endpoints over a channel without security, picks
+the one with the AID's policy and mode, and checks its certificate before it
+connects: the certificate must be valid now and be in `opcua.trust`, or be
+issued by a CA in it. Either way it must name the host of the endpoint URL.
+Only certificates that are CAs issue others, so the key of a pinned device
+certificate can not vouch for another server. There is no trust on first
+use and no switch to accept any certificate, since gopcua checks none
+itself. A server that is not trusted fails the plan with an error that names
+its certificate. Servers in containers often put only the container's own
+host name in the certificate they create, as Microsoft's OPC PLC does; such
+a server needs a certificate, or a host name, for the name DataLink
+connects to.
+
+gopcua does not reconnect secured sessions, since its reconnect does not
+repeat the trust check. DataLink closes a lost secured session instead and
+connects again, every 5 seconds while plans subscribe, through the
+endpoints and the trust check; polled reads connect at their next read.
 
 ### AAS Side
 
@@ -1116,9 +1165,12 @@ types DataLink does not read or a variable it can not read. Attributes are
 read 100 at a time, under the servers' limits per request; if they can not
 be read, the nodes come without them.
 
-Browsing goes through the allowlist and connects as the plans do. It uses a
-plan's session to the server if there is one, else a session of its own
-that it closes afterwards, so that browsing leaves no sessions behind. At
+Browsing goes through the allowlist and connects as the plans do, with
+security policy None and an anonymous session. It uses a plan's session
+without security to the server if there is one, else a session of its own
+that it closes afterwards, so that browsing leaves no sessions behind.
+Servers that offer only secured endpoints can not be browsed yet; that
+comes with browsing by a reference to the stored interface. At
 most 4 browses run at once; more get 429. A request has 15 seconds, and
 stopping DataLink ends it. An address outside the allowlist gives 403,
 without the resolved address, an unknown node 404, and a server that can
@@ -1148,7 +1200,7 @@ subscription, or closes the connection while DataLink listens, gives 502.
 DataLink holds at most 16 messages it has not looked at, so a busy broker
 waits rather than fill the memory, and drops those left when the listening
 ends. Brokers that want credentials are not browsed yet; that comes with
-OPC UA security, through a reference to the stored interface.
+browsing by a reference to the stored interface.
 
 `POST /read` takes a model reference to a property of a stored AID and
 reads it once, as a plan would. `POST /dry-run` takes a
@@ -1365,7 +1417,6 @@ content.
 
 * Should DataLink also write its status to the AAS, such as a status
   submodel per AIMC? (from #1)
-* Should OPC UA security policies and certificates be in the MVP? (from #1)
 * gopher-lua can not limit the memory a script allocates, and a library
   function that the time limit can not interrupt keeps one goroutine busy
   until it returns. Is this enough, given that only those who can write AIMC

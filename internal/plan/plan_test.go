@@ -19,6 +19,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/gopcua/opcua/ua"
 )
 
 const aimcID = "urn:studio:test:sm:asset-interfaces:aimc"
@@ -236,6 +237,26 @@ func TestFormSecurityReplacesTheEndpoints(t *testing.T) {
 	}
 }
 
+// opcuaSecurity makes the OPC UA interface's nosec_sc a scheme of the OPC
+// UA binding with the terms, given as pairs.
+func opcuaSecurity(env map[string]any, scheme string, terms ...string) {
+	sc := dig(endpoint(env, "InterfaceOPCUA"), "value", "securityDefinitions", "value", "nosec_sc")
+	set(sc, "scheme", scheme)
+	for i := 0; i < len(terms); i += 2 {
+		set(sc, terms[i], terms[i+1])
+	}
+}
+
+func TestOPCUASecurity(t *testing.T) {
+	plans := edited(t, func(env map[string]any) {
+		opcuaSecurity(env, "uav_channelsec", "uav_securityMode", "uav:signAndEncrypt", "uav_securityPolicy", "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256")
+	})
+	o := plans[3].Sources[0].Device.OPCUA
+	if len(plans[3].Findings) != 0 || o.Policy != ua.SecurityPolicyURIBasic256Sha256 || o.Mode != ua.MessageSecurityModeSignAndEncrypt || o.Login != nil {
+		t.Fatalf("%+v, findings %v", o, plans[3].Findings)
+	}
+}
+
 func TestNoBase(t *testing.T) {
 	// base is optional in AID 1.2, as Studio leaves it out; the hrefs are
 	// then absolute.
@@ -393,7 +414,13 @@ func TestFindings(t *testing.T) {
 		}, "not supported yet"},
 		{"OPC UA security", 3, func(env map[string]any) {
 			set(dig(endpoint(env, "InterfaceOPCUA"), "value", "securityDefinitions", "value", "nosec_sc"), "scheme", "basic")
-		}, "OPC UA security is not supported yet"},
+		}, "security scheme nosec_sc (basic) is not supported for OPC UA"},
+		{"OPC UA login on a signed channel", 3, func(env map[string]any) {
+			opcuaSecurity(env, "uav_authentication", "uav_userIdentityToken", "username")
+		}, "needs a channel with uav_securityMode SignAndEncrypt"},
+		{"OPC UA deprecated policy", 3, func(env map[string]any) {
+			opcuaSecurity(env, "uav_channelsec", "uav_securityMode", "Sign", "uav_securityPolicy", "Basic256")
+		}, "uav_securityPolicy \"Basic256\" is not"},
 		{"Modbus type", 2, func(env map[string]any) {
 			set(forms(env, "InterfaceMODBUS", "current_l1"), "modv_type", "xsd:hexBinary")
 		}, "hexBinary with quantity 2 is not supported"},

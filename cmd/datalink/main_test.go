@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -21,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -425,4 +427,60 @@ func testCertificates(t *testing.T, dir string, hosts ...string) (ca, cert, key 
 		}
 	}
 	return ca, cert, key
+}
+
+func TestOPCUASecurity(t *testing.T) {
+	if s, err := opcuaSecurity(&config.Config{}); err != nil || s.Key != nil || s.Trust != nil {
+		t.Fatalf("nothing configured: %+v, %v", s, err)
+	}
+	dir := t.TempDir()
+	ca, ecCert, ecKey := testCertificates(t, dir)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, typ string, der []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	certificate := func(name string, uris ...*url.URL) string {
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "datalink"}, URIs: uris,
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rsaKey.PublicKey, rsaKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write(name, "CERTIFICATE", der)
+	}
+	key := write("rsa.pem", "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(rsaKey))
+	withURI, withoutURI := certificate("uri.pem", &url.URL{Scheme: "urn", Opaque: "datalink"}), certificate("nouri.pem")
+	notPEM := filepath.Join(dir, "not.pem")
+	if err := os.WriteFile(notPEM, []byte("no certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		certificate, key, trust string
+		want                    string // the error, or "" if read
+	}{
+		{withURI, key, ca, ""},
+		{ecCert, ecKey, "", "must be an RSA key"},
+		{withoutURI, key, "", "needs a URI"},
+		{withURI, ecKey, "", "opcua.certificate and key: "},
+		{withURI, key, notPEM, "has no PEM certificate"},
+		{withURI, key, filepath.Join(dir, "missing.pem"), "opcua.trust: "},
+	}
+	for _, c := range cases {
+		cfg := &config.Config{}
+		cfg.OPCUA.Certificate, cfg.OPCUA.Key, cfg.OPCUA.Trust = c.certificate, c.key, c.trust
+		s, err := opcuaSecurity(cfg)
+		switch {
+		case c.want == "" && (err != nil || s.Key == nil || len(s.Certificate) == 0 || len(s.Trust) != 1):
+			t.Errorf("%s: %+v, %v", c.certificate, s, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s %s %s: %v, want %q", c.certificate, c.key, c.trust, err, c.want)
+		}
+	}
 }

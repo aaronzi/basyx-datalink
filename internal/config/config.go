@@ -85,6 +85,18 @@ type Config struct {
 	Allowlist   []netguard.Entry  `yaml:"allowlist"`
 	Credentials []secrets.Binding `yaml:"credentials"`
 
+	// OPCUA is DataLink's identity toward OPC UA servers and the servers it
+	// trusts, for interfaces whose uav_channelsec asks for a security policy.
+	OPCUA struct {
+		// Certificate and Key are PEM files of DataLink's application
+		// certificate, whose URI SAN is its application URI, and of its RSA
+		// private key.
+		Certificate string `yaml:"certificate"`
+		Key         string `yaml:"key"`
+		// Trust is a PEM file of the server certificates and CAs to trust.
+		Trust string `yaml:"trust"`
+	} `yaml:"opcua"`
+
 	Events struct {
 		Source string `yaml:"source"` // feed, mqtt, amqp, kafka or none
 		Feed   struct {
@@ -224,6 +236,7 @@ func (c *Config) check() error {
 		c.AAS.Origins[i] = secrets.Origin(o)
 	}
 	problems = append(problems, pairProblems("aas.tls", c.AAS.TLS.Certificate, c.AAS.TLS.Key)...)
+	problems = append(problems, pairProblems("opcua", c.OPCUA.Certificate, c.OPCUA.Key)...)
 	if o := c.AAS.Auth.OIDC; o.TokenURL != "" || o.ClientID != "" || o.ClientSecret != (secrets.Secret{}) || o.ClientKey != (secrets.Secret{}) {
 		u, err := url.Parse(o.TokenURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {

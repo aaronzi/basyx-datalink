@@ -243,8 +243,12 @@ func lookup(ref types.IReference, get Getter) (aasutil.Target, types.ISubmodel, 
 	return target, sm, nil
 }
 
-// checkSecurity accepts the schemes DataLink can apply yet.
+// checkSecurity accepts the schemes DataLink can apply yet. OPC UA's are
+// checked as the AID is read.
 func checkSecurity(p *aid.Property) error {
+	if p.OPCUA != nil {
+		return nil
+	}
 	for name, scheme := range p.Security {
 		if scheme != "nosec" && scheme != "basic" {
 			return fmt.Errorf("security scheme %s (%s) is not supported yet", name, scheme)

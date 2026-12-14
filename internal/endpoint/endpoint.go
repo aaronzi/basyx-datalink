@@ -67,7 +67,11 @@ type Pool struct {
 	modbus   map[string]*modbusConn   // by host and unit
 	breakers map[string]*breaker      // of failing HTTP and OPC UA endpoints
 	polls    map[string]*pollGroup    // by request and interval
-	opcua    map[string]*opcuaSession // by endpoint URL
+	opcua    map[string]*opcuaSession // by aid.OPCUA.Key
+
+	// OPCUASecurity is for OPC UA channels with a security policy. Set it
+	// before the pool is used.
+	OPCUASecurity OPCUASecurity
 }
 
 // NewPool creates a pool. aas reads the AAS sources.
@@ -149,7 +153,7 @@ func requestKey(src plan.Source) string {
 		m := d.Modbus
 		return fmt.Sprintf("modbus\x00%s\x00%d\x00%d\x00%d\x00%d\x00%s", m.Host, m.Unit, m.Function, m.Address, m.Quantity, m.Timeout)
 	case d.OPCUA != nil:
-		return "opcua\x00" + d.OPCUA.Endpoint + "\x00" + d.OPCUA.NodeID
+		return "opcua\x00" + d.OPCUA.Key() + "\x00" + d.OPCUA.NodeID
 	default:
 		credential := ""
 		if name := basicScheme(d); name != "" {

@@ -55,3 +55,48 @@ func TestResolveOPCUA(t *testing.T) {
 		}
 	}
 }
+
+func TestOPCUASecurity(t *testing.T) {
+	channel := func(mode, policy string) map[string]string {
+		return map[string]string{"uav_securityMode": mode, "uav_securityPolicy": policy}
+	}
+	login := func(token string) map[string]string { return map[string]string{"uav_userIdentityToken": token} }
+	cases := []struct {
+		name     string
+		security map[string]string
+		terms    map[string]map[string]string
+		want     string // Key's suffix after the endpoint, or the error
+	}{
+		{"nosec", map[string]string{"nosec_sc": "nosec"}, nil, "\x00\x000"},
+		{"channel", map[string]string{"channel_sc": "uav_channelsec"}, map[string]map[string]string{"channel_sc": channel("SignAndEncrypt", "Basic256Sha256")},
+			"\x00http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256\x003"},
+		{"channel in other spellings", map[string]string{"channel_sc": "uav_channelsec"}, map[string]map[string]string{"channel_sc": channel("uav:sign", "http://opcfoundation.org/UA/SecurityPolicy#Aes128_Sha256_RsaOaep")},
+			"\x00http://opcfoundation.org/UA/SecurityPolicy#Aes128_Sha256_RsaOaep\x002"},
+		{"channel None", map[string]string{"channel_sc": "uav_channelsec"}, map[string]map[string]string{"channel_sc": channel("None", "None")}, "\x00\x000"},
+		{"login", map[string]string{"channel_sc": "uav_channelsec", "login_sc": "uav_authentication"},
+			map[string]map[string]string{"channel_sc": channel("SignAndEncrypt", "Aes256_Sha256_RsaPss"), "login_sc": login("UserName")},
+			"\x00http://opcfoundation.org/UA/SecurityPolicy#Aes256_Sha256_RsaPss\x003\x00urn:aid\x00InterfaceOPCUA\x00login_sc"},
+		{"anonymous login", map[string]string{"login_sc": "uav_authentication"}, map[string]map[string]string{"login_sc": login("anonymous")}, "\x00\x000"},
+		{"basic", map[string]string{"basic_sc": "basic"}, nil, "security scheme basic_sc (basic) is not supported for OPC UA"},
+		{"mode None with a policy", map[string]string{"channel_sc": "uav_channelsec"}, map[string]map[string]string{"channel_sc": channel("None", "Basic256Sha256")}, "needs uav_securityPolicy None"},
+		{"unknown mode", map[string]string{"channel_sc": "uav_channelsec"}, map[string]map[string]string{"channel_sc": channel("Encrypt", "Basic256Sha256")}, "uav_securityMode \"Encrypt\""},
+		{"deprecated policy", map[string]string{"channel_sc": "uav_channelsec"}, map[string]map[string]string{"channel_sc": channel("Sign", "Basic128Rsa15")}, "uav_securityPolicy \"Basic128Rsa15\""},
+		{"two channels", map[string]string{"a_sc": "uav_channelsec", "b_sc": "uav_channelsec"}, map[string]map[string]string{"a_sc": channel("Sign", "Basic256Sha256"), "b_sc": channel("Sign", "Basic256Sha256")},
+			"security schemes a_sc and b_sc both set the channel security"},
+		{"login without a channel", map[string]string{"login_sc": "uav_authentication"}, map[string]map[string]string{"login_sc": login("username")}, "needs a channel with uav_securityMode SignAndEncrypt"},
+		{"certificate login", map[string]string{"login_sc": "uav_authentication"}, map[string]map[string]string{"login_sc": login("certificate")}, "the login certificate is not supported yet"},
+		{"unknown login", map[string]string{"login_sc": "uav_authentication"}, map[string]map[string]string{"login_sc": login("")}, "uav_userIdentityToken \"\" is not"},
+	}
+	for _, c := range cases {
+		p := &Property{AIDSubmodelID: "urn:aid", Interface: "InterfaceOPCUA", Base: "opc.tcp://h", Href: "?id=i=2258", Security: c.security, SecurityTerms: c.terms}
+		err := p.resolveOPCUA()
+		switch {
+		case err != nil:
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("%s: %v, want %q", c.name, err, c.want)
+			}
+		case p.OPCUA.Key() != "opc.tcp://h:4840"+c.want:
+			t.Errorf("%s: key %q, want %q", c.name, strings.TrimPrefix(p.OPCUA.Key(), "opc.tcp://h:4840"), c.want)
+		}
+	}
+}
