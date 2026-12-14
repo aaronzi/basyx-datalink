@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -138,6 +139,35 @@ func TestOPCUASecurityConnects(t *testing.T) {
 	}
 	if len(pool.opcua) != 2 {
 		t.Fatalf("%d sessions, want 2", len(pool.opcua))
+	}
+}
+
+// TestOPCUASecurityCA: a server certificate issued by a trusted CA works
+// end to end, whether the server sends it alone or with its chain.
+func TestOPCUASecurityCA(t *testing.T) {
+	year := time.Now().AddDate(1, 0, 0)
+	ca, caKey := testCertificate(t, "ca", true, year, nil, nil)
+	leaf, leafKey := testCertificate(t, "server", false, year, ca, caKey)
+	clientCert, clientKey := testCertificate(t, "datalink", false, year, nil, nil)
+	for name, sent := range map[string][]byte{"alone": leaf.Raw, "with its chain": append(slices.Clone(leaf.Raw), ca.Raw...)} {
+		t.Run(name, func(t *testing.T) {
+			s, host, err := opcuasim.NewLocal(context.Background(),
+				server.Certificate(sent), server.PrivateKey(leafKey),
+				server.EnableSecurity("Basic256Sha256", ua.MessageSecurityModeSignAndEncrypt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			s.Set("Temperature", 21.5)
+			pool := localPool()
+			pool.OPCUASecurity = OPCUASecurity{Certificate: clientCert.Raw, Key: clientKey, Trust: []*x509.Certificate{ca}}
+			t.Cleanup(pool.Close)
+			src := opcuaSource(host, "ns=2;s=Temperature", "number")
+			src.Device.OPCUA.Policy, src.Device.OPCUA.Mode = ua.SecurityPolicyURIBasic256Sha256, ua.MessageSecurityModeSignAndEncrypt
+			if v, err := pool.Read(context.Background(), src); err != nil || v != 21.5 {
+				t.Fatalf("got %v, %v", v, err)
+			}
+		})
 	}
 }
 
