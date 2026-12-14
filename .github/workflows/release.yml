@@ -18,6 +18,10 @@ jobs:
     if: ${{ github.repository == 'eclipse-basyx/basyx-datalink' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # One release at a time, so that the moving tags are pushed in order.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write # keyless signing
@@ -36,12 +40,16 @@ jobs:
             exit 1
           fi
           tags="${IMAGE}:${version}"
-          # A prerelease such as 1.2.0-rc.1 gets only its own tag, and latest
-          # stays on the highest release, also when an older line gets a fix.
+          # A prerelease such as 1.2.0-rc.1 gets only its own tag. 1.2 and
+          # latest go only to the highest release of the line and overall, so
+          # that a fix on an older line or a re-run does not move them back.
           if [[ "${version}" != *-* ]]; then
-            tags+=",${IMAGE}:${version%.*}"
-            highest=$(git ls-remote --tags --refs origin 'v*.*.*' | sed 's|.*refs/tags/||' | grep -Ev -- '-|\+' | sort -V | tail -n 1)
-            if [ "${highest}" = "${GITHUB_REF_NAME}" ]; then
+            minor=${version%.*}
+            stable=$(git ls-remote --tags --refs origin 'v*.*.*' | sed 's|.*refs/tags/||' | grep -Ev -- '-|\+' | sort -V)
+            if [ "$(grep -E "^v${minor//./\\.}\\." <<< "${stable}" | tail -n 1)" = "${GITHUB_REF_NAME}" ]; then
+              tags+=",${IMAGE}:${minor}"
+            fi
+            if [ "$(tail -n 1 <<< "${stable}")" = "${GITHUB_REF_NAME}" ]; then
               tags+=",${IMAGE}:latest"
             fi
           fi

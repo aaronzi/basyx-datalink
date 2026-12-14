@@ -83,8 +83,9 @@ complete configuration.
 ## Image
 
 Each release publishes `eclipsebasyx/datalink` for `linux/amd64`,
-`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `1.2.3`,
-with `1.2` and with `latest`. Prereleases get only their own tag. The image
+`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `1.2.3`.
+The highest release of a line is also tagged `1.2`, and the highest release
+overall `latest`. Prereleases get only their own tag. The image
 runs as a non-root user and takes the configuration file with `-config`:
 
 ```bash
