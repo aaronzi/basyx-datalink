@@ -33,11 +33,15 @@ func TestDefaultPorts(t *testing.T) {
 		"http://h":         "http://h:80/api",
 		"https://H:443":    "https://h/",
 		"mqtt://broker":    "mqtt://broker:1883",
+		"opc.tcp://pm-200": "opc.tcp://PM-200:4840/ua",
 		"http://[::1]:80/": "http://[::1]",
 	} {
 		if Origin(a) != Origin(b) {
 			t.Errorf("%s and %s differ: %s, %s", a, b, Origin(a), Origin(b))
 		}
+	}
+	if CheckOrigin("opc.tcp://pm-200:4841") != nil {
+		t.Error("an OPC UA origin is refused")
 	}
 	if Origin("http://h:8080") == Origin("http://h") {
 		t.Error("another port matches")

@@ -47,15 +47,16 @@ type Node struct {
 // BrowseOPCUA lists the objects and variables below the node, one level
 // deep, at most 1000; truncated says there are more. path is the node's
 // browse path, from which the nodes get theirs; empty if not known. It uses
-// a plan's session to the server if there is one, else a session of its own
-// that it closes, so that browsing adds no sessions to the pool.
+// a plan's session to the server without security if there is one, else a
+// session of its own that it closes, so that browsing adds no sessions to
+// the pool.
 func (p *Pool) BrowseOPCUA(ctx context.Context, server *aid.OPCUA, node, path string) (nodes []Node, truncated bool, err error) {
 	parent, err := ua.ParseNodeID(node)
 	if err != nil {
 		return nil, false, fmt.Errorf("node ID %q: %w", node, err)
 	}
 	p.mu.Lock()
-	s := p.opcua[server.Endpoint]
+	s := p.opcua[server.Key()]
 	p.mu.Unlock()
 	var c *opcua.Client
 	if s != nil {

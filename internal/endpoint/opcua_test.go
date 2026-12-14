@@ -133,7 +133,7 @@ func TestSubscribeOPCUA(t *testing.T) {
 	default:
 	}
 	stopSecond()
-	session := pool.opcua["opc.tcp://"+host]
+	session := pool.opcua[(&aid.OPCUA{Endpoint: "opc.tcp://" + host}).Key()]
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if session.sub != nil || len(session.handlers) != 0 {
@@ -151,7 +151,7 @@ func TestOPCUAIdleClose(t *testing.T) {
 	if _, err := pool.Read(context.Background(), opcuaSource(host, "ns=2;s=X", "number")); err != nil {
 		t.Fatal(err)
 	}
-	session := pool.opcua["opc.tcp://"+host]
+	session := pool.opcua[(&aid.OPCUA{Endpoint: "opc.tcp://" + host}).Key()]
 	waitClosed(t, session)
 	// The next read connects again.
 	if v, err := pool.Read(context.Background(), opcuaSource(host, "ns=2;s=X", "number")); err != nil || v != 1.0 {
@@ -367,7 +367,7 @@ func TestOPCUAItemsFollowPlans(t *testing.T) {
 		}
 		stops = append(stops, stop)
 	}
-	session := pool.opcua["opc.tcp://"+host]
+	session := pool.opcua[(&aid.OPCUA{Endpoint: "opc.tcp://" + host}).Key()]
 	items := func() int {
 		session.mu.Lock()
 		defer session.mu.Unlock()
@@ -404,7 +404,7 @@ func TestOPCUARefresh(t *testing.T) {
 	}
 	defer stop()
 	expect(t, got, 1.0)
-	session := pool.opcua["opc.tcp://"+host]
+	session := pool.opcua[(&aid.OPCUA{Endpoint: "opc.tcp://" + host}).Key()]
 	// Without a loss, a connect reads nothing.
 	session.stateChanged(opcua.Connected)
 	select {
@@ -507,7 +507,7 @@ func TestOPCUASampling(t *testing.T) {
 		}
 		defer stop()
 	}
-	session := pool.opcua["opc.tcp://"+host]
+	session := pool.opcua[(&aid.OPCUA{Endpoint: "opc.tcp://" + host}).Key()]
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	// opcuasim can not modify items, so the first interval stays.
@@ -661,7 +661,7 @@ func TestBrowseSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	session := pool.opcua["opc.tcp://"+host]
+	session := pool.opcua[(&aid.OPCUA{Endpoint: "opc.tcp://" + host}).Key()]
 	if _, _, err := pool.BrowseOPCUA(context.Background(), server, "i=85", ""); err != nil {
 		t.Fatal(err)
 	}

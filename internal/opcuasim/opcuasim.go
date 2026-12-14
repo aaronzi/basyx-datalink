@@ -4,8 +4,9 @@
 
 // Package opcuasim is a minimal OPC UA server for the tests and the demo's
 // simulator: string node IDs in namespace 2 whose values can be set, with
-// change notifications for subscriptions. It accepts only anonymous
-// sessions without security.
+// change notifications for subscriptions. It accepts anonymous sessions
+// without security, and what the options add; gopcua's server takes any
+// user name and password.
 package opcuasim
 
 import (
@@ -28,14 +29,15 @@ type Server struct {
 	ns  *server.NodeNameSpace
 }
 
-// New starts a server at host and port, such as "localhost" and 4840.
-func New(ctx context.Context, host string, port int) (*Server, error) {
-	srv := server.New(
+// New starts a server at host and port, such as "localhost" and 4840, with
+// gopcua's options, such as further security policies.
+func New(ctx context.Context, host string, port int, opts ...server.Option) (*Server, error) {
+	srv := server.New(append([]server.Option{
 		server.EndPoint(host, port),
 		server.EnableSecurity("None", ua.MessageSecurityModeNone),
 		server.EnableAuthMode(ua.UserTokenTypeAnonymous),
 		server.SetLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
-	)
+	}, opts...)...)
 	s := &Server{srv: srv}
 	// Namespace 1 is the server's own, so the variables are in namespace 2,
 	// as in the demo's AID.
@@ -136,7 +138,7 @@ func (s *Server) Close() error {
 // NewLocal serves on a free port of 127.0.0.1, for tests, and gives the
 // server's host:port. gopcua does not tell the port it listens on, so it
 // picks one and tries again if another test took it meanwhile.
-func NewLocal(ctx context.Context) (*Server, string, error) {
+func NewLocal(ctx context.Context, opts ...server.Option) (*Server, string, error) {
 	var err error
 	for range 5 {
 		var l net.Listener
@@ -146,7 +148,7 @@ func NewLocal(ctx context.Context) (*Server, string, error) {
 		port := l.Addr().(*net.TCPAddr).Port
 		_ = l.Close()
 		var s *Server
-		if s, err = New(ctx, "127.0.0.1", port); err == nil {
+		if s, err = New(ctx, "127.0.0.1", port, opts...); err == nil {
 			return s, "127.0.0.1:" + strconv.Itoa(port), nil
 		}
 	}

@@ -72,6 +72,9 @@ type Property struct {
 	// form's if it names any, else the endpoint's, with their scheme (nosec,
 	// basic, bearer, …).
 	Security map[string]string
+	// SecurityTerms gives the binding's terms of each of those schemes by
+	// idShort, such as uav_securityMode.
+	SecurityTerms map[string]map[string]string
 
 	// Endpoint and Definition are the parts of the AID the property was read
 	// from, for fingerprints.
@@ -146,7 +149,7 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		Endpoint:      endpoint,
 		Definition:    top,
 	}
-	if p.Security, err = securityOf(em, form); err != nil {
+	if p.Security, p.SecurityTerms, err = securityOf(em, form); err != nil {
 		return nil, true, err
 	}
 	if p.ContentType == "" {
@@ -340,7 +343,7 @@ func bindingOf(itf types.ISubmodelElement) string {
 // it refers to none EndpointMetadata/security, by name, with their scheme
 // from the endpoint's securityDefinitions. In WoT, a form's security
 // replaces the endpoint's, and security is required.
-func securityOf(endpoint, form []types.ISubmodelElement) (map[string]string, error) {
+func securityOf(endpoint, form []types.ISubmodelElement) (map[string]string, map[string]map[string]string, error) {
 	defs := aasutil.Children(aasutil.Child(endpoint, "", "securityDefinitions"))
 	names := func(list []types.ISubmodelElement) (names []string) {
 		for _, e := range list {
@@ -357,15 +360,21 @@ func securityOf(endpoint, form []types.ISubmodelElement) (map[string]string, err
 		refs = names(aasutil.Children(aasutil.Child(endpoint, "", "security")))
 	}
 	if len(refs) == 0 {
-		return nil, fmt.Errorf("security refers to no security scheme")
+		return nil, nil, fmt.Errorf("security refers to no security scheme")
 	}
-	result := map[string]string{}
+	result, terms := map[string]string{}, map[string]map[string]string{}
 	for _, name := range refs {
 		def := aasutil.Child(defs, "", name)
 		if def == nil {
-			return nil, fmt.Errorf("security scheme %s is not in securityDefinitions", name)
+			return nil, nil, fmt.Errorf("security scheme %s is not in securityDefinitions", name)
 		}
 		result[name] = aasutil.PropertyValue(aasutil.Children(def), "", "scheme")
+		terms[name] = map[string]string{}
+		for _, e := range aasutil.Children(def) {
+			if p, ok := e.(types.IProperty); ok && p.Value() != nil && strings.HasPrefix(aasutil.IDShort(e), "uav_") {
+				terms[name][aasutil.IDShort(e)] = *p.Value()
+			}
+		}
 	}
-	return result, nil
+	return result, terms, nil
 }

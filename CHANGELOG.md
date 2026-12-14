@@ -8,6 +8,15 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* OPC UA interfaces can use security: `uav_channelsec` sets the security
+  mode and policy (`Basic256Sha256`, `Aes128_Sha256_RsaOaep` or
+  `Aes256_Sha256_RsaPss`), and `uav_authentication` with
+  `uav_userIdentityToken` `username` logs in with a credential binding
+  whose origin is `opc.tcp://host:port`. Set DataLink's application
+  certificate and RSA key in `opcua.certificate` and `key`, and the server
+  certificates or CAs to trust in `opcua.trust`. A server certificate must
+  name the host DataLink connects to. A user name login needs
+  `SignAndEncrypt`.
 * `POST /browse` lists the topics of an MQTT broker for an `mqtt://` or
   `tcp://` base: DataLink subscribes the request's `filter` (`#` by
   default) for 5 seconds and lists the topics it got messages on, with the

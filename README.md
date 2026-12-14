@@ -41,8 +41,9 @@ status of the plans (`GET /mappings`), a full discovery on request (`POST
 an MQTT broker (`POST /browse`), one-off reads of AID properties (`POST
 /read`) and dry runs of mappings (`POST /dry-run`), to callers with an
 access token of an OIDC issuer (`admin.oidc`) or a static token. OPC UA
-security follows, tracked in
-[#1](https://github.com/eclipse-basyx/basyx-datalink/issues/1).
+channels can be signed and encrypted with DataLink's application
+certificate (`opcua`), toward servers whose certificates it trusts, and log
+in with a user name.
 
 ## Try It
 
