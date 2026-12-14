@@ -918,10 +918,12 @@ admin:
 		}
 		return "no plan shows the value written to voltage_average"
 	}
-	for deadline := time.Now().Add(10 * time.Second); shows() != ""; time.Sleep(200 * time.Millisecond) {
+	deadline := time.Now().Add(10 * time.Second)
+	for msg := shows(); msg != ""; msg = shows() {
 		if time.Now().After(deadline) {
-			t.Fatal(shows())
+			t.Fatal(msg)
 		}
+		time.Sleep(200 * time.Millisecond)
 	}
 
 	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {
