@@ -89,6 +89,15 @@ func (t Tester) Read(ctx context.Context, ref types.IReference) (any, error) {
 	return t.read(ctx, src)
 }
 
+// Interface resolves the reference of an AID interface, for browsing.
+func (t Tester) Interface(ctx context.Context, ref types.IReference) (*aid.Property, error) {
+	itf, err := plan.InterfaceOf(ref, discovery.Getter(ctx, t.AAS))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrUnresolved, err)
+	}
+	return itf, nil
+}
+
 // DryRun reads the sources of the mapping configuration once each,
 // evaluates it as a plan would, and gives what it would write.
 func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement) Result {

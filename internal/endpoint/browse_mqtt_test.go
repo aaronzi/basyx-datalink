@@ -56,7 +56,7 @@ func TestBrowseMQTT(t *testing.T) {
 		b.Publish("/plant/temp", "1") // outside the filter, but this broker sends what it is told
 		b.Publish("dev:1/x", "1")
 	}()
-	topics, truncated, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "pm200/#")
+	topics, truncated, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "pm200/#", &aid.Property{})
 	if err != nil || truncated {
 		t.Fatal(err, truncated)
 	}
@@ -103,7 +103,7 @@ func TestBrowseMQTT(t *testing.T) {
 			b.Publish(fmt.Sprintf("t/%d", i), "1")
 		}
 	}()
-	if topics, truncated, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#"); err != nil || !truncated || len(topics) != 2 {
+	if topics, truncated, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#", &aid.Property{}); err != nil || !truncated || len(topics) != 2 {
 		t.Errorf("%d topics, truncated %t, %v", len(topics), truncated, err)
 	}
 }
@@ -114,11 +114,11 @@ func TestBrowseMQTTRefused(t *testing.T) {
 
 	b := mqtttest.New(t, "secret/#")
 	pool := NewPool(local, secrets.Store{}, aasclient.Repository{}, quiet)
-	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "secret/#"); err == nil || !strings.Contains(err.Error(), "subscribe") {
+	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "secret/#", &aid.Property{}); err == nil || !strings.Contains(err.Error(), "subscribe") {
 		t.Errorf("refused subscription: %v", err)
 	}
 	b.RequirePassword("p")
-	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#"); err == nil || !strings.Contains(err.Error(), "0x86") {
+	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#", &aid.Property{}); err == nil || !strings.Contains(err.Error(), "0x86") {
 		t.Errorf("refused connection: %v", err)
 	}
 	// A broker that hangs up while browsing listens is an error, not an
@@ -129,11 +129,11 @@ func TestBrowseMQTTRefused(t *testing.T) {
 		b.Drop()
 	}()
 	start := time.Now()
-	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#"); err == nil || time.Since(start) > 2*time.Second {
+	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#", &aid.Property{}); err == nil || time.Since(start) > 2*time.Second {
 		t.Errorf("hung up: %v after %s", err, time.Since(start))
 	}
 	outside := NewPool(netguard.New(nil), secrets.Store{}, aasclient.Repository{}, quiet)
-	if _, _, err := outside.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#"); !errors.Is(err, netguard.ErrDenied) {
+	if _, _, err := outside.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#", &aid.Property{}); !errors.Is(err, netguard.ErrDenied) {
 		t.Errorf("outside the allowlist: %v", err)
 	}
 }
@@ -164,7 +164,7 @@ func TestBrowseMQTTFlood(t *testing.T) {
 		}
 	}()
 	start := time.Now()
-	topics, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#")
+	topics, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#", &aid.Property{})
 	took := time.Since(start)
 	close(stop)
 	n := <-sent
@@ -173,5 +173,36 @@ func TestBrowseMQTTFlood(t *testing.T) {
 	}
 	if took > mqttListen+time.Second {
 		t.Errorf("took %s after %d messages", took, n)
+	}
+}
+
+// TestBrowseMQTTLogin: a browse sends the credential bound to the
+// interface's basic scheme, only toward the binding's origin.
+func TestBrowseMQTTLogin(t *testing.T) {
+	mqttListen = 200 * time.Millisecond
+	t.Cleanup(func() { mqttListen = 5 * time.Second })
+	b, other := mqtttest.New(t, ""), mqtttest.New(t, "")
+	b.RequireLogin("datalink", "secret")
+	t.Setenv("BROKER_USER", "datalink")
+	t.Setenv("BROKER_PASSWORD", "secret")
+	store := secrets.Store{{AID: "urn:aid", Interface: "InterfaceMQTT", Scheme: "basic_sc", Origin: "mqtt://" + b.Addr,
+		Username: secrets.Secret{Env: "BROKER_USER"}, Password: secrets.Secret{Env: "BROKER_PASSWORD"}}}
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), store, aasclient.Repository{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	itf := &aid.Property{AIDSubmodelID: "urn:aid", Interface: "InterfaceMQTT", Security: map[string]string{"basic_sc": "basic"}}
+	go func() {
+		<-b.Subscribed
+		b.Publish("pm200/power", "1830.5")
+	}()
+	if topics, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#", itf); err != nil || len(topics) != 1 {
+		t.Fatalf("with the credential: %+v, %v", topics, err)
+	}
+	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: b.Addr}, "#", &aid.Property{}); err == nil {
+		t.Error("the broker took a browse without the credential")
+	}
+	// A broker that takes anyone does not get the credential bound to another.
+	if _, _, err := pool.BrowseMQTT(context.Background(), &url.URL{Scheme: "mqtt", Host: other.Addr}, "#", itf); err == nil ||
+		!strings.Contains(err.Error(), "is bound to") || other.Connects() != 0 {
+		t.Errorf("another broker: %v, %d connects", err, other.Connects())
 	}
 }

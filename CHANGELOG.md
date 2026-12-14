@@ -8,6 +8,12 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* `POST /browse` also takes `interface`, a model reference to an interface
+  of a stored AID, instead of `base`. DataLink then browses with the
+  interface's base and security: secured OPC UA servers with
+  `uav_channelsec` and `uav_authentication`, and MQTT brokers with the
+  credential bound to the interface's `basic` scheme. A reference that
+  DataLink can not resolve gives 422. The admin API is now 0.5.0.
 * OPC UA interfaces can use security: `uav_channelsec` sets the security
   mode and policy (`Basic256Sha256`, `Aes128_Sha256_RsaOaep` or
   `Aes256_Sha256_RsaPss`), and `uav_authentication` with
@@ -20,8 +26,7 @@ SPDX-License-Identifier: MIT
 * `POST /browse` lists the topics of an MQTT broker for an `mqtt://` or
   `tcp://` base: DataLink subscribes the request's `filter` (`#` by
   default) for 5 seconds and lists the topics it got messages on, with the
-  type and content type their payloads suggest. Brokers that want
-  credentials are not browsed yet. The admin API is now 0.4.0.
+  type and content type their payloads suggest. The admin API is now 0.4.0.
 * Answers of `POST /browse`, `/read` and `/dry-run` no longer contain the
   address a device name resolved to or the DNS server asked, also when the
   device refuses the connection or the name does not resolve.

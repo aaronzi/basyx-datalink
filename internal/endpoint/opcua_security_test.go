@@ -285,3 +285,64 @@ func TestOPCUATrusted(t *testing.T) {
 		t.Error("a certificate issued by a pinned device certificate is trusted")
 	}
 }
+
+// TestBrowseSecuredOPCUA: browsing connects with the interface's security
+// and login, and uses a plan's session with the same.
+func TestBrowseSecuredOPCUA(t *testing.T) {
+	year := time.Now().AddDate(1, 0, 0)
+	serverCert, serverKey := testCertificate(t, "server", false, year, nil, nil)
+	clientCert, clientKey := testCertificate(t, "datalink", false, year, nil, nil)
+	s, host := securedServer(t, serverCert, serverKey)
+	s.Set("Temperature", 21.5)
+	t.Setenv("OPCUA_USER", "operator")
+	t.Setenv("OPCUA_PASSWORD", "secret")
+	pool := localPool()
+	pool.OPCUASecurity = OPCUASecurity{Certificate: clientCert.Raw, Key: clientKey, Trust: []*x509.Certificate{serverCert}}
+	pool.secrets = secrets.Store{{AID: "urn:aid", Interface: "InterfaceOPCUA", Scheme: "login_sc", Origin: "opc.tcp://" + host,
+		Username: secrets.Secret{Env: "OPCUA_USER"}, Password: secrets.Secret{Env: "OPCUA_PASSWORD"}}}
+	t.Cleanup(pool.Close)
+	server, err := aid.OPCUAServer("opc.tcp://" + host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Policy, server.Mode = ua.SecurityPolicyURIBasic256Sha256, ua.MessageSecurityModeSignAndEncrypt
+	server.Login = &aid.Login{AID: "urn:aid", Interface: "InterfaceOPCUA", Scheme: "login_sc"}
+	browse := func() {
+		t.Helper()
+		nodes, _, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;i=85", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range nodes {
+			if n.NodeID == "ns=2;s=Temperature" {
+				return
+			}
+		}
+		t.Fatalf("no Temperature in %+v", nodes)
+	}
+	browse()
+	if len(pool.opcua) != 0 {
+		t.Fatalf("browsing left %d sessions", len(pool.opcua))
+	}
+	// The browse logs in and checks the server's certificate.
+	store, trusted := pool.secrets, pool.OPCUASecurity
+	pool.secrets = nil
+	if _, _, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;i=85", ""); err == nil || !strings.Contains(err.Error(), "no credential is bound") {
+		t.Errorf("without the credential: %v", err)
+	}
+	pool.secrets = store
+	other, _ := testCertificate(t, "other", false, year, nil, nil)
+	pool.OPCUASecurity.Trust = []*x509.Certificate{other}
+	if _, _, err := pool.BrowseOPCUA(context.Background(), server, "ns=2;i=85", ""); err == nil || !strings.Contains(err.Error(), "is not trusted") {
+		t.Errorf("untrusted server: %v", err)
+	}
+	pool.OPCUASecurity = trusted
+	src := opcuaSource(host, "ns=2;s=Temperature", "number")
+	src.Device.OPCUA = &aid.OPCUA{Endpoint: server.Endpoint, Host: server.Host, NodeID: "ns=2;s=Temperature", Policy: server.Policy, Mode: server.Mode, Login: server.Login}
+	if _, err := pool.Read(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	// Without the credential only the plan's session, logged in already, works.
+	pool.secrets = nil
+	browse()
+}

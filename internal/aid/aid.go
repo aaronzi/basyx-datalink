@@ -305,6 +305,63 @@ func baseURL(base string, schemes ...string) (*url.URL, error) {
 	return nil, fmt.Errorf("base %q: the scheme %s is not supported yet for this binding", base, u.Scheme)
 }
 
+// InterfaceAt reads the interface the target points to, for browsing: its
+// binding, base and the security of its EndpointMetadata. For OPC UA, OPCUA
+// names the server with that security. It gives ok false if the target is not an AID interface, and an error if it
+// is one but can not be browsed.
+func InterfaceAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, ok bool, err error) {
+	if !IsAID(submodel) {
+		return nil, false, nil
+	}
+	itf, ancestors, err := target.Resolve(submodel)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(ancestors) != 0 || aasutil.SemanticID(itf) != interfaceID {
+		return nil, false, nil
+	}
+	if aasutil.SemanticID(submodel) != semanticID12 {
+		return nil, true, fmt.Errorf("AID %s is not of version 1.2", submodel.ID())
+	}
+	endpoint := aasutil.Child(aasutil.Children(itf), endpointID, "EndpointMetadata")
+	if endpoint == nil {
+		return nil, true, fmt.Errorf("interface %s has no EndpointMetadata", aasutil.IDShort(itf))
+	}
+	em := aasutil.Children(endpoint)
+	p = &Property{
+		AIDSubmodelID: submodel.ID(),
+		Interface:     aasutil.IDShort(itf),
+		Binding:       bindingOf(itf),
+		Base:          aasutil.PropertyValue(em, "", "base"),
+		Endpoint:      endpoint,
+	}
+	if p.Base == "" {
+		// Unlike for a property, there is no form whose href could name it.
+		return nil, true, fmt.Errorf("interface %s has no base in its EndpointMetadata", p.Interface)
+	}
+	if p.Security, p.SecurityTerms, err = securityOf(em, nil); err != nil {
+		return nil, true, err
+	}
+	switch p.Binding {
+	case BindingOPCUA:
+		server, err := OPCUAServer(p.Base)
+		if err != nil {
+			return nil, true, err
+		}
+		if err := p.opcuaSecurity(server); err != nil {
+			return nil, true, err
+		}
+		p.OPCUA = server
+	case BindingMQTT:
+		if _, err := MQTTBroker(p.Base); err != nil {
+			return nil, true, err
+		}
+	default:
+		return nil, true, fmt.Errorf("interfaces with the %s binding can not be browsed", p.Binding)
+	}
+	return p, true, nil
+}
+
 func isNamed(e types.ISubmodelElement, semanticID, idShort string) bool {
 	return aasutil.SemanticID(e) == semanticID || aasutil.IDShort(e) == idShort
 }

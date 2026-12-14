@@ -22,6 +22,8 @@ import (
 
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 )
 
 // mqttListen is how long browsing an MQTT broker listens. A variable for
@@ -41,12 +43,16 @@ type Topic struct {
 	ContentType string `json:"contentType,omitempty"` // for the form, if not JSON, DataLink's default
 }
 
-// BrowseMQTT subscribes the filter on the broker without credentials,
-// listens for a few seconds and lists the topics of the messages it got,
+// BrowseMQTT subscribes the filter on the broker, with the credential bound
+// to the interface's basic scheme if it has one, listens for a few seconds and lists the topics of the messages it got,
 // retained ones included, by name, at most 1000; truncated says there were
 // more, or longer ones. Topics that publish nothing meanwhile are missing.
 // A broker that closes the connection meanwhile gives an error.
-func (p *Pool) BrowseMQTT(ctx context.Context, broker *url.URL, filter string) (topics []Topic, truncated bool, err error) {
+func (p *Pool) BrowseMQTT(ctx context.Context, broker *url.URL, filter string, itf *aid.Property) (topics []Topic, truncated bool, err error) {
+	user, password, _, err := p.credential(itf, broker.String())
+	if err != nil {
+		return nil, false, err
+	}
 	conn, err := p.guard.DialContext(ctx, "tcp", broker.Host)
 	if err != nil {
 		return nil, false, err
@@ -99,6 +105,7 @@ func (p *Pool) BrowseMQTT(ctx context.Context, broker *url.URL, filter string) (
 	size, queue := uint32(maxPacket), browseQueue
 	// paho gives a refused connection or subscription as an error with its reason code.
 	if _, err := c.Connect(ctx, &paho.Connect{ClientID: "datalink-browse-" + hex.EncodeToString(id), CleanStart: true, KeepAlive: 30,
+		Username: user, UsernameFlag: user != "", Password: []byte(password), PasswordFlag: password != "",
 		Properties: &paho.ConnectProperties{MaximumPacketSize: &size, ReceiveMaximum: &queue}}); err != nil {
 		_ = conn.Close()
 		return nil, false, err

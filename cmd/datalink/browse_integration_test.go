@@ -23,6 +23,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
@@ -78,7 +79,7 @@ func TestBrowseMQTTBroker(t *testing.T) {
 			}
 		}
 	}()
-	topics, truncated, err := pool.BrowseMQTT(ctx, broker, "pm200/#")
+	topics, truncated, err := pool.BrowseMQTT(ctx, broker, "pm200/#", &aid.Property{})
 	close(stop)
 	<-stopped
 	if err != nil || truncated {

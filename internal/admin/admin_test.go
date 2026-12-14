@@ -40,6 +40,7 @@ type fakeBrowser struct {
 	node, path string
 	broker     *url.URL
 	filter     string
+	itf        *aid.Property
 	err        error
 	empty      bool
 	wait       chan struct{} // if set, browses wait for it
@@ -59,8 +60,8 @@ func (f *fakeBrowser) BrowseOPCUA(_ context.Context, server *aid.OPCUA, node, pa
 	return []endpoint.Node{{NodeID: "ns=2;s=T", NodeClass: "Variable", Type: "number"}}, true, nil
 }
 
-func (f *fakeBrowser) BrowseMQTT(_ context.Context, broker *url.URL, filter string) ([]endpoint.Topic, bool, error) {
-	f.broker, f.filter = broker, filter
+func (f *fakeBrowser) BrowseMQTT(_ context.Context, broker *url.URL, filter string, itf *aid.Property) ([]endpoint.Topic, bool, error) {
+	f.broker, f.filter, f.itf = broker, filter, itf
 	if f.err != nil || f.empty {
 		return []endpoint.Topic{}, false, f.err
 	}
@@ -74,7 +75,13 @@ type fakeTester struct {
 	value   any
 	err     error
 	result  dryrun.Result
+	itf     *aid.Property
 	wait    chan struct{} // if set, calls wait for it
+}
+
+func (f *fakeTester) Interface(_ context.Context, ref types.IReference) (*aid.Property, error) {
+	f.ref = ref
+	return f.itf, f.err
 }
 
 func (f *fakeTester) Read(_ context.Context, ref types.IReference) (any, error) {
@@ -424,8 +431,8 @@ func TestBrowseMQTT(t *testing.T) {
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"nodes":[],"topics":[{"topic":"pm200/power","href":"/pm200/power","type":"number"}],"truncated":false}` {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
-	if f.broker.Host != "broker.local:1883" || f.filter != "#" {
-		t.Errorf("browsed %v %q", f.broker, f.filter)
+	if f.broker.Host != "broker.local:1883" || f.filter != "#" || len(f.itf.Security) != 0 {
+		t.Errorf("browsed %v %q %+v", f.broker, f.filter, f.itf)
 	}
 	call(h, "Bearer "+token, `{"base": "tcp://broker.local:1884", "filter": "pm200/+/power"}`)
 	if f.broker.Host != "broker.local:1884" || f.filter != "pm200/+/power" {
@@ -456,6 +463,56 @@ func TestBrowseMQTT(t *testing.T) {
 		w := call(h, "Bearer "+token, c.body)
 		if w.Code != c.status || strings.Contains(w.Body.String(), "10.1.2.3") {
 			t.Errorf("%s: %d %s, want %d", c.name, w.Code, w.Body, c.status)
+		}
+	}
+}
+
+const interfaceBody = `{"interface": {"type": "ModelReference", "keys": [{"type": "Submodel", "value": "urn:aid"}, {"type": "SubmodelElementCollection", "value": "InterfaceMQTT"}]}%s}`
+
+// TestBrowseInterface: a stored interface is browsed with its base,
+// security and credential.
+func TestBrowseInterface(t *testing.T) {
+	b, tester := &fakeBrowser{}, &fakeTester{}
+	h := serve(b, tester)
+	tester.itf = &aid.Property{AIDSubmodelID: "urn:aid", Interface: "InterfaceMQTT", Binding: aid.BindingMQTT, Base: "mqtt://broker.local:1884",
+		Security: map[string]string{"basic_sc": "basic"}}
+	w := call(h, "Bearer "+token, fmt.Sprintf(interfaceBody, `, "filter": "pm200/#"`))
+	if w.Code != http.StatusOK || b.broker.Host != "broker.local:1884" || b.filter != "pm200/#" || b.itf != tester.itf {
+		t.Fatalf("%d %s: browsed %v %q %+v", w.Code, w.Body, b.broker, b.filter, b.itf)
+	}
+	if keys := tester.ref.Keys(); len(keys) != 2 || keys[1].Value() != "InterfaceMQTT" {
+		t.Errorf("resolved %+v", keys)
+	}
+	if call(h, "Bearer "+token, fmt.Sprintf(interfaceBody, "")); b.filter != "#" {
+		t.Errorf("default filter %q", b.filter)
+	}
+	if w := call(h, "Bearer "+token, fmt.Sprintf(interfaceBody, `, "node": "i=85"`)); w.Code != http.StatusBadRequest {
+		t.Errorf("node for MQTT: %d %s", w.Code, w.Body)
+	}
+	server := &aid.OPCUA{Endpoint: "opc.tcp://h:4840", Host: "h:4840", Policy: "p", Mode: 3, Login: &aid.Login{AID: "urn:aid", Interface: "InterfaceOPCUA", Scheme: "login_sc"}}
+	tester.itf = &aid.Property{Binding: aid.BindingOPCUA, Base: "opc.tcp://h", OPCUA: server}
+	if w := call(h, "Bearer "+token, fmt.Sprintf(interfaceBody, `, "node": "ns=2;s=D"`)); w.Code != http.StatusOK || b.server != server || b.node != "ns=2;s=D" {
+		t.Errorf("OPC UA: %d %s, browsed %+v %q", w.Code, w.Body, b.server, b.node)
+	}
+	for _, c := range []struct {
+		name, body string
+		err        error
+		status     int
+		resolved   bool // whether the AAS is read before the answer
+	}{
+		{"interface and base", fmt.Sprintf(interfaceBody, `, "base": "mqtt://b"`), nil, http.StatusBadRequest, false},
+		{"neither", `{"node": "i=85"}`, nil, http.StatusBadRequest, false},
+		{"no reference", `{"interface": "urn:aid"}`, nil, http.StatusBadRequest, false},
+		{"bad node", fmt.Sprintf(interfaceBody, `, "node": "ns=x"`), nil, http.StatusBadRequest, false},
+		{"bad filter", fmt.Sprintf(interfaceBody, `, "filter": "$share/g/#"`), nil, http.StatusBadRequest, false},
+		{"bad browsePath", fmt.Sprintf(interfaceBody, `, "node": "i=85", "browsePath": "Objects"`), nil, http.StatusBadRequest, false},
+		{"filter for OPC UA", fmt.Sprintf(interfaceBody, `, "filter": "#"`), nil, http.StatusBadRequest, true},
+		{"unresolved", fmt.Sprintf(interfaceBody, ""), fmt.Errorf("%w: no AID interface", dryrun.ErrUnresolved), http.StatusUnprocessableEntity, true},
+	} {
+		tester.err, tester.ref, b.server = c.err, nil, nil
+		w := call(h, "Bearer "+token, c.body)
+		if w.Code != c.status || b.server != nil || (tester.ref != nil) != c.resolved {
+			t.Errorf("%s: %d %s, want %d, browsed %+v, resolved %v", c.name, w.Code, w.Body, c.status, b.server, tester.ref != nil)
 		}
 	}
 }

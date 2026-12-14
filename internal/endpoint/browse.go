@@ -41,13 +41,13 @@ type Node struct {
 	DataType    string `json:"dataType,omitempty"`   // of a variable, such as Double
 	Type        string `json:"type,omitempty"`       // the AID type of a readable variable whose values DataLink reads
 	Readable    *bool  `json:"readable,omitempty"`   // a variable's current value can be read
-	Writable    *bool  `json:"writable,omitempty"`   // and written, for the anonymous session
+	Writable    *bool  `json:"writable,omitempty"`   // and written, for the browse's session
 }
 
 // BrowseOPCUA lists the objects and variables below the node, one level
 // deep, at most 1000; truncated says there are more. path is the node's
 // browse path, from which the nodes get theirs; empty if not known. It uses
-// a plan's session to the server without security if there is one, else a
+// a plan's session with the server's security and login if there is one, else a
 // session of its own that it closes, so that browsing adds no sessions to
 // the pool.
 func (p *Pool) BrowseOPCUA(ctx context.Context, server *aid.OPCUA, node, path string) (nodes []Node, truncated bool, err error) {
