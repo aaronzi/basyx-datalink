@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Releases publish a signed image `eclipsebasyx/datalink` for amd64, arm64
+  and arm/v7, with an SBOM and build provenance. The README says how to
+  verify it.
 * The admin API logs each request it refuses, at info level, with the
   route, status and reason, and for a missing role the roles the
   token has. A token whose roles do not match DataLink's role names now
