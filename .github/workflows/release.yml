@@ -36,9 +36,14 @@ jobs:
             exit 1
           fi
           tags="${IMAGE}:${version}"
-          # A prerelease such as 1.2.0-rc.1 gets only its own tag.
+          # A prerelease such as 1.2.0-rc.1 gets only its own tag, and latest
+          # stays on the highest release, also when an older line gets a fix.
           if [[ "${version}" != *-* ]]; then
-            tags+=",${IMAGE}:${version%.*},${IMAGE}:latest"
+            tags+=",${IMAGE}:${version%.*}"
+            highest=$(git ls-remote --tags --refs origin 'v*.*.*' | sed 's|.*refs/tags/||' | grep -Ev -- '-|\+' | sort -V | tail -n 1)
+            if [ "${highest}" = "${GITHUB_REF_NAME}" ]; then
+              tags+=",${IMAGE}:latest"
+            fi
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
           echo "tags=${tags}" >> "${GITHUB_OUTPUT}"
