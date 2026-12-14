@@ -895,27 +895,33 @@ admin:
 	st.forbid.Store(false)
 	voltage.Store(233)
 	average("233")
-	if sink := failing(); sink != "" {
-		t.Errorf("still failing at %s after a write", sink)
+	// The writer records a write once BaSyx Go answered, a moment after
+	// BaSyx Go stored it, so the status may lag the value just read.
+	// shows gives what is wrong with the status, or "" once it shows the
+	// voltage the device sent and the average that BaSyx Go took.
+	shows := func() string {
+		if sink := failing(); sink != "" {
+			return "still failing at " + sink + " after a write"
+		}
+		for _, m := range mappings() {
+			sink, ok := m.SinkValues["voltage_average"]
+			if !ok {
+				continue
+			}
+			if source := m.SourceValues["voltage_l1"]; fmt.Sprint(source.Value) != "233" || source.At.IsZero() {
+				return fmt.Sprintf("source value %+v", source)
+			}
+			if sink.Value != "233" || sink.At.IsZero() {
+				return fmt.Sprintf("sink value %+v", sink)
+			}
+			return ""
+		}
+		return "no plan shows the value written to voltage_average"
 	}
-	// The status shows the voltage the device sent and the average that
-	// BaSyx Go took.
-	var shown bool
-	for _, m := range mappings() {
-		sink, ok := m.SinkValues["voltage_average"]
-		if !ok {
-			continue
+	for deadline := time.Now().Add(10 * time.Second); shows() != ""; time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal(shows())
 		}
-		shown = true
-		if source := m.SourceValues["voltage_l1"]; fmt.Sprint(source.Value) != "233" || source.At.IsZero() {
-			t.Errorf("source value %+v", source)
-		}
-		if sink.Value != "233" || sink.At.IsZero() {
-			t.Errorf("sink value %+v", sink)
-		}
-	}
-	if !shown {
-		t.Errorf("no plan shows the value written to voltage_average: %+v", mappings())
 	}
 
 	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {
