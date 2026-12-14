@@ -287,12 +287,14 @@ func roles(claims map[string]any, claim string) []string {
 }
 
 // require serves next to callers with the role. Refusals are logged with
-// the reason, never the token, so that a wrong role mapping at the identity
-// provider shows in DataLink's log and not only at the caller.
+// the route and the reason, never the token, so that a wrong role mapping at
+// the identity provider shows in DataLink's log and not only at the caller.
+// The route is the pattern, not the path, and errors are cut, so that a
+// caller without a token can not write long lines into the log.
 func (a API) require(role string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		refuse := func(status int, message string, attrs ...any) {
-			a.Log.Info("admin API request refused", append([]any{"method", r.Method, "path", r.URL.Path, "status", status, "reason", message}, attrs...)...)
+			a.Log.Info("admin API request refused", append([]any{"route", r.Pattern, "status", status, "reason", message}, attrs...)...)
 			fail(w, status, message)
 		}
 		// The scheme is case-insensitive (RFC 9110, section 11.1).
@@ -309,7 +311,7 @@ func (a API) require(role string, next http.Handler) http.Handler {
 			return
 		case err != nil:
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-			refuse(http.StatusUnauthorized, "the bearer token is not valid", "error", err)
+			refuse(http.StatusUnauthorized, "the bearer token is not valid", "error", cut(err.Error(), 256))
 			return
 		}
 		if slices.Contains(got, role) {
@@ -319,4 +321,12 @@ func (a API) require(role string, next http.Handler) http.Handler {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
 		refuse(http.StatusForbidden, "the role "+role+" is required", "roles", got)
 	})
+}
+
+// cut shortens s to at most n bytes.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
