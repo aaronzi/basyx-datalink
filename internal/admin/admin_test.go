@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -311,6 +312,22 @@ func TestOpenAPI(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(w.Body.Bytes(), &doc); w.Code != http.StatusOK || err != nil {
 		t.Fatalf("%d %v", w.Code, err)
+	}
+	// The whole document parses, which fails on a key given twice, and each
+	// $ref names a component that exists.
+	var all map[string]any
+	if err := yaml.Unmarshal(w.Body.Bytes(), &all); err != nil {
+		t.Fatal(err)
+	}
+	components := all["components"].(map[string]any)
+	refs := regexp.MustCompile(`\$ref: ['"]#/components/(\w+)/(\w+)['"]`).FindAllStringSubmatch(w.Body.String(), -1)
+	for _, ref := range refs {
+		if kind, ok := components[ref[1]].(map[string]any); !ok || kind[ref[2]] == nil {
+			t.Errorf("$ref to the missing component %s/%s", ref[1], ref[2])
+		}
+	}
+	if len(refs) < 20 {
+		t.Errorf("only %d $refs found", len(refs))
 	}
 	// Each route of the handler is described.
 	for path, method := range map[string]string{"/healthz": "get", "/readyz": "get", "/mappings": "get", "/mappings/{id}": "get", "/reload": "post", "/browse": "post", "/read": "post", "/dry-run": "post"} {

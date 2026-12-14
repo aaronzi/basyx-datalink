@@ -461,20 +461,21 @@ components:
         sourceValues:
           type: object
           additionalProperties:
-            $ref: "#/components/schemas/Value"
+            $ref: '#/components/schemas/LastValue'
           description: >-
             The last value of each source that has one, by SourceId, as
             DataLink decoded it. A failing source keeps its last value; the
-            plan is then degraded. A float that JSON can not carry comes as
-            text: "NaN", "+Inf" or "-Inf".
+            plan is then degraded. A value with a float that JSON can not
+            carry, alone or in a list, comes as text, such as "NaN", "+Inf"
+            or "[1 NaN]".
         sinkValues:
           type: object
           additionalProperties:
-            $ref: "#/components/schemas/Value"
+            $ref: '#/components/schemas/LastValue'
           description: >-
             The last value written to each sink, by SinkId, in the lexical
             form the AAS got. A value the server refused is not listed.
-    Value:
+    LastValue:
       type: object
       required: [value, at]
       properties:
