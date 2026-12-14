@@ -97,16 +97,17 @@ type Value struct {
 // Status gives the runner's state.
 func (r *Runner) Status() Status {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	st := r.status
-	st.SourceValues = make(map[string]Value, len(r.status.SourceValues))
-	for id, v := range r.status.SourceValues {
-		// JSON has no NaN or infinity, which a device can send as a float
-		// without a type in the AID; one of them would fail the whole answer.
+	st.SourceValues = maps.Clone(st.SourceValues)
+	r.mu.Unlock()
+	// Outside the lock, which the sources need to deliver. JSON has no NaN
+	// or infinity, which a device can send as a float without a type in the
+	// AID; one of them would fail the whole answer.
+	for id, v := range st.SourceValues {
 		if _, err := json.Marshal(v.Value); err != nil {
 			v.Value = fmt.Sprint(v.Value)
+			st.SourceValues[id] = v
 		}
-		st.SourceValues[id] = v
 	}
 	return st
 }
