@@ -80,6 +80,29 @@ Its OpenAPI description is at `http://localhost:18081/openapi.yaml`.
 [examples/pm-200/datalink.yaml](examples/pm-200/datalink.yaml) is a
 complete configuration.
 
+## Image
+
+Each release publishes `eclipsebasyx/datalink` for `linux/amd64`,
+`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `1.2.3`,
+with `1.2` and with `latest`. Prereleases get only their own tag. The image
+runs as a non-root user and takes the configuration file with `-config`:
+
+```bash
+docker run -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:1.2.3 -config /etc/datalink/datalink.yaml
+```
+
+The image is signed keyless with cosign by the release workflow of its tag:
+
+```bash
+cosign verify eclipsebasyx/datalink:1.2.3 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v1.2.3
+```
+
+Its SBOM and build provenance are attached as attestations:
+
+```bash
+docker buildx imagetools inspect eclipsebasyx/datalink:1.2.3 --format '{{ json .SBOM }}'
+```
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities as described in
