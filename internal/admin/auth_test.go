@@ -5,6 +5,7 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -14,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -194,6 +196,50 @@ func TestOIDC(t *testing.T) {
 	// One fetch: the forged token came within refetch of it.
 	if n, f := is.discovery.Load(), is.fetches.Load(); n != 1 || f != 1 {
 		t.Errorf("%d discoveries, %d fetches", n, f)
+	}
+}
+
+// TestRefusalsLogged: each refusal is logged with its reason, the route and,
+// for a missing role, the roles the token has; the token never is, and what
+// the caller sends does not make the line long.
+func TestRefusalsLogged(t *testing.T) {
+	is := newIssuer(t)
+	var buf bytes.Buffer
+	h := API{Auth: is.auth(), Plans: func() []runtime.Status { return nil }, Log: slog.New(slog.NewTextHandler(&buf, nil))}.Handler()
+	operator := is.token(t, "RS256", viewer(Operator, "viewer"))
+	expired := is.token(t, "RS256", map[string]any{"exp": time.Now().Add(-time.Minute).Unix(), "realm_access": viewer(Viewer)["realm_access"]})
+	for _, c := range []struct {
+		name, token string
+		want        []string
+	}{
+		{"no token", "", []string{"status=401", `reason="a bearer token is required"`}},
+		{"expired", expired, []string{"status=401", `reason="the bearer token is not valid"`, "expired"}},
+		{"other role", operator, []string{"status=403", `reason="the role ` + Viewer + ` is required"`, `roles="[` + Operator + ` viewer]"`}},
+	} {
+		buf.Reset()
+		get(h, "/mappings", c.token)
+		line := buf.String()
+		for _, want := range append(c.want, `msg="admin API request refused"`, `route="GET /mappings"`) {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: %q lacks %q", c.name, line, want)
+			}
+		}
+		if c.token != "" && strings.Contains(line, c.token) {
+			t.Errorf("%s: the token is logged", c.name)
+		}
+	}
+	// A long path and a long algorithm name in the token's header.
+	long := strings.Repeat("a", 100000)
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"` + long + `"}`))
+	buf.Reset()
+	get(h, "/mappings/"+long, header+".e30.c2ln")
+	if line := buf.String(); len(line) > 1000 || !strings.Contains(line, `route="GET /mappings/{id}"`) || !strings.Contains(line, "status=401") {
+		t.Errorf("%d bytes: %.300s", len(line), line)
+	}
+	buf.Reset()
+	get(h, "/mappings", is.token(t, "RS256", viewer(Viewer)))
+	if buf.Len() != 0 {
+		t.Errorf("an accepted request is logged: %s", buf.String())
 	}
 }
 
