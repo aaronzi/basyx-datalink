@@ -44,6 +44,7 @@ type Vault struct {
 	asking  sync.Mutex
 	token   string // of the Kubernetes login
 	expires time.Time
+	forced  time.Time // of the last login a refusal caused
 }
 
 type cached struct {
@@ -59,6 +60,10 @@ const (
 	// retryAfter is how long the last data is used without asking while
 	// Vault can not be reached.
 	retryAfter = 10 * time.Second
+	// reloginAfter is the least time between logins that refusals cause.
+	// Each leaves a token in Vault until it expires, and if the token can
+	// not look itself up, a path the policy refuses causes them.
+	reloginAfter = 5 * time.Minute
 )
 
 var vault atomic.Pointer[Vault]
@@ -152,11 +157,10 @@ func (v *Vault) fetch(path string) (map[string]any, error) {
 		}
 		status, err := v.do(http.MethodGet, "/v1/"+url.PathEscape(v.Mount)+"/data/"+escapePath(path), token, nil, &body)
 		switch {
-		case status == http.StatusForbidden && again && v.Token == (Secret{}) && !v.valid(token):
+		case status == http.StatusForbidden && again && v.Token == (Secret{}) && time.Since(v.forced) >= reloginAfter && !v.valid(token):
 			// The login's token expired or was revoked. A refusal of a
-			// path the policy does not allow needs no new login, which
-			// would leave one more token in Vault each time.
-			v.token = ""
+			// path the policy does not allow needs no new login.
+			v.token, v.forced = "", time.Now()
 			continue
 		case err != nil:
 			return nil, fmt.Errorf("vault: reading %s: %w", path, err)
@@ -165,8 +169,8 @@ func (v *Vault) fetch(path string) (map[string]any, error) {
 	}
 }
 
-// valid tells whether Vault takes the token. Every token's default policy
-// allows looking it up.
+// valid tells whether Vault takes the token. The default policy allows a
+// token to look itself up; a role without it gets false.
 func (v *Vault) valid(token string) bool {
 	status, _ := v.do(http.MethodGet, "/v1/auth/token/lookup-self", token, nil, &struct{}{})
 	return status != http.StatusForbidden

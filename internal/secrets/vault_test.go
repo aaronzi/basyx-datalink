@@ -26,6 +26,7 @@ type fakeVault struct {
 	logins   int
 	password string
 	hang     chan struct{} // if set, requests wait for it
+	noLookup bool          // tokens can not look themselves up
 	asked    atomic.Int32  // requests, also hanging ones
 }
 
@@ -41,7 +42,7 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch r.URL.Path {
 	case "/v1/auth/token/lookup-self":
-		if r.Header.Get("X-Vault-Token") != f.token {
+		if r.Header.Get("X-Vault-Token") != f.token || f.noLookup {
 			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
 			return
 		}
@@ -195,6 +196,42 @@ func TestVaultRefused(t *testing.T) {
 	}
 	if reads, logins := fake.count(); reads != 1 || logins != 1 {
 		t.Errorf("%d reads and %d logins for 5 uses, want 1 and 1", reads, logins)
+	}
+}
+
+// TestVaultNoDefaultPolicy: if the token can not look itself up, a path
+// the policy refuses causes a login at most every 5 minutes, and a revoked
+// token is replaced after them.
+func TestVaultNoDefaultPolicy(t *testing.T) {
+	fake := &fakeVault{token: "first", noLookup: true, password: "secret"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	jwt := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(jwt, []byte("service-account-jwt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := &Vault{Address: srv.URL, Mount: "kv", Role: "datalink", AuthMount: "kubernetes", JWTFile: jwt, Client: srv.Client()}
+	denied := VaultRef{"datalink/denied", "password"}
+	for range 3 {
+		v.cache = nil // as after 10 seconds
+		if _, err := v.read(denied); err == nil {
+			t.Fatal("a refused path was read")
+		}
+	}
+	if _, logins := fake.count(); logins != 2 {
+		t.Errorf("%d logins, want 2", logins)
+	}
+	fake.mu.Lock()
+	fake.token = "second" // revoked
+	fake.mu.Unlock()
+	v.cache = nil
+	ref := VaultRef{"datalink/pm 200", "password"}
+	if _, err := v.read(ref); err == nil {
+		t.Error("read with a revoked token within 5 minutes of a login")
+	}
+	v.cache, v.forced = nil, v.forced.Add(-reloginAfter)
+	if s, err := v.read(ref); err != nil || s != "secret" {
+		t.Errorf("after 5 minutes: %q, %v", s, err)
 	}
 }
 

@@ -993,7 +993,9 @@ passwords, OIDC client secrets and the admin token, comes from one of:
   two thirds of the token's lease or when Vault refuses it. Vault refuses
   a path the policy does not allow in the same way, so DataLink first
   looks its token up, and logs in again only if Vault refuses that too;
-  each login leaves a token in Vault until it expires. A secret is
+  each login leaves a token in Vault until it expires. The lookup needs
+  the default policy, or `read` on `auth/token/lookup-self`; without it,
+  refusals cause a login at most every 5 minutes. A secret is
   read again after a minute; while Vault can not be reached, or answers
   with a server error, the last value stays in use and Vault is asked again
   every 10 seconds, also while it limits the rate. Requests go one at a
