@@ -1262,7 +1262,9 @@ Studio's ADR 0055 keeps live device access out of Studio.
     (`ok`, `error`, or `waiting` for a source a transformation needs);
   * `datalink_lua_errors_total`, evaluations that failed in the
     transformation: an error it raised, its time limit, or a result that is
-    no table of SinkIds or does not fit its sink's type;
+    no table of SinkIds or does not fit its sink's type. An error it raises
+    while a source has no fresh value counts as `waiting` instead, since
+    DataLink can not tell it from reading the missing value;
   * `datalink_reads_total{endpoint,result}`, the values and errors sources
     delivered, by the origin of the device's endpoint, or `aas` for an AAS
     source, and `ok` or `error`;
