@@ -466,6 +466,11 @@ func (c *Config) check() error {
 	if !slices.Contains([]string{"none", "kubernetes"}, c.Replicas.Lease) {
 		problems = append(problems, "replicas.lease must be none or kubernetes")
 	}
+	// Every replica runs this configuration: they would share one AMQP queue's
+	// messages, or take over each other's MQTT session.
+	if c.Replicas.Lease == "kubernetes" && (c.Events.Source == "amqp" || c.Events.Source == "mqtt" && c.Events.MQTT.ClientID != "") {
+		problems = append(problems, "replicas.lease kubernetes needs every replica to get all events: use feed, kafka, or mqtt without a clientId")
+	}
 	if !group.MatchString(c.Replicas.Group) {
 		problems = append(problems, "replicas.group must be lower-case letters, digits and dashes, at most 40")
 	}

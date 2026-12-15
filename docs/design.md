@@ -1153,7 +1153,10 @@ spreads the plans over them:
   runs only the AIMCs it owns, and drops events for the others. When the
   replicas change, it stops the AIMCs it no longer owns at once, even
   while the AAS can not be reached, and runs a full discovery, cancelling
-  one that is running.
+  one that is running. So every replica must get all events: `feed`,
+  `kafka`, or `mqtt` without a `clientId`. With `amqp` the replicas would
+  share the queue's messages, and with one `clientId` take over each
+  other's session, so both are refused.
 
 The single-replica case is the same code with one member.
 

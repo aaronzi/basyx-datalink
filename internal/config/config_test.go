@@ -249,6 +249,8 @@ func TestInvalidValues(t *testing.T) {
 		"unknown replicas.lease":      "aas:\n  submodelRepository: http://x\nreplicas: { lease: etcd }\n",
 		"replicas.group not a label":  "aas:\n  submodelRepository: http://x\nreplicas: { lease: kubernetes, group: DataLink }\n",
 		"replicas.group too long":     "aas:\n  submodelRepository: http://x\nreplicas: { group: datalink-with-a-name-longer-than-forty-chars }\n",
+		"replicas sharing a queue":    "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n    address: /queues/q\nreplicas: { lease: kubernetes }\n",
+		"replicas sharing a clientId": "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    clientId: d\nreplicas: { lease: kubernetes }\n",
 		"origin without a scheme":     "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
 		"origin with a path":          "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
 		"binding without origin":      "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
