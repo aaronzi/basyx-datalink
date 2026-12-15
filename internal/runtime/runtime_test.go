@@ -627,19 +627,29 @@ func TestTelemetry(t *testing.T) {
 	if n := value("datalink.evaluation.duration", failed); n < 1 {
 		t.Errorf("%v failed evaluations", n)
 	}
+	// The runner took the failed read in a wake-up of its own before the
+	// next value.
+	waitFor(t, "a degraded plan", func() bool { return s.Status()[0].State == "degraded" })
 	sources.push(3.0)
 
 	// A span per evaluation, none for the failed read alone.
 	var spans []sdktrace.ReadOnlySpan
-	waitFor(t, "a span per evaluation", func() bool {
+	waitFor(t, "the span of the last evaluation", func() bool {
 		spans = nil
 		for _, s := range telemetrytest.Spans("evaluate") {
 			if slices.Contains(s.Attributes(), attribute.String("datalink.plan", p.ID)) && s.StartTime().After(started) {
 				spans = append(spans, s)
 			}
 		}
-		return len(spans) == 5
+		if len(spans) < 5 {
+			return false
+		}
+		events := spans[len(spans)-1].Events()
+		return len(events) == 1 && !slices.ContainsFunc(events[0].Attributes, func(a attribute.KeyValue) bool { return a.Key == "datalink.error" })
 	})
+	if len(spans) != 5 {
+		t.Fatalf("%d spans, want 5", len(spans))
+	}
 	first, raised := spans[0], spans[1]
 	if !slices.Contains(first.Attributes(), attribute.String("datalink.result", "ok")) || first.Status().Code != codes.Unset {
 		t.Errorf("first evaluation: %v, %+v", first.Attributes(), first.Status())
