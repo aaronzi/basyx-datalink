@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -327,6 +328,33 @@ func TestInvalidValues(t *testing.T) {
 			}
 			if _, err := Load(path); err == nil {
 				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
+// TestVaultEverywhere: every secret in the configuration takes a vault
+// reference.
+func TestVaultEverywhere(t *testing.T) {
+	ref := "{ vault: { path: datalink/x, key: k } }"
+	for name, part := range map[string]string{
+		"aas.auth.oidc.clientSecret": "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: c, clientSecret: " + ref + " }\n",
+		"events.mqtt":                "events:\n  source: mqtt\n  mqtt: { broker: mqtt://b, username: " + ref + ", password: " + ref + " }\n",
+		"events.amqp":                "events:\n  source: amqp\n  amqp: { broker: amqp://b, address: /queues/x, username: " + ref + ", password: " + ref + " }\n",
+		"events.kafka":               "events:\n  source: kafka\n  kafka: { brokers: [\"b:9092\"], sasl: PLAIN, username: " + ref + ", password: " + ref + " }\n",
+		"admin.token":                "admin: { token: " + ref + " }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := "vault:\n  address: http://localhost:8200\n  token: { env: VAULT_TOKEN }\n" + part
+			if !strings.Contains(part, "aas:") {
+				text = "aas:\n  submodelRepository: http://x\n" + text
+			}
+			path := filepath.Join(t.TempDir(), "datalink.yaml")
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err != nil {
+				t.Error(err)
 			}
 		})
 	}

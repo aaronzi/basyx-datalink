@@ -141,7 +141,7 @@ func TestVaultToken(t *testing.T) {
 			t.Errorf("Vault was asked again right after it answered %d", status)
 		}
 	}
-	if n := strings.Count(logged.String(), "the last value of a secret from Vault stays in use"); n != 3 || strings.Contains(logged.String(), "secret\"") {
+	if n := strings.Count(logged.String(), "the last value of a secret from Vault stays in use"); n != 3 || strings.Contains(logged.String(), "secret\"") || !strings.Contains(logged.String(), "status 503 sealed") {
 		t.Errorf("%d warnings in %s", n, logged.String())
 	}
 	fake.mu.Lock()
@@ -305,6 +305,37 @@ func TestVaultRetry(t *testing.T) {
 	asks(denied, 0)
 	back(denied, time.Second)
 	asks(denied, 1)
+}
+
+// TestVaultOneAtATime: first reads at the same time make one login, not
+// one each.
+func TestVaultOneAtATime(t *testing.T) {
+	hang := make(chan struct{})
+	fake := &fakeVault{token: "first", password: "secret", hang: hang}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	jwt := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(jwt, []byte("service-account-jwt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := &Vault{Address: srv.URL, Mount: "kv", Role: "datalink", AuthMount: "kubernetes", JWTFile: jwt, Client: srv.Client()}
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			if s, err := v.read(VaultRef{"datalink/pm?200", "password"}); err != nil || s != "secret" {
+				t.Errorf("got %q, %v", s, err)
+			}
+		})
+	}
+	for fake.asked.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // time for the others to ask too, if they could
+	close(hang)
+	wg.Wait()
+	if reads, logins := fake.count(); reads != 1 || logins != 1 {
+		t.Errorf("%d reads and %d logins, want 1 and 1", reads, logins)
+	}
 }
 
 // TestVaultHangs: while Vault hangs, reads that have a last value give it
