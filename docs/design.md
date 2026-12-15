@@ -255,7 +255,7 @@ admin:
 
 replicas:           # replicas that share the AIMCs (see Scaling)
   lease: kubernetes # none (one replica, the default) or kubernetes
-  group: datalink   # the replicas that share the AIMCs, the default
+  group: datalink   # the replicas that share the AIMCs, the default; one per installation in a namespace
 
 metrics:
   listen: :9090     # GET /metrics for Prometheus, without a token; "" (the default) turns it off
@@ -1115,8 +1115,10 @@ spreads the plans over them:
 * Each replica registers itself with a lease and renews it. With
   `replicas.lease: kubernetes`, that is a Kubernetes Lease in the pod's
   namespace, named after `replicas.group` and the pod, with the group as the
-  label `basyx.eclipse.org/datalink`. A Postgres advisory lock for
-  installations without Kubernetes may follow.
+  label `basyx.eclipse.org/datalink`. Each installation in a namespace
+  needs its own group: with a shared one, its replicas would leave some of
+  their AIMCs to the other installation's, which never run them. A Postgres
+  advisory lock for installations without Kubernetes may follow.
 * The live replicas are the members of a rendezvous hash. The unit of
   ownership is the AIMC submodel: all plans of one AIMC run on the same
   replica. Its ID is stable, unlike the positional plan IDs, and one owner
@@ -1140,7 +1142,7 @@ spreads the plans over them:
   the API server steps down by then. Its AIMCs do not run for that time,
   so a rolling update pauses each new pod's share for 15 to 20 s. A replica that
   stops deletes its Lease after its plans stopped, so the others take them
-  at once, and the replicas delete expired Leases, such as those of
+  at their next sync, within 7.5 s, and the replicas delete expired Leases, such as those of
   crashed pods.
 * The pod's service account needs the verbs list, create, patch and delete
   on `leases` of `coordination.k8s.io` in its namespace.

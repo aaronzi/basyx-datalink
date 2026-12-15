@@ -11,8 +11,9 @@ SPDX-License-Identifier: MIT
 * Replicas can share the AIMCs: with `replicas.lease: kubernetes`, each
   replica holds a Kubernetes Lease in its namespace and runs the AIMCs it
   owns by a rendezvous hash over the live replicas of `replicas.group`.
-  When a replica stops, the others take its AIMCs at once; when it
-  crashes, within about 30 seconds. A new pod's share waits 15 to 20
+  When a replica stops, the others take its AIMCs within 7.5 seconds;
+  when it crashes, within about 30. Each installation in a namespace needs
+  its own group. A new pod's share waits 15 to 20
   seconds, until the others have stopped it. The service account needs
   list, create, patch and delete on Leases. The default, `none`, runs every AIMC on one replica.
 
