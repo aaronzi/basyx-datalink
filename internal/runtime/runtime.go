@@ -242,6 +242,7 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		r.mu.Unlock()
 	}
+	reads := map[string]update{} // since the evaluation before, for its span
 	for {
 		select {
 		case <-ctx.Done():
@@ -251,9 +252,9 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		// Values that arrived meanwhile fold into one evaluation.
 		r.mu.Lock()
-		batch := r.latest
-		for _, u := range batch {
+		for _, u := range r.latest {
 			apply(u, values, stale, r.status.SourceValues)
+			reads[u.source] = u
 		}
 		r.latest = map[string]update{}
 		r.mu.Unlock()
@@ -269,7 +270,8 @@ func (r *Runner) run(ctx context.Context) {
 		if len(fresh) > 0 {
 			var evalCtx context.Context
 			evalCtx, span = tracer.Start(ctx, "evaluate", trace.WithAttributes(attribute.String("datalink.plan", r.plan.ID)))
-			r.readEvents(span, batch)
+			r.readEvents(span, reads)
+			clear(reads)
 			err = r.evaluate(evalCtx, fresh)
 		}
 		took, outcome, result := time.Since(start).Seconds(), resultOK, "ok"
@@ -305,11 +307,11 @@ func (r *Runner) run(ctx context.Context) {
 // readEvents adds an event to the evaluation's span for the last value or
 // error of each source since the evaluation before, at the time it came.
 // Values are not recorded, as they are not logged above debug level.
-func (r *Runner) readEvents(span trace.Span, batch map[string]update) {
+func (r *Runner) readEvents(span trace.Span, reads map[string]update) {
 	if !span.IsRecording() {
 		return
 	}
-	for _, u := range batch {
+	for _, u := range reads {
 		attrs := []attribute.KeyValue{attribute.String("datalink.source", u.source), r.endpoints[u.source].endpoint}
 		if u.err != nil {
 			attrs = append(attrs, attribute.String("datalink.error", short(u.err)))

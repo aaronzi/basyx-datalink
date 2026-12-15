@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -575,7 +576,7 @@ func TestStatusWhileStopping(t *testing.T) {
 	}
 }
 
-// TestMetrics: a plan counts what its sources delivered, its evaluations and
+// TestTelemetry: a plan counts what its sources delivered, its evaluations and
 // the errors of its transformation.
 func TestTelemetry(t *testing.T) {
 	telemetrytest.Start()
@@ -626,6 +627,7 @@ func TestTelemetry(t *testing.T) {
 	if n := value("datalink.evaluation.duration", failed); n < 1 {
 		t.Errorf("%v failed evaluations", n)
 	}
+	sources.push(3.0)
 
 	// A span per evaluation, none for the failed read alone.
 	var spans []sdktrace.ReadOnlySpan
@@ -636,7 +638,7 @@ func TestTelemetry(t *testing.T) {
 				spans = append(spans, s)
 			}
 		}
-		return len(spans) == 4
+		return len(spans) == 5
 	})
 	first, raised := spans[0], spans[1]
 	if !slices.Contains(first.Attributes(), attribute.String("datalink.result", "ok")) || first.Status().Code != codes.Unset {
@@ -652,5 +654,75 @@ func TestTelemetry(t *testing.T) {
 	if !slices.Contains(raised.Attributes(), attribute.String("datalink.result", "error")) ||
 		raised.Status().Code != codes.Error || !strings.Contains(raised.Status().Description, "negative") {
 		t.Errorf("failed evaluation: %v, %+v", raised.Attributes(), raised.Status())
+	}
+}
+
+// twoSources delivers the values of two subscribed sources apart.
+type twoSources struct {
+	mu      sync.Mutex
+	deliver map[string]func(any, error)
+}
+
+func (f *twoSources) Poll(plan.Source, func(any, error)) func() { return func() {} }
+
+func (f *twoSources) Subscribe(_ context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deliver[src.ID] = deliver
+	return func() {}, nil
+}
+
+func (f *twoSources) send(source string, v any, err error) {
+	f.mu.Lock()
+	deliver := f.deliver[source]
+	f.mu.Unlock()
+	deliver(v, err)
+}
+
+// TestReadEvents: an evaluation's span has the last value or error of each
+// source since the evaluation before, also those of wake-ups without one.
+func TestReadEvents(t *testing.T) {
+	telemetrytest.Start()
+	started := time.Now()
+	p := plan.Plan{ID: "reads#0", Fingerprint: "reads",
+		Script:  compile(t, `function aimc_main(s) return { out = (s.a or 0) + (s.b or 0) } end`),
+		Sources: []plan.Source{{ID: "a"}, {ID: "b"}}, Sinks: []plan.Sink{{ID: "out"}}}
+	sources := &twoSources{deliver: map[string]func(any, error){}}
+	s := NewSupervisor(sources, newSinks(), quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "subscriptions", func() bool {
+		sources.mu.Lock()
+		defer sources.mu.Unlock()
+		return len(sources.deliver) == 2
+	})
+	sources.send("b", nil, errors.New("b is down"))
+	sources.send("a", nil, errors.New("a is down")) // no source has a value, so no evaluation
+	time.Sleep(50 * time.Millisecond)               // for the runner to take both errors apart
+	sources.send("b", 2.0, nil)
+	var span sdktrace.ReadOnlySpan
+	waitFor(t, "a span", func() bool {
+		for _, s := range telemetrytest.Spans("evaluate") {
+			if slices.Contains(s.Attributes(), attribute.String("datalink.plan", p.ID)) && s.StartTime().After(started) {
+				span = s
+			}
+		}
+		return span != nil
+	})
+	got := map[string]string{}
+	for _, e := range span.Events() {
+		source, err := "", ""
+		for _, a := range e.Attributes {
+			switch a.Key {
+			case "datalink.source":
+				source = a.Value.AsString()
+			case "datalink.error":
+				err = a.Value.AsString()
+			}
+		}
+		got[source] = err
+	}
+	if want := map[string]string{"a": "a is down", "b": ""}; !maps.Equal(got, want) {
+		t.Errorf("read events %v, want %v", got, want)
 	}
 }
