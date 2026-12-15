@@ -64,7 +64,7 @@ type API struct {
 	Browser Browser
 	Tester  Tester
 	Plans   func() []runtime.Status
-	Ready   func() bool // whether the first discovery was applied
+	Ready   func() bool // whether a discovery was applied and the replica counts itself live
 	Reload  func()      // starts a full discovery
 	Log     *slog.Logger
 }
@@ -81,7 +81,7 @@ func (a API) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if !a.Ready() {
-			reply(w, http.StatusServiceUnavailable, map[string]string{"status": "no discovery has been applied yet"})
+			reply(w, http.StatusServiceUnavailable, map[string]string{"status": "no discovery applied yet, or the replica does not count itself live"})
 			return
 		}
 		reply(w, http.StatusOK, map[string]string{"status": "ready"})

@@ -35,7 +35,7 @@ paths:
   /readyz:
     get:
       summary: Readiness probe
-      description: Ready once a discovery was applied, fully or in part.
+      description: Ready once a discovery was applied, fully or in part, and the replica counts itself live among its replicas.
       operationId: readyz
       security: []
       responses:
