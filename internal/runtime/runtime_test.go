@@ -598,13 +598,21 @@ func TestMetrics(t *testing.T) {
 	waitFor(t, "a Lua error", func() bool { return value("datalink.lua.errors") == luaErrors+1 })
 	sources.push(200.0) // a result that is no table, which is no error raised in Lua
 	waitFor(t, "a result that is no table", func() bool { return value("datalink.lua.errors") == luaErrors+2 })
+	sinks.mu.Lock()
+	sinks.failFor = "out" // a result that does not fit the sink
+	sinks.mu.Unlock()
+	sources.push(2.0)
+	waitFor(t, "a result that does not fit", func() bool { return value("datalink.lua.errors") == luaErrors+3 })
+	sinks.mu.Lock()
+	sinks.failFor = ""
+	sinks.mu.Unlock()
 	sources.mu.Lock()
 	deliver := sources.deliver
 	sources.mu.Unlock()
 	deliver(nil, errors.New("unreachable"))
 	waitFor(t, "a failed read", func() bool { return value("datalink.reads", device, failed) == readsFailed+1 })
-	if n := value("datalink.reads", device, ok); n != readsOK+3 {
-		t.Errorf("%v reads, want %v", n, readsOK+3)
+	if n := value("datalink.reads", device, ok); n != readsOK+4 {
+		t.Errorf("%v reads, want %v", n, readsOK+4)
 	}
 	if n := value("datalink.evaluation.duration", failed); n < 1 {
 		t.Errorf("%v failed evaluations", n)

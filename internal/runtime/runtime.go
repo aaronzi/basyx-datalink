@@ -353,8 +353,8 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 }
 
 // transformError is an error of the transformation, such as an error it
-// raised, its time limit or a result that is no table, as opposed to one of
-// the writes.
+// raised, its time limit, a result that is no table, or a result that does
+// not fit its sink's type.
 type transformError struct{ error }
 
 func (e *transformError) Unwrap() error { return e.error }
@@ -367,7 +367,12 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 		return &transformError{err}
 	}
 	if r.plan.Script != nil {
-		return r.sinks.Write(&r.plan, writes)
+		// The writer refuses only values that do not fit their sink, which
+		// here are the transformation's results.
+		if err := r.sinks.Write(&r.plan, writes); err != nil {
+			return &transformError{err}
+		}
+		return nil
 	}
 	// Without a transformation the pairs are independent.
 	var errs []error
