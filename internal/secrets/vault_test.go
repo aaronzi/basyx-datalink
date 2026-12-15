@@ -295,6 +295,22 @@ func TestVaultHangs(t *testing.T) {
 	}
 }
 
+// TestVaultRedirect: the token does not follow a redirect.
+func TestVaultRedirect(t *testing.T) {
+	var leaked atomic.Bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		leaked.Store(r.Header.Get("X-Vault-Token") != "")
+	}))
+	defer elsewhere.Close()
+	srv := httptest.NewServer(http.RedirectHandler(elsewhere.URL+"/v1/kv/data/p", http.StatusTemporaryRedirect))
+	defer srv.Close()
+	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
+	v := &Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: &http.Client{}}
+	if _, err := v.read(VaultRef{"p", "k"}); err == nil || leaked.Load() {
+		t.Errorf("error %v, token sent along %v", err, leaked.Load())
+	}
+}
+
 func TestSecretCheck(t *testing.T) {
 	for _, s := range []Secret{
 		{Env: "A", File: "/f"},
