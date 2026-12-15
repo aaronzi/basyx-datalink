@@ -68,7 +68,7 @@ type Lease struct {
 	joined  time.Time            // the end of the first sync, or of one after renewals a lease apart
 	synced  time.Time            // the start of the last sync that listed
 	renewed time.Time            // the start of the last sync whose renewal landed
-	sent    time.Time            // the renewTime of a renewal without an answer, sent in the sync at its time
+	sent    time.Time            // the start of a sync whose renewal got no answer; its renewTime is this cut to microseconds
 	seen    map[string]leaseSeen // by Lease name
 }
 
