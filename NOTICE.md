@@ -99,7 +99,8 @@ OpenTelemetry for Go (Apache-2.0) and its Prometheus exporter, and the
 Prometheus Go client libraries (Apache-2.0), for the metrics. The NOTICE
 files of the Prometheus libraries say: "This product includes software
 developed at SoundCloud Ltd. (http://soundcloud.com/)." They use perks
-(MIT), goautoneg (BSD-3-Clause) and Go's Protocol Buffers (BSD-3-Clause):
+(MIT), goautoneg (BSD-3-Clause), go-abnf (MIT) and Go's Protocol Buffers
+(BSD-3-Clause):
 
 * https://github.com/open-telemetry/opentelemetry-go
 * https://github.com/prometheus/client_golang
@@ -109,6 +110,7 @@ developed at SoundCloud Ltd. (http://soundcloud.com/)." They use perks
 * https://github.com/prometheus/otlptranslator
 * https://github.com/beorn7/perks
 * https://github.com/munnerz/goautoneg
+* https://github.com/pandatix/go-abnf
 * https://github.com/protocolbuffers/protobuf-go
 
 OpenTelemetry also brings in xxhash (MIT), logr and stdr (Apache-2.0), the
@@ -119,6 +121,19 @@ OpenTelemetry Go auto SDK (Apache-2.0) and golang.org/x/sys (BSD-3-Clause):
 * https://github.com/go-logr/stdr
 * https://github.com/open-telemetry/opentelemetry-go-instrumentation
 * https://cs.opensource.google/go/x/sys
+
+The OTLP exporter of OpenTelemetry, for the traces, uses the OTLP
+Protocol Buffers definitions (Apache-2.0), gRPC for Go (Apache-2.0), whose
+NOTICE file says "Copyright 2014 gRPC authors.", Google's API definitions
+for Go (Apache-2.0), the gRPC Gateway (BSD-3-Clause), backoff (MIT) and
+golang.org/x/text (BSD-3-Clause):
+
+* https://github.com/open-telemetry/opentelemetry-proto-go
+* https://github.com/grpc/grpc-go
+* https://github.com/googleapis/go-genproto
+* https://github.com/grpc-ecosystem/grpc-gateway
+* https://github.com/cenkalti/backoff
+* https://cs.opensource.google/go/x/text
 
 Testcontainers for Go (MIT), used only by the integration tests and not
 part of the binary:

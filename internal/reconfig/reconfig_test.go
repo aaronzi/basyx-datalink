@@ -18,8 +18,8 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
-	"github.com/eclipse-basyx/basyx-datalink/internal/metricstest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
 )
 
 // fake is a repository of AIMCs: each AIMC has one plan whose fingerprint
@@ -254,7 +254,7 @@ func TestOtherEventsAndDuplicatesAreDropped(t *testing.T) {
 
 // TestEventLag: each event with a time since the start counts its lag once.
 func TestEventLag(t *testing.T) {
-	lags := func() float64 { return metricstest.Value(t, "datalink.event.lag") }
+	lags := func() float64 { return telemetrytest.Value(t, "datalink.event.lag") }
 	base := lags()
 	f := newFake()
 	h := start(t, f)

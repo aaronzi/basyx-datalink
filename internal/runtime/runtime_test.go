@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -19,11 +20,14 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
-	"github.com/eclipse-basyx/basyx-datalink/internal/metricstest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -107,20 +111,22 @@ type fakeSinks struct {
 	mu        sync.Mutex
 	written   map[string]any
 	history   []any
-	failFor   string        // a sink whose writes fail
-	failing   string        // a sink whose writes fail later, in the writer
-	gate      chan struct{} // if set, each write waits for it
+	failFor   string            // a sink whose writes fail
+	failing   string            // a sink whose writes fail later, in the writer
+	span      trace.SpanContext // of the last write's context
+	gate      chan struct{}     // if set, each write waits for it
 	forgotten []string
 }
 
 func newSinks() *fakeSinks { return &fakeSinks{written: map[string]any{}} }
 
-func (f *fakeSinks) Write(_ *plan.Plan, values map[string]any) error {
+func (f *fakeSinks) Write(ctx context.Context, _ *plan.Plan, values map[string]any) error {
 	if f.gate != nil {
 		<-f.gate
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.span = trace.SpanContextFromContext(ctx)
 	if _, ok := values[f.failFor]; ok {
 		return errors.New("does not fit") // the writer queues none of them
 	}
@@ -570,17 +576,18 @@ func TestStatusWhileStopping(t *testing.T) {
 	}
 }
 
-// TestMetrics: a plan counts what its sources delivered, its evaluations and
+// TestTelemetry: a plan counts what its sources delivered, its evaluations and
 // the errors of its transformation.
-func TestMetrics(t *testing.T) {
-	metricstest.Start()
-	value := func(name string, attrs ...attribute.KeyValue) float64 { return metricstest.Value(t, name, attrs...) }
+func TestTelemetry(t *testing.T) {
+	telemetrytest.Start()
+	value := func(name string, attrs ...attribute.KeyValue) float64 { return telemetrytest.Value(t, name, attrs...) }
 	ok, failed := attribute.String("result", "ok"), attribute.String("result", "error")
 	device := attribute.String("endpoint", "http://pm-200.local:8080")
 	readsOK, readsFailed := value("datalink.reads", device, ok), value("datalink.reads", device, failed)
 	evaluationsOK, luaErrors := value("datalink.evaluation.duration", ok), value("datalink.lua.errors")
+	started := time.Now() // spans add up over the test binary
 
-	p := plan.Plan{ID: "aimc#0", Fingerprint: "metrics",
+	p := plan.Plan{ID: "telemetry#0", Fingerprint: "metrics",
 		Script: compile(t, `function aimc_main(s)
 			if s.x < 0 then error("negative") end
 			if s.x > 100 then return 1 end
@@ -594,6 +601,9 @@ func TestMetrics(t *testing.T) {
 	waitFor(t, "subscription", sources.subscribed)
 	sources.push(1.0)
 	waitFor(t, "an evaluation", func() bool { return value("datalink.evaluation.duration", ok) == evaluationsOK+1 })
+	sinks.mu.Lock()
+	written := sinks.span
+	sinks.mu.Unlock()
 	sources.push(-1.0)
 	waitFor(t, "a Lua error", func() bool { return value("datalink.lua.errors") == luaErrors+1 })
 	sources.push(200.0) // a result that is no table, which is no error raised in Lua
@@ -616,5 +626,113 @@ func TestMetrics(t *testing.T) {
 	}
 	if n := value("datalink.evaluation.duration", failed); n < 1 {
 		t.Errorf("%v failed evaluations", n)
+	}
+	// The runner took the failed read in a wake-up of its own before the
+	// next value.
+	waitFor(t, "a degraded plan", func() bool { return s.Status()[0].State == "degraded" })
+	sources.push(3.0)
+
+	// A span per evaluation, none for the failed read alone.
+	var spans []sdktrace.ReadOnlySpan
+	waitFor(t, "the span of the last evaluation", func() bool {
+		spans = nil
+		for _, s := range telemetrytest.Spans("evaluate") {
+			if slices.Contains(s.Attributes(), attribute.String("datalink.plan", p.ID)) && s.StartTime().After(started) {
+				spans = append(spans, s)
+			}
+		}
+		if len(spans) < 5 {
+			return false
+		}
+		events := spans[len(spans)-1].Events()
+		return len(events) == 1 && !slices.ContainsFunc(events[0].Attributes, func(a attribute.KeyValue) bool { return a.Key == "datalink.error" })
+	})
+	if len(spans) != 5 {
+		t.Fatalf("%d spans, want 5", len(spans))
+	}
+	first, raised := spans[0], spans[1]
+	if !slices.Contains(first.Attributes(), attribute.String("datalink.result", "ok")) || first.Status().Code != codes.Unset {
+		t.Errorf("first evaluation: %v, %+v", first.Attributes(), first.Status())
+	}
+	if first.SpanContext().SpanID() != written.SpanID() {
+		t.Error("the write did not get the evaluation's span")
+	}
+	if events := first.Events(); len(events) != 1 || events[0].Name != "read" ||
+		!slices.Contains(events[0].Attributes, attribute.String("datalink.source", "x")) || !slices.Contains(events[0].Attributes, device) {
+		t.Errorf("events %+v", events)
+	}
+	if !slices.Contains(raised.Attributes(), attribute.String("datalink.result", "error")) ||
+		raised.Status().Code != codes.Error || !strings.Contains(raised.Status().Description, "negative") {
+		t.Errorf("failed evaluation: %v, %+v", raised.Attributes(), raised.Status())
+	}
+}
+
+// twoSources delivers the values of two subscribed sources apart.
+type twoSources struct {
+	mu      sync.Mutex
+	deliver map[string]func(any, error)
+}
+
+func (f *twoSources) Poll(plan.Source, func(any, error)) func() { return func() {} }
+
+func (f *twoSources) Subscribe(_ context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deliver[src.ID] = deliver
+	return func() {}, nil
+}
+
+func (f *twoSources) send(source string, v any, err error) {
+	f.mu.Lock()
+	deliver := f.deliver[source]
+	f.mu.Unlock()
+	deliver(v, err)
+}
+
+// TestReadEvents: an evaluation's span has the last value or error of each
+// source since the evaluation before, also those of wake-ups without one.
+func TestReadEvents(t *testing.T) {
+	telemetrytest.Start()
+	started := time.Now()
+	p := plan.Plan{ID: "reads#0", Fingerprint: "reads",
+		Script:  compile(t, `function aimc_main(s) return { out = (s.a or 0) + (s.b or 0) } end`),
+		Sources: []plan.Source{{ID: "a"}, {ID: "b"}}, Sinks: []plan.Sink{{ID: "out"}}}
+	sources := &twoSources{deliver: map[string]func(any, error){}}
+	s := NewSupervisor(sources, newSinks(), quiet)
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	waitFor(t, "subscriptions", func() bool {
+		sources.mu.Lock()
+		defer sources.mu.Unlock()
+		return len(sources.deliver) == 2
+	})
+	sources.send("b", nil, errors.New("b is down"))
+	sources.send("a", nil, errors.New("a is down")) // no source has a value, so no evaluation
+	time.Sleep(50 * time.Millisecond)               // for the runner to take both errors apart
+	sources.send("b", 2.0, nil)
+	var span sdktrace.ReadOnlySpan
+	waitFor(t, "a span", func() bool {
+		for _, s := range telemetrytest.Spans("evaluate") {
+			if slices.Contains(s.Attributes(), attribute.String("datalink.plan", p.ID)) && s.StartTime().After(started) {
+				span = s
+			}
+		}
+		return span != nil
+	})
+	got := map[string]string{}
+	for _, e := range span.Events() {
+		source, err := "", ""
+		for _, a := range e.Attributes {
+			switch a.Key {
+			case "datalink.source":
+				source = a.Value.AsString()
+			case "datalink.error":
+				err = a.Value.AsString()
+			}
+		}
+		got[source] = err
+	}
+	if want := map[string]string{"a": "a is down", "b": ""}; !maps.Equal(got, want) {
+		t.Errorf("read events %v, want %v", got, want)
 	}
 }

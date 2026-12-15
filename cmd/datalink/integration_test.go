@@ -47,7 +47,10 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
 	"golang.org/x/oauth2/clientcredentials"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
@@ -783,6 +786,13 @@ func registries(t *testing.T, provider idp) {
 	t.Setenv("PM200_USER", "user")
 	t.Setenv("PM200_PASSWORD", "password")
 	t.Setenv("ADMIN_TOKEN", "registries-admin-token")
+	// Traces only in the first run: the tracers follow only the first
+	// provider of the process.
+	collector, traces := otlpCollector(t), ""
+	if provider == noProvider {
+		t.Setenv("OTEL_BSP_SCHEDULE_DELAY", "100") // ms
+		traces = "traces:\n  endpoint: " + collector.url + "\n"
+	}
 	out := startDataLink(t, fmt.Sprintf(`aas:
   aasRegistry: %[1]s
   submodelRegistry: %[1]s
@@ -806,7 +816,7 @@ admin:
   token: { env: ADMIN_TOKEN }
 metrics:
   listen: 127.0.0.1:0
-`, url, aidID, device.URL, st.auth))
+%[5]s`, url, aidID, device.URL, st.auth, traces))
 	plan0, plan1 := aimcID+"#0", aimcID+"#1"
 	out.waitFor(t, "plan started", plan0, 1)
 	out.waitFor(t, "plan started", plan1, 1)
@@ -950,11 +960,75 @@ metrics:
 		}
 	}
 
+	if provider == noProvider {
+		collector.check(t)
+	}
+
 	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {
 		t.Fatal(err)
 	}
 	out.waitFor(t, "plan stopped", plan0, 1)
 	out.waitFor(t, "plan stopped", plan1, 1)
+}
+
+// collector takes spans over OTLP/HTTP.
+type collector struct {
+	url   string
+	mu    sync.Mutex
+	spans []*tracev1.Span
+}
+
+func otlpCollector(t *testing.T) *collector {
+	c := &collector{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req collectortrace.ExportTraceServiceRequest
+		if err := proto.Unmarshal(body, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, rs := range req.ResourceSpans {
+			for _, ss := range rs.ScopeSpans {
+				c.spans = append(c.spans, ss.Spans...)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c.url = srv.URL + "/v1/traces"
+	return c
+}
+
+// check waits for an evaluation's span with a read, a write's span under
+// one, and a refused write's.
+func (c *collector) check(t *testing.T) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		c.mu.Lock()
+		evaluations := map[string]bool{}
+		read, under, refused := false, false, false
+		for _, s := range c.spans {
+			if s.Name == "evaluate" {
+				evaluations[string(s.SpanId)] = true
+				read = read || len(s.Events) > 0 && s.Events[0].Name == "read"
+			}
+		}
+		for _, s := range c.spans {
+			if s.Name == "write" {
+				under = under || evaluations[string(s.ParentSpanId)]
+				refused = refused || s.Status.GetCode() == tracev1.Status_STATUS_CODE_ERROR && strings.HasPrefix(s.Status.GetMessage(), "refused: ")
+			}
+		}
+		n := len(c.spans)
+		c.mu.Unlock()
+		if read && under && refused {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d spans: an evaluation with a read %v, a write under one %v, a refused write %v", n, read, under, refused)
+		}
+	}
 }
 
 // dryRun reads the PM-200's voltage once through the admin API, and dry

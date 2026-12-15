@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28,6 +29,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	collectortrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
@@ -533,5 +537,46 @@ func TestServeMetrics(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("POST: %s", resp.Status)
+	}
+}
+
+func TestTracerProvider(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer collector-token")
+	type export struct {
+		path, auth string
+		body       []byte
+	}
+	got := make(chan export, 1)
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got <- export{r.URL.Path, r.Header.Get("Authorization"), body}
+	}))
+	defer collector.Close()
+	provider, err := tracerProvider(context.Background(), collector.URL+"/v1/traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := provider.Tracer("test").Start(context.Background(), "evaluate")
+	span.End()
+	if err := provider.Shutdown(context.Background()); err != nil { // sends the batch
+		t.Fatal(err)
+	}
+	e := <-got
+	var req collectortrace.ExportTraceServiceRequest
+	if err := proto.Unmarshal(e.body, &req); err != nil {
+		t.Fatal(err)
+	}
+	if e.path != "/v1/traces" || e.auth != "Bearer collector-token" || len(req.ResourceSpans) != 1 {
+		t.Fatalf("path %q, authorization %q, %d resources", e.path, e.auth, len(req.ResourceSpans))
+	}
+	rs := req.ResourceSpans[0]
+	service := ""
+	for _, a := range rs.Resource.Attributes {
+		if a.Key == "service.name" {
+			service = a.Value.GetStringValue()
+		}
+	}
+	if service != "datalink" || rs.ScopeSpans[0].Spans[0].Name != "evaluate" {
+		t.Errorf("service %q, spans %v", service, rs.ScopeSpans)
 	}
 }
