@@ -35,6 +35,7 @@ type fake struct {
 	unread   []string // AIMCs whose submodels All can not read
 	all, one []string // calls, for the test
 	block    chan struct{}
+	blockOne chan struct{}
 	delay    time.Duration // of All
 }
 
@@ -73,7 +74,14 @@ func (f *fake) All(ctx context.Context, owns func(string) bool) (map[string][]pl
 	return out, nil
 }
 
-func (f *fake) One(_ context.Context, id string) ([]plan.Plan, error) {
+func (f *fake) One(ctx context.Context, id string) ([]plan.Plan, error) {
+	if f.blockOne != nil {
+		select {
+		case <-f.blockOne:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.one = append(f.one, id)
@@ -429,6 +437,35 @@ func TestOwnershipMovesDuringADiscovery(t *testing.T) {
 		}
 	}
 	slices.Sort(mine)
+	if got := h.wait(2); !slices.Equal(got, mine) {
+		t.Fatalf("got %v, want %v", got, mine)
+	}
+}
+
+// TestOwnershipMovesDuringARecompile: a change stops a recompile that
+// hangs, and the AIMCs that moved away stop at once.
+func TestOwnershipMovesDuringARecompile(t *testing.T) {
+	f := newFake()
+	for i := range 8 {
+		f.version[fmt.Sprintf("urn:aimc:%d", i)] = 1
+	}
+	r := &replicas{live: []string{"a"}, changed: make(chan struct{}, 1)}
+	var mine []string
+	for id := range f.version {
+		if members.Owner([]string{"a", "b"}, id) == "a" {
+			mine = append(mine, id+"@1")
+		}
+	}
+	slices.Sort(mine)
+	h := startAs(t, f, time.Hour, r)
+	h.wait(1)
+	f.blockOne = make(chan struct{}) // never closed
+	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: strings.TrimSuffix(mine[0], "@1"), SemanticID: aimc.SemanticID}
+	time.Sleep(50 * time.Millisecond) // past the debounce, into One, which hangs
+	r.mu.Lock()
+	r.live = []string{"a", "b"}
+	r.mu.Unlock()
+	r.changed <- struct{}{}
 	if got := h.wait(2); !slices.Equal(got, mine) {
 		t.Fatalf("got %v, want %v", got, mine)
 	}

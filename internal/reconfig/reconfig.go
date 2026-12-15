@@ -133,10 +133,14 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 				pending[id] = true
 			}
 		case <-flush.C:
-			if !l.recompile(ctx, pending) {
+			ok, moved := l.recompile(ctx, pending)
+			clear(pending)
+			if moved {
+				l.moved(ctx)
+			}
+			if !ok || moved {
 				full.Reset(0) // a full discovery covers them
 			}
-			clear(pending)
 		}
 	}
 }
@@ -167,23 +171,12 @@ func (l *Loop) concerns(e events.Event) []string {
 // their running plans. If the replicas change meanwhile, it stops and tells
 // so, since the owners it compiled for are out of date.
 func (l *Loop) discover(ctx context.Context) (applied, complete, moved bool) {
+	wctx, stop := l.watch(ctx)
 	// A server that pages without end must not stop the resyncs.
-	dctx, cancel := context.WithTimeout(ctx, l.Resync)
-	defer cancel()
-	stop, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		select {
-		case <-l.Members.Changed():
-			moved = true
-			cancel()
-		case <-stop:
-		}
-	}()
+	dctx, cancel := context.WithTimeout(wctx, l.Resync)
 	plans, err := l.Load.All(dctx, l.owns())
-	close(stop)
-	<-stopped
-	if moved {
+	cancel()
+	if stop() {
 		return false, false, true
 	}
 	var partial *discovery.Unreadable
@@ -207,6 +200,29 @@ func (l *Loop) discover(ctx context.Context) (applied, complete, moved bool) {
 	return true, partial == nil, false
 }
 
+// watch gives a context that a change of the replicas cancels, and a stop
+// that tells whether one came.
+func (l *Loop) watch(ctx context.Context) (context.Context, func() bool) {
+	wctx, cancel := context.WithCancel(ctx)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	moved := false
+	go func() {
+		defer close(stopped)
+		select {
+		case <-l.Members.Changed():
+			moved = true
+			cancel()
+		case <-stop:
+		}
+	}()
+	return wctx, func() bool {
+		close(stop)
+		<-stopped
+		cancel()
+		return moved
+	}
+}
+
 // moved stops the AIMCs that moved to another replica now, even if the
 // discovery that follows fails, so that two replicas do not run them.
 func (l *Loop) moved(ctx context.Context) {
@@ -224,21 +240,22 @@ func (l *Loop) owns() func(id string) bool {
 	return func(id string) bool { return members.Owner(live, id) == self }
 }
 
-// recompile compiles the AIMCs again and applies the result. It gives false,
-// keeping the running plans, if the repository could not be read.
-func (l *Loop) recompile(ctx context.Context, ids map[string]bool) bool {
-	ok := true
+// recompile compiles the AIMCs again and applies the result. It gives
+// false, keeping the running plans, if the repository could not be read,
+// and tells whether the replicas changed meanwhile, which stops it.
+func (l *Loop) recompile(ctx context.Context, ids map[string]bool) (ok, moved bool) {
+	ok = true
+	wctx, stop := l.watch(ctx)
 	owns := l.owns() // the replicas may have changed since the events
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
 		if !owns(id) {
-			delete(l.plans, id)
 			continue
 		}
-		dctx, cancel := context.WithTimeout(ctx, l.Resync)
+		dctx, cancel := context.WithTimeout(wctx, l.Resync)
 		plans, err := l.Load.One(dctx, id)
 		cancel()
 		if err != nil {
-			if ctx.Err() == nil {
+			if wctx.Err() == nil {
 				l.Log.Warn("recompiling an AIMC failed", "aimc", id, "error", err)
 			}
 			ok = false
@@ -251,8 +268,11 @@ func (l *Loop) recompile(ctx context.Context, ids map[string]bool) bool {
 			l.plans[id] = plans
 		}
 	}
+	if stop() {
+		return false, true
+	}
 	l.apply(ctx)
-	return ok
+	return ok, false
 }
 
 func (l *Loop) apply(ctx context.Context) {
