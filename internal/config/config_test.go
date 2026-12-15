@@ -338,7 +338,8 @@ func TestVault(t *testing.T) {
   submodelRepository: http://x
 vault:
   address: https://vault:8200
-  kubernetes: { role: datalink }
+  mount: /secret/
+  kubernetes: { role: datalink, mount: kubernetes/ }
 credentials:
   - aid: a
     interface: i

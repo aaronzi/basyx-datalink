@@ -438,6 +438,8 @@ func (c *Config) check() error {
 			}
 		}
 	}
+	// As vault secrets list and vault auth list show them, such as secret/.
+	c.Vault.Mount, c.Vault.Kubernetes.Mount = strings.Trim(c.Vault.Mount, "/"), strings.Trim(c.Vault.Kubernetes.Mount, "/")
 	if v := c.Vault; v.Address != "" {
 		if !SecureURL(v.Address) {
 			problems = append(problems, "vault.address must be an https URL, or http on localhost")
