@@ -1114,11 +1114,16 @@ spreads the plans over them:
   ownership is the AIMC submodel: all plans of one AIMC run on the same
   replica. Its ID is stable, unlike the positional plan IDs, and one owner
   per AIMC makes an AIMC's plans restart together.
+  An AIMC goes to the replica with the highest SHA-256 of its name and the
+  AIMC ID, so when a replica leaves only its AIMCs move, and one that joins
+  takes AIMCs only from the others.
 * When a lease expires, the remaining replicas recompute the hash and start
   the AIMCs they now own. With a lease duration of 15 s and a renewal every
   5 s, a killed replica's mappings move within the 30 s of #1.
-* Each replica discovers all AIMCs and follows all events, but compiles and
-  runs only the AIMCs it owns.
+* Each replica lists all AIMCs and follows all events, but compiles and
+  runs only the AIMCs it owns, and drops events for the others. When the
+  replicas change, it stops the AIMCs it no longer owns at once, even
+  while the AAS can not be reached, and runs a full discovery.
 
 The single-replica case is the same code with one member.
 

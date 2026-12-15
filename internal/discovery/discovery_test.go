@@ -203,7 +203,7 @@ func registries(repo aasclient.Repository, aas, sm bool, origins ...string) *aas
 // without its semantic ID.
 func TestPlansThroughRegistries(t *testing.T) {
 	ctx := context.Background()
-	want, err := flat(Plans(ctx, repository(t, nil), options))
+	want, err := flat(Plans(ctx, repository(t, nil), options, everyone))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestPlansThroughRegistries(t *testing.T) {
 		name    string
 		aas, sm bool
 	}{{"both", true, true}, {"submodel registry", false, true}} {
-		got, err := flat(Plans(ctx, registries(repository(t, nil), c.aas, c.sm), options))
+		got, err := flat(Plans(ctx, registries(repository(t, nil), c.aas, c.sm), options, everyone))
 		if err != nil || !same(got) {
 			t.Errorf("%s: %+v, %v", c.name, got, err)
 		}
@@ -224,7 +224,7 @@ func TestPlansThroughRegistries(t *testing.T) {
 
 	// Endpoints outside the origins are findings of the mappings, not a
 	// failed discovery.
-	got, err := flat(Plans(ctx, registries(repository(t, nil), true, true, "http://other.example"), options))
+	got, err := flat(Plans(ctx, registries(repository(t, nil), true, true, "http://other.example"), options, everyone))
 	if err != nil || len(got) != 2 || !strings.Contains(strings.Join(got[0].Findings, ""), "not in aas.origins") {
 		t.Errorf("other origin: %+v, %v", got, err)
 	}
@@ -234,7 +234,7 @@ func TestPlansThroughRegistries(t *testing.T) {
 	var logged bytes.Buffer
 	onlyAAS := registries(repository(t, nil), true, false)
 	onlyAAS.Log = slog.New(slog.NewTextHandler(&logged, nil))
-	if got, err := flat(Plans(ctx, onlyAAS, options)); err != nil || len(got) != 0 || !strings.Contains(logged.String(), "needs aas.submodelRegistry") {
+	if got, err := flat(Plans(ctx, onlyAAS, options, everyone)); err != nil || len(got) != 0 || !strings.Contains(logged.String(), "needs aas.submodelRegistry") {
 		t.Errorf("only the AAS registry: %+v, %v, %q", got, err, logged.String())
 	}
 
@@ -264,7 +264,7 @@ func TestPlansThroughRegistries(t *testing.T) {
 	t.Cleanup(shells.Close)
 	partly.AAS = client.Server{BaseURL: shells.URL}
 	partly.Origins = append(partly.Origins, dead.URL, redirect.URL)
-	byAIMC, err := Plans(ctx, partly, options)
+	byAIMC, err := Plans(ctx, partly, options, everyone)
 	var unreadable *Unreadable
 	got, _ = flat(byAIMC, nil)
 	if !errors.As(err, &unreadable) || !slices.Equal(unreadable.AIMCs, []string{"urn:x:dead"}) || len(got) != len(want)+1 ||
@@ -276,7 +276,7 @@ func TestPlansThroughRegistries(t *testing.T) {
 	}
 
 	// A registry that can not be read fails the discovery.
-	if _, err := flat(Plans(ctx, registries(repository(t, map[string]int{"registry": http.StatusServiceUnavailable}), true, true), options)); err == nil {
+	if _, err := flat(Plans(ctx, registries(repository(t, map[string]int{"registry": http.StatusServiceUnavailable}), true, true), options, everyone)); err == nil {
 		t.Error("registry unavailable: no error")
 	}
 
@@ -345,8 +345,18 @@ func flat(byAIMC map[string][]plan.Plan, err error) ([]plan.Plan, error) {
 	return plans, err
 }
 
+func everyone(string) bool { return true }
+
+// TestOnlyOwnedAIMCsAreRead: an AIMC that another replica owns is not read.
+func TestOnlyOwnedAIMCsAreRead(t *testing.T) {
+	plans, err := Plans(context.Background(), repository(t, nil), options, func(string) bool { return false })
+	if err != nil || len(plans) != 0 {
+		t.Errorf("got %v, %v", plans, err)
+	}
+}
+
 func TestPlans(t *testing.T) {
-	plans, err := flat(Plans(context.Background(), repository(t, nil), options))
+	plans, err := flat(Plans(context.Background(), repository(t, nil), options, everyone))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +372,7 @@ func TestPlans(t *testing.T) {
 }
 
 func TestUnusableSubmodelFailsOnlyItsMappings(t *testing.T) {
-	plans, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusForbidden}), options))
+	plans, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusForbidden}), options, everyone))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +385,7 @@ func TestUnusableSubmodelFailsOnlyItsMappings(t *testing.T) {
 
 func TestUnavailableRepositoryFails(t *testing.T) {
 	for _, code := range []int{http.StatusInternalServerError, http.StatusUnauthorized} {
-		if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: code}), options)); err == nil {
+		if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: code}), options, everyone)); err == nil {
 			t.Errorf("status %d: no error", code)
 		}
 	}
@@ -386,26 +396,26 @@ func TestBrokenAIMCFailsAlone(t *testing.T) {
 	server := edited(t, nil, map[string]func(map[string]any){
 		"urn:studio:test:sm:asset-interfaces:aimc-1-0": broken,
 	})
-	if plans, err := flat(Plans(context.Background(), server, options)); err != nil || len(plans) != 5 {
+	if plans, err := flat(Plans(context.Background(), server, options, everyone)); err != nil || len(plans) != 5 {
 		t.Fatalf("a broken AIMC 1.0: %d plans, %v", len(plans), err)
 	}
 	server = edited(t, nil, map[string]func(map[string]any){
 		"urn:studio:test:sm:asset-interfaces:aimc": broken,
 	})
-	plans, err := flat(Plans(context.Background(), server, options))
+	plans, err := flat(Plans(context.Background(), server, options, everyone))
 	if err != nil || len(plans) != 2 || plans[0].Fingerprint != "invalid:urn:studio:test:sm:asset-interfaces:aimc" {
 		t.Fatalf("a broken AIMC 2.0: %+v, %v", plans, err)
 	}
 }
 
 func TestRateLimitIsAnOutage(t *testing.T) {
-	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusTooManyRequests}), options)); err == nil {
+	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: http.StatusTooManyRequests}), options, everyone)); err == nil {
 		t.Fatal("no error")
 	}
 }
 
 func TestBrokenConnectionIsAnOutage(t *testing.T) {
-	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: closeConnection}), options)); err == nil {
+	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{sinkSubmodel: closeConnection}), options, everyone)); err == nil {
 		t.Fatal("a broken connection made the plans invalid")
 	}
 }
@@ -413,7 +423,7 @@ func TestBrokenConnectionIsAnOutage(t *testing.T) {
 func TestNoReadsAfterAnOutage(t *testing.T) {
 	clear(reads)
 	const aid = "urn:studio:test:sm:asset-interfaces:aid"
-	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{aid: http.StatusServiceUnavailable}), options)); err == nil {
+	if _, err := flat(Plans(context.Background(), repository(t, map[string]int{aid: http.StatusServiceUnavailable}), options, everyone)); err == nil {
 		t.Fatal("no error")
 	}
 	if reads[aid] != 1 || reads[sinkSubmodel] != 0 {
@@ -423,7 +433,7 @@ func TestNoReadsAfterAnOutage(t *testing.T) {
 
 func TestOnlyAIMCsAreReadWithBlobs(t *testing.T) {
 	clear(blobReads)
-	if _, err := flat(Plans(context.Background(), repository(t, nil), options)); err != nil {
+	if _, err := flat(Plans(context.Background(), repository(t, nil), options, everyone)); err != nil {
 		t.Fatal(err)
 	}
 	if blobReads[sinkSubmodel] != 0 || blobReads["urn:studio:test:sm:asset-interfaces:aimc"] != 1 {

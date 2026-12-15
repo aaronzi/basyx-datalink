@@ -18,6 +18,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
+	"github.com/eclipse-basyx/basyx-datalink/internal/members"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
 )
@@ -44,7 +45,7 @@ func (f *fake) plans(id string) []plan.Plan {
 		Reads: append([]string{id}, f.reads[id]...), Uses: f.uses[id]}}
 }
 
-func (f *fake) All(ctx context.Context) (map[string][]plan.Plan, error) {
+func (f *fake) All(ctx context.Context, owns func(string) bool) (map[string][]plan.Plan, error) {
 	time.Sleep(f.delay)
 	if f.block != nil {
 		select {
@@ -61,7 +62,7 @@ func (f *fake) All(ctx context.Context) (map[string][]plan.Plan, error) {
 	}
 	out := map[string][]plan.Plan{}
 	for id := range f.version {
-		if p := f.plans(id); p != nil && !slices.Contains(f.unread, id) {
+		if p := f.plans(id); p != nil && !slices.Contains(f.unread, id) && owns(id) {
 			out[id] = p
 		}
 	}
@@ -102,9 +103,14 @@ type harness struct {
 func start(t *testing.T, f *fake) *harness { return startWith(t, f, time.Hour) }
 
 func startWith(t *testing.T, f *fake, resync time.Duration) *harness {
+	return startAs(t, f, resync, members.Single("datalink"))
+}
+
+func startAs(t *testing.T, f *fake, resync time.Duration, m members.Set) *harness {
 	h := &harness{t: t, f: f, in: make(chan events.Event, 16), lost: make(chan struct{}, 1), done: make(chan struct{})}
 	l := &Loop{
-		Load: f,
+		Load:    f,
+		Members: m,
 		Apply: func(_ context.Context, plans []plan.Plan) {
 			var fps []string
 			for _, p := range plans {
@@ -281,6 +287,90 @@ func TestEventsAreDebounced(t *testing.T) {
 	h.quiet(2)
 	if _, one := h.calls(); !slices.Equal(one, []string{"urn:aimc:a"}) {
 		t.Fatalf("recompiled %v, want urn:aimc:a once", one)
+	}
+}
+
+// replicas is a set of replicas that the test changes.
+type replicas struct {
+	mu      sync.Mutex
+	live    []string
+	changed chan struct{}
+}
+
+func (r *replicas) Self() string { return "a" }
+
+func (r *replicas) Live() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.live)
+}
+
+func (r *replicas) Changed() <-chan struct{} { return r.changed }
+
+// TestOwnership: a replica runs only the AIMCs it owns, ignores events for
+// the others, and takes them over when the replicas change.
+func TestOwnership(t *testing.T) {
+	f := newFake()
+	for i := range 8 {
+		f.version[fmt.Sprintf("urn:aimc:%d", i)] = 1
+	}
+	r := &replicas{live: []string{"a", "b"}, changed: make(chan struct{}, 1)}
+	var mine, theirs []string
+	for id := range f.version {
+		if members.Owner(r.live, id) == "a" {
+			mine = append(mine, id+"@1")
+		} else {
+			theirs = append(theirs, id)
+		}
+	}
+	slices.Sort(mine)
+	if len(mine) == 0 || len(theirs) == 0 {
+		t.Fatalf("the test needs AIMCs on both replicas: %v, %v", mine, theirs)
+	}
+	h := startAs(t, f, time.Hour, r)
+	if got := h.wait(1); !slices.Equal(got, mine) {
+		t.Fatalf("got %v, want %v", got, mine)
+	}
+	f.set(theirs[0], 2)
+	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: theirs[0], SemanticID: aimc.SemanticID}
+	h.quiet(1)
+	r.mu.Lock()
+	r.live = []string{"a"}
+	r.mu.Unlock()
+	r.changed <- struct{}{}
+	if got := h.wait(2); len(got) != len(f.version) || !slices.Contains(got, theirs[0]+"@2") {
+		t.Fatalf("after b left: %v", got)
+	}
+}
+
+// TestOwnershipMovesDuringAnOutage: AIMCs that moved to another replica
+// stop even if the discovery fails.
+func TestOwnershipMovesDuringAnOutage(t *testing.T) {
+	f := newFake()
+	for i := range 8 {
+		f.version[fmt.Sprintf("urn:aimc:%d", i)] = 1
+	}
+	r := &replicas{live: []string{"a"}, changed: make(chan struct{}, 1)}
+	h := startAs(t, f, time.Hour, r)
+	if got := h.wait(1); len(got) != len(f.version) {
+		t.Fatalf("alone: %v", got)
+	}
+	var mine []string
+	for id := range f.version {
+		if members.Owner([]string{"a", "b"}, id) == "a" {
+			mine = append(mine, id+"@1")
+		}
+	}
+	slices.Sort(mine)
+	f.mu.Lock()
+	f.down = true
+	f.mu.Unlock()
+	r.mu.Lock()
+	r.live = []string{"a", "b"}
+	r.mu.Unlock()
+	r.changed <- struct{}{}
+	if got := h.wait(2); !slices.Equal(got, mine) {
+		t.Fatalf("after b joined: %v, want %v", got, mine)
 	}
 }
 

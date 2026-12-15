@@ -22,13 +22,14 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
+	"github.com/eclipse-basyx/basyx-datalink/internal/members"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
 // Loader compiles plans by AIMC ID (the discovery package).
 type Loader interface {
-	// All lists and compiles every AIMC.
-	All(ctx context.Context) (map[string][]plan.Plan, error)
+	// All lists every AIMC and compiles those that owns tells it to.
+	All(ctx context.Context, owns func(id string) bool) (map[string][]plan.Plan, error)
 	// One compiles one AIMC; no plans if it is gone or no AIMC.
 	One(ctx context.Context, id string) ([]plan.Plan, error)
 }
@@ -36,6 +37,7 @@ type Loader interface {
 // Loop applies discoveries and events to the supervisor.
 type Loop struct {
 	Load     Loader
+	Members  members.Set // the replicas; this one runs the AIMCs it owns
 	Apply    func(ctx context.Context, plans []plan.Plan)
 	Resync   time.Duration
 	Debounce time.Duration // how long events are collected after the first one
@@ -74,6 +76,7 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 	flush.Stop()
 	pending := map[string]bool{} // AIMC IDs to recompile
 	ready := false               // after the first discovery
+	changed := l.Members.Changed()
 
 	for {
 		var incoming <-chan events.Event
@@ -85,6 +88,16 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 			return
 		case <-lost:
 			l.Log.Debug("events may be missing; running a full discovery")
+			full.Reset(0)
+		case <-changed:
+			l.Log.Info("the replicas changed; running a full discovery", "replicas", len(l.Members.Live()))
+			// The AIMCs that moved away stop now, even if the discovery
+			// fails, so that two replicas do not run them.
+			owns, n := l.owns(), len(l.plans)
+			maps.DeleteFunc(l.plans, func(id string, _ []plan.Plan) bool { return !owns(id) })
+			if len(l.plans) < n {
+				l.apply(ctx)
+			}
 			full.Reset(0)
 		case <-full.C:
 			applied, complete := l.discover(ctx)
@@ -110,7 +123,8 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 				// negative, and the histogram's sum would go down.
 				eventLag.Record(ctx, max(0, time.Since(e.Time).Seconds()))
 			}
-			ids := l.concerns(e)
+			owns := l.owns()
+			ids := slices.DeleteFunc(l.concerns(e), func(id string) bool { return !owns(id) })
 			if len(ids) == 0 {
 				continue
 			}
@@ -156,7 +170,7 @@ func (l *Loop) concerns(e events.Event) []string {
 func (l *Loop) discover(ctx context.Context) (applied, complete bool) {
 	// A server that pages without end must not stop the resyncs.
 	dctx, cancel := context.WithTimeout(ctx, l.Resync)
-	plans, err := l.Load.All(dctx)
+	plans, err := l.Load.All(dctx, l.owns())
 	cancel()
 	var partial *discovery.Unreadable
 	switch {
@@ -177,6 +191,12 @@ func (l *Loop) discover(ctx context.Context) (applied, complete bool) {
 	l.plans = plans
 	l.apply(ctx)
 	return true, partial == nil
+}
+
+// owns tells whether this replica owns an AIMC, as the replicas are now.
+func (l *Loop) owns() func(id string) bool {
+	live, self := l.Members.Live(), l.Members.Self()
+	return func(id string) bool { return members.Owner(live, id) == self }
 }
 
 // recompile compiles the AIMCs again and applies the result. It gives false,
