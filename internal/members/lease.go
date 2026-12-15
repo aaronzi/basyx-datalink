@@ -219,9 +219,16 @@ func (l *Lease) sync(ctx context.Context) {
 	}
 }
 
-// renewAndList renews this replica's Lease, creating it if it is missing,
-// and lists the group's Leases.
+// renewAndList lists the group's Leases and renews this replica's,
+// creating it if it is missing. The list comes first: a replica that
+// renews but can not list would step down while the others still count it.
 func (l *Lease) renewAndList(ctx context.Context, now time.Time) ([]leaseObject, error) {
+	var list struct {
+		Items []leaseObject `json:"items"`
+	}
+	if _, err := l.do(ctx, http.MethodGet, "?labelSelector="+url.QueryEscape(label+"="+l.Group), "", nil, &list); err != nil {
+		return nil, fmt.Errorf("listing: %w", err)
+	}
 	var own leaseObject
 	own.Spec.HolderIdentity = l.Name
 	own.Spec.LeaseDurationSeconds = int(leaseFor / time.Second)
@@ -236,12 +243,6 @@ func (l *Lease) renewAndList(ctx context.Context, now time.Time) ([]leaseObject,
 	}
 	if err != nil {
 		return nil, fmt.Errorf("renewing %s: %w", l.leaseName(), err)
-	}
-	var list struct {
-		Items []leaseObject `json:"items"`
-	}
-	if _, err := l.do(ctx, http.MethodGet, "?labelSelector="+url.QueryEscape(label+"="+l.Group), "", nil, &list); err != nil {
-		return nil, fmt.Errorf("listing: %w", err)
 	}
 	return list.Items, nil
 }

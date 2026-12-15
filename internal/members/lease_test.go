@@ -30,6 +30,7 @@ type fakeAPI struct {
 	auth    []string         // Authorization headers
 	left    []time.Duration  // until each request's deadline, 0 if none
 	listing func(f *fakeAPI) // before each list, under the lock
+	refuse  string           // an Authorization header whose lists get 429
 	listed  func(f *fakeAPI) // after each list, under the lock
 }
 
@@ -50,6 +51,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body leaseObject
 	switch r.Method {
 	case http.MethodGet:
+		if r.Header.Get("Authorization") == f.refuse {
+			http.Error(w, `{"message":"too many requests"}`, http.StatusTooManyRequests)
+			return
+		}
 		if f.listing != nil {
 			f.listing(f)
 		}
@@ -284,6 +289,26 @@ func TestLeaseFailedSyncKeepsOthers(t *testing.T) {
 	lt.down(true)
 	lt.at(30*time.Second+3*time.Millisecond, b)
 	live(t, b, "a", "b")
+}
+
+// TestLeaseListFails: a replica that can renew but not list stops
+// renewing, so that the others take its AIMCs when it steps down.
+func TestLeaseListFails(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	b.TokenFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(b.TokenFile, []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lt.joined(a, b)
+	lt.api.mu.Lock()
+	lt.api.refuse = "Bearer b"
+	lt.api.mu.Unlock()
+	for d := 20 * time.Second; d <= 45*time.Second; d += 5 * time.Second {
+		lt.at(d, a, b)
+	}
+	live(t, b, "a")
+	live(t, a, "a")
 }
 
 // TestLeaseOneFailedRenewal: a replica that misses one renewal keeps its
