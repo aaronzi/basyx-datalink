@@ -18,8 +18,10 @@ SPDX-License-Identifier: MIT
   list, create, patch and delete on Leases. `readyz` is ready only while
   the replica counts itself live, so it is not while it can not renew its
   Lease. Every replica needs all events, so `events.source: amqp` and a
-  set `events.mqtt.clientId` are refused with it. The default, `none`,
-  runs every AIMC on one replica.
+  set `events.mqtt.clientId` are refused with it. `aas.writes.maxPerSecond`
+  and device connections count per replica, and `POST /reload` acts on
+  the replica that answers. The default, `none`, runs every AIMC on one
+  replica.
 
 * Secrets can come from a KV version 2 engine of HashiCorp Vault or
   OpenBao: `{ vault: { path, key } }` wherever `env` or `file` is allowed,

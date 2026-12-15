@@ -1157,6 +1157,12 @@ spreads the plans over them:
   `kafka`, or `mqtt` without a `clientId`. With `amqp` the replicas would
   share the queue's messages, and with one `clientId` take over each
   other's session, so both are refused.
+* Limits and calls stay per replica: `aas.writes.maxPerSecond` holds for
+  each, so three replicas may write three times as fast, and AIMCs on
+  different replicas open their own connections to one device, which a
+  device that takes one connection refuses. `POST /reload` and
+  `GET /mappings` act on the replica that answers; to reach all, call
+  each pod, such as through a headless Service.
 
 The single-replica case is the same code with one member.
 
@@ -1234,9 +1240,9 @@ and the numbers of sources and sinks. A plan that is being stopped, such
 as one replaced by a changed mapping, is listed in its last state until it
 has stopped. `GET /mappings/{id}` gives one; the ID is base64url-encoded, with or
 without padding, as AAS Part 2 encodes identifiers, since an AIMC ID may have
-slashes that proxies decode. `POST /reload` starts a full discovery and
-returns 202 without waiting for it; it does not read the configuration
-again, which needs a restart.
+slashes that proxies decode. `POST /reload` starts a full discovery on the
+replica that answers and returns 202 without waiting for it; it does not
+read the configuration again, which needs a restart.
 
 `POST /browse` takes either a model reference to an interface of a stored
 AID (`interface`) or a `base`. With a reference, DataLink reads the AID
