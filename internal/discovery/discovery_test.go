@@ -349,9 +349,11 @@ func everyone(string) bool { return true }
 
 // TestOnlyOwnedAIMCsAreRead: an AIMC that another replica owns is not read.
 func TestOnlyOwnedAIMCsAreRead(t *testing.T) {
-	plans, err := Plans(context.Background(), repository(t, nil), options, func(string) bool { return false })
-	if err != nil || len(plans) != 0 {
-		t.Errorf("got %v, %v", plans, err)
+	server := repository(t, nil)
+	clear(reads)
+	plans, err := Plans(context.Background(), server, options, func(string) bool { return false })
+	if err != nil || len(plans) != 0 || len(reads) != 0 {
+		t.Errorf("got %v, %v, after reads %v", plans, err, reads)
 	}
 }
 

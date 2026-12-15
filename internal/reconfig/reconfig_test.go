@@ -443,7 +443,8 @@ func TestOwnershipMovesDuringADiscovery(t *testing.T) {
 }
 
 // TestOwnershipMovesDuringARecompile: a change stops a recompile that
-// hangs, and the AIMCs that moved away stop at once.
+// hangs, and the AIMCs that moved away stop at once, though the discovery
+// that follows fails.
 func TestOwnershipMovesDuringARecompile(t *testing.T) {
 	f := newFake()
 	for i := range 8 {
@@ -462,6 +463,9 @@ func TestOwnershipMovesDuringARecompile(t *testing.T) {
 	f.blockOne = make(chan struct{}) // never closed
 	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: strings.TrimSuffix(mine[0], "@1"), SemanticID: aimc.SemanticID}
 	time.Sleep(50 * time.Millisecond) // past the debounce, into One, which hangs
+	f.mu.Lock()
+	f.down = true
+	f.mu.Unlock()
 	r.mu.Lock()
 	r.live = []string{"a", "b"}
 	r.mu.Unlock()
