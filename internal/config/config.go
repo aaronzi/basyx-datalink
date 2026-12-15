@@ -185,6 +185,22 @@ type Config struct {
 		Endpoint string `yaml:"endpoint"`
 	} `yaml:"traces"`
 
+	// Vault is where secrets with a vault reference come from: a KV
+	// version 2 engine of HashiCorp Vault or OpenBao.
+	Vault struct {
+		Address string `yaml:"address"` // such as https://vault:8200
+		Mount   string `yaml:"mount"`   // the engine's path
+		CA      string `yaml:"ca"`      // a PEM file of the CAs for address; the system's if empty
+		// Token is a token from env or file, such as one Vault Agent
+		// keeps. Without it, DataLink logs in with Kubernetes.
+		Token      secrets.Secret `yaml:"token"`
+		Kubernetes struct {
+			Role      string `yaml:"role"`
+			Mount     string `yaml:"mount"`     // the auth method's path
+			TokenFile string `yaml:"tokenFile"` // the service account token
+		} `yaml:"kubernetes"`
+	} `yaml:"vault"`
+
 	Lua struct {
 		Timeout         time.Duration `yaml:"timeout"`
 		CallStackSize   int           `yaml:"callStackSize"`
@@ -206,6 +222,9 @@ func Load(path string) (*Config, error) {
 	c.Events.Resync = 10 * time.Minute
 	c.Admin.Listen = ":8081"
 	c.Admin.OIDC.RolesClaim = "realm_access.roles"
+	c.Vault.Mount = "secret"
+	c.Vault.Kubernetes.Mount = "kubernetes"
+	c.Vault.Kubernetes.TokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	c.Lua.Timeout = 100 * time.Millisecond
 	c.Lua.CallStackSize = 256
 	c.Lua.RegistryMaxSize = 65536
@@ -267,9 +286,8 @@ func (c *Config) check() error {
 			problems = append(problems, "aas.auth.oidc needs clientSecret, clientKey or aas.tls.certificate")
 		case !secret && !key && u != nil && u.Scheme != "https":
 			problems = append(problems, "aas.auth.oidc.tokenUrl must be https when the client certificate authenticates DataLink")
-		case secret && (o.ClientSecret.Env == "") == (o.ClientSecret.File == ""),
-			key && (o.ClientKey.Env == "") == (o.ClientKey.File == ""):
-			problems = append(problems, "aas.auth.oidc.clientSecret and clientKey need either env or file")
+		case secret && o.ClientSecret.Check() != nil, key && o.ClientKey.Check() != nil:
+			problems = append(problems, "aas.auth.oidc.clientSecret and clientKey need one of env, file or vault")
 		}
 		if r, err := url.Parse(o.Resource); o.Resource != "" && (err != nil || !r.IsAbs() || r.Fragment != "") {
 			problems = append(problems, "aas.auth.oidc.resource must be an absolute URI without a fragment")
@@ -309,8 +327,8 @@ func (c *Config) check() error {
 		if m.TopicPrefix == "" || strings.ContainsAny(m.TopicPrefix, "+#") || strings.HasSuffix(m.TopicPrefix, "/") {
 			problems = append(problems, "events.mqtt.topicPrefix must be a topic without wildcards or a trailing slash")
 		}
-		if m.Username.Env != "" && m.Username.File != "" || m.Password.Env != "" && m.Password.File != "" {
-			problems = append(problems, "events.mqtt.username and password need either env or file, not both")
+		if m.Username.Check() != nil || m.Password.Check() != nil {
+			problems = append(problems, "events.mqtt.username and password need one of env, file or vault")
 		}
 		if (m.CA != "" || m.Certificate != "") && !strings.HasPrefix(m.Broker, "mqtts:") && !strings.HasPrefix(m.Broker, "tls:") {
 			problems = append(problems, "events.mqtt.ca, certificate and key need mqtts:// or tls://")
@@ -378,8 +396,8 @@ func (c *Config) check() error {
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
 	}
-	if c.Admin.Token.Env != "" && c.Admin.Token.File != "" {
-		problems = append(problems, "admin.token needs either env or file, not both")
+	if c.Admin.Token.Check() != nil {
+		problems = append(problems, "admin.token needs one of env, file or vault")
 	}
 	if o := c.Admin.OIDC; o.Issuer != "" || o.Audience != "" || o.JWKSURL != "" {
 		if o.Issuer == "" || o.Audience == "" || o.RolesClaim == "" {
@@ -415,15 +433,52 @@ func (c *Config) check() error {
 			name   string
 			secret secrets.Secret
 		}{{"username", b.Username}, {"password", b.Password}} {
-			if (s.secret.Env == "") == (s.secret.File == "") {
-				problems = append(problems, fmt.Sprintf("credentials[%d].%s needs either env or file", i, s.name))
+			if !s.secret.Set() || s.secret.Check() != nil {
+				problems = append(problems, fmt.Sprintf("credentials[%d].%s needs one of env, file or vault", i, s.name))
 			}
 		}
+	}
+	// As vault secrets list and vault auth list show them, such as secret/.
+	c.Vault.Mount, c.Vault.Kubernetes.Mount = strings.Trim(c.Vault.Mount, "/"), strings.Trim(c.Vault.Kubernetes.Mount, "/")
+	if v := c.Vault; v.Address != "" {
+		if !SecureURL(v.Address) {
+			problems = append(problems, "vault.address must be an https URL, or http on localhost")
+		}
+		if v.Mount == "" || v.Token.Vault != (secrets.VaultRef{}) || v.Token.Check() != nil {
+			problems = append(problems, "vault needs a mount, and a token from env or file if any")
+		}
+		if !v.Token.Set() && (v.Kubernetes.Role == "" || v.Kubernetes.Mount == "" || v.Kubernetes.TokenFile == "") {
+			problems = append(problems, "vault needs a token or a kubernetes role")
+		}
+	} else if usesVault(reflect.ValueOf(*c)) {
+		problems = append(problems, "secrets with a vault reference need vault.address")
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// usesVault tells whether a secret in v comes from Vault.
+func usesVault(v reflect.Value) bool {
+	switch {
+	case !v.CanInterface():
+	case v.Type() == reflect.TypeFor[secrets.Secret]():
+		return v.Interface().(secrets.Secret).Vault != secrets.VaultRef{}
+	case v.Kind() == reflect.Struct:
+		for i := range v.NumField() {
+			if usesVault(v.Field(i)) {
+				return true
+			}
+		}
+	case v.Kind() == reflect.Slice:
+		for i := range v.Len() {
+			if usesVault(v.Index(i)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // applyEnv overrides each scalar field with the variable named after its
@@ -500,14 +555,13 @@ func pairProblems(section, certificate, key string) []string {
 }
 
 // credentialProblems checks a user name and password that are used
-// together: both set if needed, each from either env or file.
+// together: both set if needed, each from one of env, file or vault.
 func credentialProblems(section string, user, password secrets.Secret, needed bool) []string {
-	set := func(s secrets.Secret) bool { return s.Env != "" || s.File != "" }
 	var problems []string
-	if user.Env != "" && user.File != "" || password.Env != "" && password.File != "" {
-		problems = append(problems, section+".username and password need either env or file, not both")
+	if user.Check() != nil || password.Check() != nil {
+		problems = append(problems, section+".username and password need one of env, file or vault")
 	}
-	if needed && (!set(user) || !set(password)) {
+	if needed && (!user.Set() || !password.Set()) {
 		problems = append(problems, section+".username and password are both required")
 	}
 	return problems

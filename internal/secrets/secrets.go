@@ -8,6 +8,7 @@
 package secrets
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -24,15 +25,44 @@ type Binding struct {
 	Password  Secret `yaml:"password"`
 }
 
-// Secret is a value from an environment variable or a file.
+// Secret is a value from an environment variable, a file, such as a
+// mounted Kubernetes secret, or Vault.
 type Secret struct {
-	Env  string `yaml:"env"`
-	File string `yaml:"file"`
+	Env   string   `yaml:"env"`
+	File  string   `yaml:"file"`
+	Vault VaultRef `yaml:"vault"`
+}
+
+// Set tells whether the secret has a source.
+func (s Secret) Set() bool { return s != Secret{} }
+
+// Check tells whether the secret has at most one source, and a whole
+// reference into Vault.
+func (s Secret) Check() error {
+	n := 0
+	for _, set := range []bool{s.Env != "", s.File != "", s.Vault != VaultRef{}} {
+		if set {
+			n++
+		}
+	}
+	if n > 1 {
+		return errors.New("needs one of env, file or vault")
+	}
+	if s.Vault != (VaultRef{}) {
+		return CheckVaultRef(s.Vault)
+	}
+	return nil
 }
 
 // Read gives the value. A file's trailing newline is dropped.
 func (s Secret) Read() (string, error) {
 	switch {
+	case s.Vault != VaultRef{}:
+		v := vault.Load()
+		if v == nil {
+			return "", fmt.Errorf("vault is not configured for %s", s.Vault.Path)
+		}
+		return v.read(s.Vault)
 	case s.Env != "":
 		v, ok := os.LookupEnv(s.Env)
 		if !ok {
