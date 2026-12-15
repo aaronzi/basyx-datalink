@@ -147,7 +147,8 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		lctx, stop := context.WithCancel(ctx)
+		// Not cancelled by the signal: its Lease goes only after the plans stop.
+		lctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 		done := make(chan struct{})
 		go func() { lease.Run(lctx); close(done) }()
 		// After the plans stop, so that the others take them only then.

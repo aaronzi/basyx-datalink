@@ -138,27 +138,24 @@ func (l *Lease) sync(ctx context.Context) {
 	if err != nil {
 		l.Log.Warn("renewing or listing the replicas' Leases failed", "error", err)
 	} else {
-		l.synced = start
-		if l.joined.IsZero() {
+		// After a step down too, the others may have taken its AIMCs and
+		// stop them only once they see it again.
+		if l.synced.IsZero() || start.Sub(l.synced) >= leaseFor-renewEvery {
 			l.joined = start
 		}
+		l.synced = start
 	}
 	if err == nil {
 		present := map[string]bool{}
 		for _, it := range items {
 			name := it.Metadata.Name
 			present[name] = true
-			s, ok := l.seen[name]
-			if ok && s.version == it.Metadata.ResourceVersion {
+			if s, ok := l.seen[name]; ok && s.version == it.Metadata.ResourceVersion {
 				continue
 			}
-			s = leaseSeen{holder: it.Spec.HolderIdentity, version: it.Metadata.ResourceVersion, at: start}
-			// A Lease seen for the first time counts from its renewal if
-			// that was before, such as one of a replica that crashed.
-			if t, err := time.Parse(microTime, it.Spec.RenewTime); !ok && err == nil && t.Before(start) {
-				s.at = t
-			}
-			l.seen[name] = s
+			// Even a Lease seen for the first time counts from now: its
+			// renewTime is by another node's clock.
+			l.seen[name] = leaseSeen{holder: it.Spec.HolderIdentity, version: it.Metadata.ResourceVersion, at: start}
 		}
 		for name := range l.seen {
 			if !present[name] {

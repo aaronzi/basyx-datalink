@@ -1131,8 +1131,10 @@ spreads the plans over them:
   within 15 s, by its own clock, so that the clocks of the nodes do not
   matter. It counts itself as live only while it can renew its Lease and
   list the others, and steps down 10 s after its last success, before the
-  others count it as gone. A new replica takes AIMCs only after 6 s, once
-  the others have seen it and stopped them. A replica that stops deletes
+  others count it as gone. A new replica, and one back after stepping
+  down, takes AIMCs only after 6 s, once the others have seen it and stopped
+  them. A Lease counts from when a replica first sees it, not from its
+  renewTime, which is by another node's clock. A replica that stops deletes
   its Lease after its plans stopped, so the others take them at once, and
   the replicas delete expired Leases, such as those of crashed pods.
 * The pod's service account needs the verbs list, create, patch and delete

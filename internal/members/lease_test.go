@@ -181,11 +181,12 @@ func TestLeaseJoinAndLeave(t *testing.T) {
 	live(t, b, "a")
 	lt.at(20*time.Second, a, b)
 	live(t, b, "a", "b")
-	// b stops renewing; a sees its last renewal, at 20 s, at 30 s.
+	// b stops renewing; a sees its last renewal, at 20 s, at 25 s.
+	lt.at(25*time.Second, a)
 	lt.at(30*time.Second, a)
-	lt.at(40*time.Second, a)
+	lt.at(35*time.Second, a)
 	live(t, a, "a", "b")
-	lt.at(45*time.Second, a)
+	lt.at(40*time.Second, a)
 	live(t, a, "a")
 	if lt.api.has("g-b") {
 		t.Error("b's expired Lease was not deleted")
@@ -193,12 +194,13 @@ func TestLeaseJoinAndLeave(t *testing.T) {
 }
 
 // TestLeaseStepsDown: a replica that can not renew stops counting itself
-// as live before the others count it as gone, and keeps its last view of
-// the others.
+// as live before the others count it as gone, keeps its last view of the
+// others, and joins again like a new replica.
 func TestLeaseStepsDown(t *testing.T) {
 	lt := newLeaseTest(t)
 	a, b := lt.replica("a"), lt.replica("b")
 	lt.at(0, b, a)
+	lt.at(5*time.Second, b, a)
 	lt.at(10*time.Second, b, a)
 	live(t, a, "a", "b")
 	changed(a)
@@ -216,11 +218,15 @@ func TestLeaseStepsDown(t *testing.T) {
 	lt.api.down = false
 	lt.api.mu.Unlock()
 	lt.at(25*time.Second, b, a)
+	lt.at(30*time.Second, b, a)
+	live(t, a, "b")
+	lt.at(35*time.Second, b, a)
 	live(t, a, "a", "b")
 }
 
-// TestLeaseOfACrashedReplica: a Lease that was renewed long ago counts as
-// gone when it is first seen, and is deleted.
+// TestLeaseOfACrashedReplica: a Lease counts from when it is first seen,
+// whatever its renewTime by another clock, and is deleted 15 seconds after
+// it last changed.
 func TestLeaseOfACrashedReplica(t *testing.T) {
 	lt := newLeaseTest(t)
 	var old leaseObject
@@ -230,7 +236,13 @@ func TestLeaseOfACrashedReplica(t *testing.T) {
 	lt.api.version = 1
 	a := lt.replica("a")
 	lt.at(0, a)
+	lt.at(5*time.Second, a)
 	lt.at(10*time.Second, a)
+	live(t, a, "a", "c")
+	if !lt.api.has("g-c") {
+		t.Fatal("c's Lease was deleted while it counted as live")
+	}
+	lt.at(15*time.Second, a)
 	live(t, a, "a")
 	if lt.api.has("g-c") {
 		t.Error("c's Lease was not deleted")
@@ -243,6 +255,8 @@ func TestLeaseRenewedMeanwhile(t *testing.T) {
 	lt := newLeaseTest(t)
 	a, b := lt.replica("a"), lt.replica("b")
 	lt.at(0, b, a)
+	lt.at(5*time.Second, a)
+	lt.at(10*time.Second, a)
 	lt.api.listed = func(f *fakeAPI) { // b renews right after a's list
 		old := f.leases["g-b"]
 		f.version++
