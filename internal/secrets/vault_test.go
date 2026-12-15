@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -49,6 +50,9 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
 				"data": map[string]any{"username": "meter", "password": f.password, "port": 8080}}})
 		}
+	case "/v1/kv/data/datalink/denied":
+		f.reads++
+		http.Error(w, `{"errors":["1 error occurred:\n\t* permission denied\n\n"]}`, http.StatusForbidden)
 	default:
 		http.Error(w, `{"errors":[]}`, http.StatusNotFound)
 	}
@@ -94,19 +98,21 @@ func TestVaultToken(t *testing.T) {
 		v.cache["datalink/pm 200"] = c
 		v.mu.Unlock()
 	}
-	fake.mu.Lock()
-	fake.password, fake.status = "rotated", http.StatusServiceUnavailable
-	fake.mu.Unlock()
-	expire()
-	if v, err := password.Read(); err != nil || v != "secret" {
-		t.Fatalf("while Vault is down: %q, %v", v, err)
-	}
-	reads, _ := fake.count()
-	if _, err := password.Read(); err != nil {
-		t.Fatal(err)
-	}
-	if again, _ := fake.count(); again != reads {
-		t.Error("Vault was asked again right after it was down")
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		fake.mu.Lock()
+		fake.password, fake.status = "rotated", status
+		fake.mu.Unlock()
+		expire()
+		if v, err := password.Read(); err != nil || v != "secret" {
+			t.Fatalf("while Vault answers %d: %q, %v", status, v, err)
+		}
+		reads, _ := fake.count()
+		if _, err := password.Read(); err != nil {
+			t.Fatal(err)
+		}
+		if again, _ := fake.count(); again != reads {
+			t.Errorf("Vault was asked again right after it answered %d", status)
+		}
 	}
 	fake.mu.Lock()
 	fake.status = 0
@@ -151,6 +157,43 @@ func TestVaultKubernetes(t *testing.T) {
 	v.Role, v.token, v.cache = "other", "", nil
 	if _, err := v.read(ref); err == nil || !strings.Contains(err.Error(), "logging in as other") {
 		t.Errorf("with another role: %v", err)
+	}
+}
+
+// TestVaultRefused: a path the policy refuses costs one read, and one
+// login, per 10 seconds, not per use, and the error says why in one line.
+func TestVaultRefused(t *testing.T) {
+	fake := &fakeVault{token: "first"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	jwt := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(jwt, []byte("service-account-jwt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := &Vault{Address: srv.URL, Mount: "kv", Role: "datalink", AuthMount: "kubernetes", JWTFile: jwt, Client: srv.Client()}
+	for range 5 {
+		if _, err := v.read(VaultRef{"datalink/denied", "password"}); err == nil || !strings.HasSuffix(err.Error(), "status 403 1 error occurred: * permission denied") {
+			t.Fatalf("got %v", err)
+		}
+	}
+	if reads, logins := fake.count(); reads != 2 || logins != 2 {
+		t.Errorf("%d reads and %d logins for 5 uses, want 2 and 2", reads, logins)
+	}
+}
+
+// TestVaultRedirect: the token does not follow a redirect.
+func TestVaultRedirect(t *testing.T) {
+	var leaked atomic.Bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		leaked.Store(r.Header.Get("X-Vault-Token") != "")
+	}))
+	defer elsewhere.Close()
+	srv := httptest.NewServer(http.RedirectHandler(elsewhere.URL+"/v1/kv/data/p", http.StatusTemporaryRedirect))
+	defer srv.Close()
+	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
+	v := &Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: &http.Client{}}
+	if _, err := v.read(VaultRef{"p", "k"}); err == nil || leaked.Load() {
+		t.Errorf("error %v, token sent along %v", err, leaked.Load())
 	}
 }
 

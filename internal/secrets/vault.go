@@ -46,6 +46,7 @@ type Vault struct {
 
 type cached struct {
 	data map[string]any
+	err  error // instead of data, if Vault gave none
 	at   time.Time
 }
 
@@ -64,7 +65,7 @@ var vault atomic.Pointer[Vault]
 func UseVault(v *Vault) { vault.Store(v) }
 
 // unreachable is an error of a request that Vault did not answer, or
-// answered with a server error.
+// answered with a server error or its rate limit.
 type unreachable struct{ error }
 
 func (e unreachable) Unwrap() error { return e.error }
@@ -78,17 +79,23 @@ func (v *Vault) read(ref VaultRef) (string, error) {
 		var down unreachable
 		switch {
 		case err == nil:
-			c = cached{data, time.Now()}
-		case ok && errors.As(err, &down):
+			c = cached{data: data, at: time.Now()}
+		case ok && c.err == nil && errors.As(err, &down):
 			// The last data stays in use, and Vault is asked again later.
 			c.at = time.Now().Add(retryAfter - cacheFor)
 		default:
-			return "", err
+			// The error stands until Vault is asked again, so that a path
+			// the policy refuses does not cost a request, and a login, on
+			// each read.
+			c = cached{err: err, at: time.Now().Add(retryAfter - cacheFor)}
 		}
 		if v.cache == nil {
 			v.cache = map[string]cached{}
 		}
 		v.cache[ref.Path] = c
+	}
+	if c.err != nil {
+		return "", c.err
 	}
 	s, ok := c.data[ref.Key].(string)
 	if !ok {
@@ -170,7 +177,10 @@ func (v *Vault) do(method, path, token string, body []byte, out any) (int, error
 	if token != "" {
 		req.Header.Set("X-Vault-Token", token)
 	}
-	resp, err := v.Client.Do(req)
+	// Go would send the token along to wherever a redirect points.
+	client := *v.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, unreachable{err}
 	}
@@ -187,7 +197,7 @@ func (v *Vault) do(method, path, token string, body []byte, out any) (int, error
 		_ = json.Unmarshal(b, &e)
 		// They can span lines, such as "2 errors occurred:\n\t* permission denied".
 		err := fmt.Errorf("status %d %s", resp.StatusCode, strings.Join(strings.Fields(strings.Join(e.Errors, " ")), " "))
-		if resp.StatusCode >= 500 {
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
 			return resp.StatusCode, unreachable{err}
 		}
 		return resp.StatusCode, err

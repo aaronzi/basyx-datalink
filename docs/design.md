@@ -993,16 +993,18 @@ passwords, OIDC client secrets and the admin token, comes from one of:
   two thirds of the token's lease or when Vault refuses it. A secret is
   read again after a minute; while Vault can not be reached, or answers
   with a server error, the last value stays in use and Vault is asked again
-  every 10 seconds. A secret that Vault refuses or no longer has is an
-  error. `vault.address` must be https, or http on localhost, and
+  every 10 seconds, also while it limits the rate. A secret that Vault
+  refuses or no longer has is an error, which stands for 10 seconds
+  before Vault is asked again. `vault.address` must be https, or http on localhost, and
   redirects are not followed, since Go would send the token along.
 
 They are read when needed, for HTTP on each request and for MQTT on each
 connection attempt, so a corrected or rotated secret is used without a
 restart, from Vault within a minute. OPC UA reads them when it
-creates a session, and gopcua keeps them for its reconnects. They are held
-only in the
-endpoint pool, and never logged, written to the AAS or returned
+creates a session, and gopcua keeps them for its reconnects. The admin
+token is read at the start, so a new one needs a restart. Secrets are held
+only in the endpoint pool, and those from Vault in its cache for a minute.
+They are never logged, written to the AAS or returned
 by the admin API.
 
 ### OPC UA Certificates
@@ -1170,8 +1172,9 @@ request is logged at info level with its route and reason, and a missing
 role with the roles the token has, so that a claim or role name that does
 not match shows in DataLink's log. The token is not logged.
 
-The static token `admin.token` (from an environment variable or a file,
-like other secrets, at least 16 characters) has every role. It is for a
+The static token `admin.token` (from an environment variable, a file or
+Vault, like other secrets, at least 16 characters, read at the start) has
+every role. It is for a
 single operator or development; it can not be used together with
 `admin.oidc`. As for other settings, `DATALINK_ADMIN_TOKEN_FILE` or
 `DATALINK_ADMIN_TOKEN_ENV` set its source.
