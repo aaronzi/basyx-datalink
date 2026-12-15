@@ -31,6 +31,8 @@ type fakeAPI struct {
 	left    []time.Duration  // until each request's deadline, 0 if none
 	listing func(f *fakeAPI) // before each list, under the lock
 	refuse  string           // an Authorization header whose lists get 429
+	late    string           // an Authorization header whose patches land but get 504
+	forbid  string           // an Authorization header whose patches get 403
 	listed  func(f *fakeAPI) // after each list, under the lock
 }
 
@@ -77,6 +79,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		name = body.Metadata.Name
 	case http.MethodPatch:
+		if r.Header.Get("Authorization") == f.forbid {
+			http.Error(w, `{"message":"forbidden"}`, http.StatusForbidden)
+			return
+		}
 		old, ok := f.leases[name]
 		if !ok || r.Header.Get("Content-Type") != "application/merge-patch+json" {
 			http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
@@ -105,6 +111,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.version++
 	body.Metadata.ResourceVersion = strconv.Itoa(f.version)
 	f.leases[name] = body
+	if r.Method == http.MethodPatch && r.Header.Get("Authorization") == f.late {
+		http.Error(w, `{"message":"timeout"}`, http.StatusGatewayTimeout)
+	}
 }
 
 // deadlines records how long each request has until its deadline.
@@ -308,6 +317,50 @@ func TestLeaseListFails(t *testing.T) {
 		lt.at(d, a, b)
 	}
 	live(t, b, "a")
+	live(t, a, "a")
+}
+
+// TestLeaseRenewalAnsweredLate: a replica whose renewals land but answer
+// late counts them from its next list, and keeps its AIMCs, which the
+// others do not take as they see the renewals.
+func TestLeaseRenewalAnsweredLate(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	b.TokenFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(b.TokenFile, []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lt.joined(a, b)
+	lt.api.mu.Lock()
+	lt.api.late = "Bearer b"
+	lt.api.mu.Unlock()
+	for d := 20 * time.Second; d <= 45*time.Second; d += 5 * time.Second {
+		lt.at(d, a, b)
+		live(t, b, "a", "b")
+	}
+	live(t, a, "a", "b")
+}
+
+// TestLeaseRenewalRefused: a replica that can list but not renew steps
+// down before the others count it as gone.
+func TestLeaseRenewalRefused(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	b.TokenFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(b.TokenFile, []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lt.joined(a, b)
+	lt.api.mu.Lock()
+	lt.api.forbid = "Bearer b"
+	lt.api.mu.Unlock()
+	lt.at(20*time.Second, a, b)
+	live(t, b, "a", "b")
+	lt.at(25*time.Second, a, b)
+	live(t, b, "a")
+	lt.at(30*time.Second, a, b)
+	live(t, a, "a", "b")
+	lt.at(35*time.Second, a, b)
 	live(t, a, "a")
 }
 

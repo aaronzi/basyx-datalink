@@ -1134,8 +1134,9 @@ spreads the plans over them:
   matter. It dates a change by the end of the sync whose list showed it, and a
   Lease seen for the first time by then too, not by its renewTime, and
   judges the others as of its last good sync. A
-  replica counts itself as live only while it can renew its Lease and list
-  the others. Each sync's requests end within 2.5 s, so it steps down at
+  replica counts itself as live only while its renewals land; it renews
+  only after a good list, and a renewal whose answer came late counts once
+  its next list shows it. Each sync's requests end within 2.5 s, so it steps down at
   most 12.5 s after its last renewal, before the others count it as gone.
   A new replica, and one whose renewals were 15 s apart, takes AIMCs only
   after 15 s: the others see its Lease within 7.5 s, and one cut off from

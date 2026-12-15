@@ -66,7 +66,9 @@ type Lease struct {
 	mu      sync.Mutex
 	live    []string
 	joined  time.Time            // the end of the first sync, or of one after renewals a lease apart
-	synced  time.Time            // the start of the last sync that renewed and listed
+	synced  time.Time            // the start of the last sync that listed
+	renewed time.Time            // the start of the last sync whose renewal landed
+	sent    time.Time            // the renewTime of a renewal without an answer, sent in the sync at its time
 	seen    map[string]leaseSeen // by Lease name
 }
 
@@ -144,25 +146,28 @@ func (l *Lease) Run(ctx context.Context) {
 func (l *Lease) sync(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, syncFor)
 	defer cancel()
-	start := l.now()
-	items, err := l.renewAndList(ctx, start)
+	start := l.now().UTC().Truncate(time.Microsecond) // as renewTime keeps it
+	items, err, renewErr := l.renewAndList(ctx, start)
 	now := l.now() // the requests may have taken seconds
 	l.mu.Lock()
-	if err != nil {
-		l.Log.Warn("renewing or listing the replicas' Leases failed", "error", err)
-	} else {
-		// Renewals a lease apart, the others may have counted it as gone
-		// and taken its AIMCs, and stop them only once they see it again.
-		if l.synced.IsZero() || now.Sub(l.synced) >= leaseFor {
-			l.joined = now
-		}
-		l.synced = start
+	var renewed time.Time
+	switch {
+	case err != nil:
+		l.Log.Warn("listing the replicas' Leases failed", "error", err)
+	case renewErr != nil:
+		l.Log.Warn("renewing the replica's Lease failed", "error", renewErr)
+	default:
+		renewed = start
 	}
 	if err == nil {
+		l.synced = start
 		present := map[string]bool{}
 		for _, it := range items {
 			name := it.Metadata.Name
 			present[name] = true
+			if t, perr := time.Parse(microTime, it.Spec.RenewTime); name == l.leaseName() && perr == nil && t.Equal(l.sent) && renewed.IsZero() && l.sent.After(l.renewed) {
+				renewed = l.sent // an earlier renewal landed after all
+			}
 			if s, ok := l.seen[name]; ok && s.version == it.Metadata.ResourceVersion {
 				continue
 			}
@@ -177,6 +182,17 @@ func (l *Lease) sync(ctx context.Context) {
 			}
 		}
 	}
+	if err == nil && renewErr != nil {
+		l.sent = start // it may have landed, with a late answer
+	}
+	if !renewed.IsZero() {
+		// Renewals a lease apart, the others may have counted it as gone
+		// and taken its AIMCs, and stop them only once they see it again.
+		if l.renewed.IsZero() || now.Sub(l.renewed) >= leaseFor {
+			l.joined = now
+		}
+		l.renewed = renewed
+	}
 	// As of the last good sync: after a failed one, the others may have
 	// renewed since the last list.
 	var live, expired []string
@@ -189,7 +205,9 @@ func (l *Lease) sync(ctx context.Context) {
 			expired = append(expired, name)
 		}
 	}
-	if !l.synced.IsZero() && now.Sub(l.synced) < stepDownAfter && now.Sub(l.joined) >= joinAfter {
+	// A renewal follows a good list, so this also steps down a replica
+	// that can not list, before a new replica takes AIMCs it would miss.
+	if !l.renewed.IsZero() && now.Sub(l.renewed) < stepDownAfter && now.Sub(l.joined) >= joinAfter {
 		live = append(live, l.Name)
 	}
 	slices.Sort(live)
@@ -222,12 +240,12 @@ func (l *Lease) sync(ctx context.Context) {
 // renewAndList lists the group's Leases and renews this replica's,
 // creating it if it is missing. The list comes first: a replica that
 // renews but can not list would step down while the others still count it.
-func (l *Lease) renewAndList(ctx context.Context, now time.Time) ([]leaseObject, error) {
+func (l *Lease) renewAndList(ctx context.Context, now time.Time) (items []leaseObject, listErr, renewErr error) {
 	var list struct {
 		Items []leaseObject `json:"items"`
 	}
 	if _, err := l.do(ctx, http.MethodGet, "?labelSelector="+url.QueryEscape(label+"="+l.Group), "", nil, &list); err != nil {
-		return nil, fmt.Errorf("listing: %w", err)
+		return nil, err, nil
 	}
 	var own leaseObject
 	own.Spec.HolderIdentity = l.Name
@@ -242,9 +260,9 @@ func (l *Lease) renewAndList(ctx context.Context, now time.Time) ([]leaseObject,
 		_, err = l.do(ctx, http.MethodPost, "", "application/json", own, nil)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("renewing %s: %w", l.leaseName(), err)
+		return list.Items, nil, fmt.Errorf("%s: %w", l.leaseName(), err)
 	}
-	return list.Items, nil
+	return list.Items, nil, nil
 }
 
 func (l *Lease) leaseName() string { return l.Group + "-" + l.Name }
