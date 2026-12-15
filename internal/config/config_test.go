@@ -339,6 +339,7 @@ func TestVaultEverywhere(t *testing.T) {
 	ref := "{ vault: { path: datalink/x, key: k } }"
 	for name, part := range map[string]string{
 		"aas.auth.oidc.clientSecret": "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: c, clientSecret: " + ref + " }\n",
+		"aas.auth.oidc.clientKey":    "aas:\n  submodelRepository: http://x\n  auth:\n    oidc: { tokenUrl: https://idp/token, clientId: c, clientKey: " + ref + " }\n",
 		"events.mqtt":                "events:\n  source: mqtt\n  mqtt: { broker: mqtt://b, username: " + ref + ", password: " + ref + " }\n",
 		"events.amqp":                "events:\n  source: amqp\n  amqp: { broker: amqp://b, address: /queues/x, username: " + ref + ", password: " + ref + " }\n",
 		"events.kafka":               "events:\n  source: kafka\n  kafka: { brokers: [\"b:9092\"], sasl: PLAIN, username: " + ref + ", password: " + ref + " }\n",
