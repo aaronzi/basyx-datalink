@@ -17,7 +17,10 @@ import (
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
+	"github.com/eclipse-basyx/basyx-datalink/internal/metricstest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
@@ -195,6 +198,27 @@ func TestRetry(t *testing.T) {
 	run(t, w)
 	_ = write(w, p, sink, 7.0)
 	eventually(t, r, "7")
+}
+
+// TestMetrics: each write counts once, by result.
+func TestMetrics(t *testing.T) {
+	count := func(result string) float64 {
+		return metricstest.Value(t, "datalink.writes", attribute.String("result", result))
+	}
+	ok, failed, refused := count("ok"), count("failed"), count("refused")
+	down := &recorder{fail: 1, failWith: errors.New("server down")}
+	w := newWriter(down)
+	run(t, w)
+	_ = write(w, p, sink, 7.0) // fails, and then goes through
+	forbidden := &recorder{fail: 1, failWith: fmt.Errorf("patch: %w", client.ErrForbidden)}
+	w = newWriter(forbidden)
+	run(t, w)
+	_ = write(w, p, sink, 7.0) // is refused
+	for deadline := time.Now().Add(5 * time.Second); count("ok") != ok+1 || count("failed") != failed+1 || count("refused") != refused+1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("ok %v, failed %v, refused %v", count("ok")-ok, count("failed")-failed, count("refused")-refused)
+		}
+	}
 }
 
 func TestPermanentErrorIsNotRetried(t *testing.T) {

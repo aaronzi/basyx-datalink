@@ -121,6 +121,7 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 			return nil, err
 		}
 		c.conn = conn
+		connections.Add(context.Background(), 1, modbusConnection)
 	}
 	conn := c.conn
 	_ = conn.SetDeadline(deadline)
@@ -133,12 +134,14 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 		// connection is not used again.
 		_ = conn.Close()
 		c.conn = nil
+		connections.Add(context.Background(), -1, modbusConnection)
 		return nil, ctx.Err()
 	}
 	var exception ModbusException
 	if err != nil && !errors.As(err, &exception) {
 		_ = c.conn.Close()
 		c.conn = nil
+		connections.Add(context.Background(), -1, modbusConnection)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -163,6 +166,7 @@ func (c *modbusConn) close() {
 	if c.conn != nil {
 		_ = c.conn.Close()
 		c.conn = nil
+		connections.Add(context.Background(), -1, modbusConnection)
 	}
 }
 

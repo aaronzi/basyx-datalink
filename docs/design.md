@@ -243,6 +243,9 @@ admin:
     # jwksUrl: the issuer's keys, if not found by discovery at the issuer
     rolesClaim: realm_access.roles   # Keycloak's realm roles, the default
   # token: { file: /run/secrets/datalink-admin-token }   # instead of oidc, every role
+
+metrics:
+  listen: :9090     # GET /metrics for Prometheus, without a token; "" (the default) turns it off
 ```
 
 The file is read at startup. The milestone that adds a setting also adds
@@ -1094,7 +1097,7 @@ milestone 3. A sketch:
 | `POST /read` | read one AID property once | `device` |
 | `POST /browse` | list OPC UA nodes or MQTT topics of an AID interface | `device` |
 | `GET /healthz`, `GET /readyz` | probes | none |
-| `GET /metrics` | Prometheus | none, on a separate port |
+| `GET /metrics` | Prometheus | none, on a separate port (`metrics.listen`) |
 
 Every call except the probes and metrics needs a bearer token from the
 configured OIDC issuer, with the roles in a configurable claim. Dry runs,
@@ -1252,9 +1255,34 @@ Studio's ADR 0055 keeps live device access out of Studio.
   text is cut to 1 KiB, since a transformation can raise an error of any
   size, and decoding errors name the type and length of a value rather
   than quote it.
-* Metrics (milestone 4, Prometheus and OpenTelemetry): plans by state,
-  evaluations and their duration, Lua errors, reads and writes by endpoint
-  and result, open connections, event lag.
+* Metrics, with OpenTelemetry's instruments and its Prometheus exporter, at
+  `GET /metrics` on `metrics.listen`:
+  * `datalink_plans{state}`, the plans on this replica by state;
+  * `datalink_evaluation_duration_seconds{result}`, evaluations by result
+    (`ok`, `error`, or `waiting` for a source a transformation needs);
+  * `datalink_lua_errors_total`, evaluations that failed in the
+    transformation: an error it raised, its time limit, or a result that is
+    no table of SinkIds or does not fit its sink's type. An error it raises
+    while a source has no fresh value counts as `waiting` instead, since
+    DataLink can not tell it from reading the missing value;
+  * `datalink_reads_total{endpoint,result}`, the values and errors sources
+    delivered, by the origin of the device's endpoint, or `aas` for an AAS
+    source, and `ok` or `error`;
+  * `datalink_writes_total{result}`, writes to the AAS: `ok`, `refused` by
+    the server, or `failed` and retried. The AAS client picks the server,
+    so writes are not by endpoint;
+  * `datalink_connections{protocol}`, the MQTT, Modbus and OPC UA
+    connections DataLink holds. MQTT connections and unsecured OPC UA
+    sessions reconnect on their own and count while they do, so a broker
+    or server that is down shows in the read errors rather than here.
+    HTTP connections are pooled by `net/http` and not counted;
+  * `datalink_event_lag_seconds`, from the time of a change in an event of
+    BaSyx Go until DataLink takes the event. Events from before DataLink
+    started, which the feed and Kafka read again, are left out;
+  * the Go runtime and the process.
+
+  The metrics name device origins but no values. Like the probes they need
+  no token, so the port should be reachable only by the monitoring.
 * Traces (milestone 4): one span per evaluation with its reads and writes.
 * `readyz` is ready once a discovery has been applied, fully or in part;
   until then, also while discoveries fail, it is not. `healthz` reports
@@ -1283,6 +1311,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/netguard` | the allowlist dialer |
 | `internal/modbussim` | a minimal Modbus TCP server for tests and the demo |
 | `internal/mqtttest` | a minimal MQTT 5 broker for tests |
+| `internal/metricstest` | what the instruments measured, for tests |
 | `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API |
@@ -1316,6 +1345,7 @@ Foundation in the change that first uses it.
 | Admin tokens | `github.com/coreos/go-oidc/v3` | Apache-2.0 | 3 |
 | Leases | `k8s.io/client-go` | Apache-2.0 | 4 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
+| Metrics endpoint | `github.com/prometheus/client_golang` | Apache-2.0 | 4 |
 | Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same

@@ -16,6 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
@@ -52,11 +55,16 @@ func (l *Loop) Ready() bool { return l.ready.Load() }
 // deliver again only what they delivered shortly before.
 const seenMax = 10000
 
+var eventLag, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/reconfig").Float64Histogram("datalink.event.lag",
+	metric.WithUnit("s"), metric.WithDescription("Time from a change in BaSyx Go, by its event's time, until DataLink takes its event"),
+	metric.WithExplicitBucketBoundaries(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300))
+
 // Run discovers the plans, then applies events until ctx is done. Events
 // that arrive during a discovery wait in the channel and are applied after
 // it, so that nothing between the start of the feed and the discovery is
 // missed. A value on lost runs a full discovery.
 func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan struct{}) {
+	started := time.Now()
 	l.plans, l.readers, l.users = map[string][]plan.Plan{}, map[string][]string{}, map[string][]string{}
 	l.seen = seen{ids: map[string]bool{}}
 	retry := min(time.Second, l.Resync)
@@ -94,6 +102,13 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case e := <-incoming:
 			if l.seen.add(e.ID) {
 				continue
+			}
+			// The feed and Kafka read from a minute before the start, so
+			// older events are replays and not lag.
+			if e.Time.After(started) {
+				// A clock of BaSyx Go ahead of DataLink's would make it
+				// negative, and the histogram's sum would go down.
+				eventLag.Record(ctx, max(0, time.Since(e.Time).Seconds()))
 			}
 			ids := l.concerns(e)
 			if len(ids) == 0 {

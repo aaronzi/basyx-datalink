@@ -31,8 +31,9 @@ const (
 type Event struct {
 	ID         string
 	Type       string
-	Subject    string // the submodel ID
-	SemanticID string // the last key of the submodel's semantic ID, as BaSyx Go sends it, or ""
+	Subject    string    // the submodel ID
+	SemanticID string    // the last key of the submodel's semantic ID, as BaSyx Go sends it, or ""
+	Time       time.Time // when BaSyx Go made the change, or zero
 }
 
 // Feed polls the event feed of BaSyx Go (GET /events).
@@ -121,6 +122,7 @@ type record struct {
 	ID      string `json:"id"`
 	Type    string `json:"type"`
 	Subject string `json:"subject"`
+	Time    string `json:"time"`
 	Data    struct {
 		SemanticID struct {
 			Keys []struct {
@@ -132,6 +134,8 @@ type record struct {
 
 func (r record) event() Event {
 	e := Event{ID: r.ID, Type: r.Type, Subject: r.Subject}
+	// A time that does not parse costs only the event's lag, not the event.
+	e.Time, _ = time.Parse(time.RFC3339Nano, r.Time)
 	if keys := r.Data.SemanticID.Keys; len(keys) > 0 {
 		e.SemanticID = keys[0].Value
 	}

@@ -241,6 +241,7 @@ func (s *opcuaSession) connect(ctx context.Context) (*opcua.Client, error) {
 		return nil, fmt.Errorf("%s: %w", s.endpoint, err)
 	}
 	s.client = c
+	connections.Add(context.Background(), 1, opcuaConnection)
 	return c, nil
 }
 
@@ -391,6 +392,7 @@ func (s *opcuaSession) close() {
 		_ = s.client.Close(ctx)
 		cancel()
 		s.client, s.sub = nil, nil
+		connections.Add(context.Background(), -1, opcuaConnection)
 	}
 }
 

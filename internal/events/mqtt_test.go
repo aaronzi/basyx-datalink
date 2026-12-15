@@ -93,7 +93,8 @@ func TestMQTT(t *testing.T) {
 		b.Publish("basyx/submodelrepository/submodel/"+change, basyxRecord(id, change, "urn:sm"))
 		select {
 		case e := <-got:
-			if e != (Event{ID: id, Type: "io.admin-shell.submodel." + change + ".v1", Subject: "urn:sm", SemanticID: "urn:aimc"}) {
+			if e != (Event{ID: id, Type: "io.admin-shell.submodel." + change + ".v1", Subject: "urn:sm", SemanticID: "urn:aimc",
+				Time: time.Date(2026, 12, 11, 9, 0, 0, 1000, time.UTC)}) {
 				t.Fatalf("got %+v", e)
 			}
 		case <-time.After(3 * time.Second):
@@ -183,9 +184,13 @@ func TestMQTTCredential(t *testing.T) {
 // TestParse: the structured CloudEvents of all brokers.
 func TestParse(t *testing.T) {
 	e, ok, err := parse([]byte(`{"specversion":"1.0","id":"e1","type":"` + SubmodelUpdated + `","subject":"urn:sm",` +
-		`"datacontenttype":"application/json","data":{"semanticId":{"keys":[{"value":"urn:aimc"}]}}}`))
-	if err != nil || !ok || e != (Event{ID: "e1", Type: SubmodelUpdated, Subject: "urn:sm", SemanticID: "urn:aimc"}) {
+		`"time":"2026-12-15T08:30:00.25Z","datacontenttype":"application/json","data":{"semanticId":{"keys":[{"value":"urn:aimc"}]}}}`))
+	if err != nil || !ok || e != (Event{ID: "e1", Type: SubmodelUpdated, Subject: "urn:sm", SemanticID: "urn:aimc", Time: time.Date(2026, 12, 15, 8, 30, 0, 250e6, time.UTC)}) {
 		t.Fatalf("got %+v, %v, %v", e, ok, err)
+	}
+	// A time that does not parse costs only the lag.
+	if e, ok, err := parse([]byte(`{"id":"e1","type":"` + SubmodelUpdated + `","subject":"urn:sm","time":"yesterday"}`)); err != nil || !ok || !e.Time.IsZero() {
+		t.Fatalf("a time that does not parse: %+v, %v, %v", e, ok, err)
 	}
 	if _, ok, err := parse([]byte(`{"id":"e2","type":"io.admin-shell.aas.created.v1","subject":"urn:aas"}`)); ok || err != nil {
 		t.Fatalf("a shell event: %v, %v", ok, err)

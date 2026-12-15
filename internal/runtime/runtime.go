@@ -19,8 +19,13 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
 // Sources reads the sources of plans (the endpoint pool).
@@ -46,6 +51,27 @@ type Sinks interface {
 // again; it doubles up to a maximum of 30 seconds.
 var subscribeRetry = time.Second
 
+// The instruments go to the global meter provider, which main sets when
+// metrics are served.
+var (
+	meter          = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/runtime")
+	evaluations, _ = meter.Float64Histogram("datalink.evaluation.duration", metric.WithUnit("s"),
+		metric.WithDescription("Evaluations of a plan by result: ok, error, or waiting for sources a transformation needs"),
+		metric.WithExplicitBucketBoundaries(0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1))
+	luaErrors, _ = meter.Int64Counter("datalink.lua.errors", metric.WithDescription("Evaluations that failed with an error of the transformation"))
+	reads, _     = meter.Int64Counter("datalink.reads", metric.WithDescription("Values and errors that sources delivered, by endpoint origin, or aas for AAS sources, and result"))
+)
+
+func result(r string) metric.MeasurementOption {
+	return metric.WithAttributeSet(attribute.NewSet(attribute.String("result", r)))
+}
+
+var (
+	resultOK      = result("ok")
+	resultError   = result("error")
+	resultWaiting = result("waiting")
+)
+
 type update struct {
 	source string
 	value  any
@@ -68,6 +94,8 @@ type Runner struct {
 	latest map[string]update
 	wake   chan struct{}
 	status Status
+
+	reads map[string][2]metric.AddOption // by source: ok, error
 }
 
 // Status is the state of a plan, for the admin API.
@@ -123,6 +151,18 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 		latest: map[string]update{},
 		wake:   make(chan struct{}, 1),
 		status: Status{ID: p.ID, State: "starting", Since: time.Now(), Sources: len(p.Sources), Sinks: len(p.Sinks), SourceValues: map[string]Value{}},
+		reads:  map[string][2]metric.AddOption{},
+	}
+	for _, src := range p.Sources {
+		endpoint := "aas"
+		if src.Device != nil {
+			endpoint = secrets.Origin(src.Device.Base)
+		}
+		e := attribute.String("endpoint", endpoint)
+		r.reads[src.ID] = [2]metric.AddOption{
+			metric.WithAttributeSet(attribute.NewSet(e, attribute.String("result", "ok"))),
+			metric.WithAttributeSet(attribute.NewSet(e, attribute.String("result", "error"))),
+		}
 	}
 	go r.run(ctx)
 	return r
@@ -138,6 +178,13 @@ func (r *Runner) Stop() {
 // send keeps the newest update per source and wakes the runner.
 func (r *Runner) send(u update) {
 	u.at = time.Now()
+	if opts, ok := r.reads[u.source]; ok {
+		opt := opts[0]
+		if u.err != nil {
+			opt = opts[1]
+		}
+		reads.Add(context.Background(), 1, opt)
+	}
 	r.mu.Lock()
 	r.latest[u.source] = u
 	r.mu.Unlock()
@@ -205,9 +252,11 @@ func (r *Runner) run(ctx context.Context) {
 			delete(fresh, id)
 		}
 		var err error
+		start := time.Now()
 		if len(fresh) > 0 {
 			err = r.evaluate(ctx, fresh)
 		}
+		took, outcome := time.Since(start).Seconds(), resultOK
 		var scriptErr *luasandbox.ScriptError
 		switch {
 		case err != nil && len(fresh) < len(r.plan.Sources) && errors.As(err, &scriptErr):
@@ -215,12 +264,21 @@ func (r *Runner) run(ctx context.Context) {
 			// value, as the demo's do: nothing is written until it has one.
 			r.log.Debug("waiting for sources", "error", short(err))
 			degraded(stale, setState)
+			outcome = resultWaiting
 		case err != nil:
 			setState("failing", "error", short(err))
+			outcome = resultError
+			var transformErr *transformError
+			if errors.As(err, &transformErr) && ctx.Err() == nil {
+				luaErrors.Add(ctx, 1)
+			}
 		default:
 			if !degraded(stale, setState) {
 				setState("running")
 			}
+		}
+		if len(fresh) > 0 {
+			evaluations.Record(ctx, took, outcome)
 		}
 	}
 }
@@ -294,15 +352,27 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 	stop()
 }
 
+// transformError is an error of the transformation, such as an error it
+// raised, its time limit, a result that is no table, or a result that does
+// not fit its sink's type.
+type transformError struct{ error }
+
+func (e *transformError) Unwrap() error { return e.error }
+
 // evaluate runs the mapping on the values of the sources that have a fresh
 // one and queues the results.
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
-		return err
+		return &transformError{err}
 	}
 	if r.plan.Script != nil {
-		return r.sinks.Write(&r.plan, writes)
+		// The writer refuses only values that do not fit their sink, which
+		// here are the transformation's results.
+		if err := r.sinks.Write(&r.plan, writes); err != nil {
+			return &transformError{err}
+		}
+		return nil
 	}
 	// Without a transformation the pairs are independent.
 	var errs []error
