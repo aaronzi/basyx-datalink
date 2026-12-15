@@ -43,6 +43,9 @@ credentials:
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.Replicas.Lease != "none" || c.Replicas.Group != "datalink" {
+		t.Errorf("replicas %+v", c.Replicas)
+	}
 	if c.Polling.Default != 7*time.Second || c.Polling.Minimum != 100*time.Millisecond || c.Lua.CallStackSize != 64 {
 		t.Fatalf("got %+v", c)
 	}
@@ -243,6 +246,9 @@ func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
 		"NaN writes":                  "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
 		"too many writes":             "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: 2e9\n",
+		"unknown replicas.lease":      "aas:\n  submodelRepository: http://x\nreplicas: { lease: etcd }\n",
+		"replicas.group not a label":  "aas:\n  submodelRepository: http://x\nreplicas: { lease: kubernetes, group: DataLink }\n",
+		"replicas.group too long":     "aas:\n  submodelRepository: http://x\nreplicas: { group: datalink-with-a-name-longer-than-forty-chars }\n",
 		"origin without a scheme":     "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
 		"origin with a path":          "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
 		"binding without origin":      "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",

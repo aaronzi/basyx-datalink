@@ -580,3 +580,10 @@ func TestTracerProvider(t *testing.T) {
 		t.Errorf("service %q, spans %v", service, rs.ScopeSpans)
 	}
 }
+
+func TestKubernetesLeaseOutsideAPod(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	if _, err := kubernetesLease("datalink", slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), "Kubernetes pod") {
+		t.Errorf("got %v", err)
+	}
+}

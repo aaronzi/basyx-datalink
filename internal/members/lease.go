@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package members
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// leaseFor is how long a replica counts as live after its Lease was
+	// last seen to change.
+	leaseFor = 15 * time.Second
+	// renewEvery is how often a replica renews its Lease and lists the
+	// others.
+	renewEvery = 5 * time.Second
+	// joinAfter is how long a new replica waits before it takes AIMCs,
+	// so that the others have seen it and stopped them.
+	joinAfter = renewEvery + time.Second
+	// label marks the Leases of DataLink replicas; its value is the group.
+	label = "basyx.eclipse.org/datalink"
+	// microTime is the format of a Lease's renewTime.
+	microTime = "2006-01-02T15:04:05.000000Z07:00"
+)
+
+// Lease is the set of replicas that renew a Kubernetes Lease of their group
+// in one namespace, each its own. Others count as live while their Lease
+// changes, by this replica's clock, so that the clocks of the nodes do not
+// matter. This replica counts itself as live only while it can renew and
+// list, and steps down before the others would count it as gone.
+type Lease struct {
+	API       string // such as https://10.96.0.1:443
+	Namespace string
+	Group     string
+	Name      string // this replica's, such as its pod's
+	TokenFile string // the service account token, read for each request
+	Client    *http.Client
+	Log       *slog.Logger
+
+	now     func() time.Time // time.Now if nil
+	once    sync.Once
+	changed chan struct{}
+	mu      sync.Mutex
+	live    []string
+	joined  time.Time            // the first sync
+	synced  time.Time            // the start of the last sync that renewed and listed
+	seen    map[string]leaseSeen // by Lease name
+}
+
+type leaseSeen struct {
+	holder, version string
+	at              time.Time // when the version was first seen
+}
+
+// leaseObject is the part of a coordination.k8s.io/v1 Lease that DataLink
+// reads and writes.
+type leaseObject struct {
+	APIVersion string `json:"apiVersion,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Metadata   struct {
+		Name            string            `json:"name,omitempty"`
+		ResourceVersion string            `json:"resourceVersion,omitempty"`
+		Labels          map[string]string `json:"labels,omitempty"`
+	} `json:"metadata"`
+	Spec struct {
+		HolderIdentity       string `json:"holderIdentity"`
+		LeaseDurationSeconds int    `json:"leaseDurationSeconds"`
+		RenewTime            string `json:"renewTime"`
+	} `json:"spec"`
+}
+
+func (l *Lease) init() {
+	l.once.Do(func() {
+		l.changed = make(chan struct{}, 1)
+		l.seen = map[string]leaseSeen{}
+		if l.now == nil {
+			l.now = time.Now
+		}
+	})
+}
+
+// Self gives this replica's name.
+func (l *Lease) Self() string { return l.Name }
+
+// Live gives the names of the live replicas.
+func (l *Lease) Live() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.live)
+}
+
+// Changed receives a value when Live changes.
+func (l *Lease) Changed() <-chan struct{} {
+	l.init()
+	return l.changed
+}
+
+// Run renews this replica's Lease and follows the others' until ctx is
+// done, then deletes its Lease so that the others take its AIMCs at once.
+func (l *Lease) Run(ctx context.Context) {
+	l.init()
+	t := time.NewTicker(renewEvery)
+	defer t.Stop()
+	for {
+		l.sync(ctx)
+		select {
+		case <-ctx.Done():
+			dctx, cancel := context.WithTimeout(context.Background(), renewEvery)
+			defer cancel()
+			if _, err := l.do(dctx, http.MethodDelete, "/"+l.leaseName(), "", nil, nil); err != nil {
+				l.Log.Warn("deleting the replica's Lease failed", "error", err)
+			}
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// sync renews this replica's Lease, lists the group's, deletes those that
+// expired, and updates Live.
+func (l *Lease) sync(ctx context.Context) {
+	start := l.now()
+	items, err := l.renewAndList(ctx, start)
+	l.mu.Lock()
+	if err != nil {
+		l.Log.Warn("renewing or listing the replicas' Leases failed", "error", err)
+	} else {
+		l.synced = start
+		if l.joined.IsZero() {
+			l.joined = start
+		}
+	}
+	if err == nil {
+		present := map[string]bool{}
+		for _, it := range items {
+			name := it.Metadata.Name
+			present[name] = true
+			s, ok := l.seen[name]
+			if ok && s.version == it.Metadata.ResourceVersion {
+				continue
+			}
+			s = leaseSeen{holder: it.Spec.HolderIdentity, version: it.Metadata.ResourceVersion, at: start}
+			// A Lease seen for the first time counts from its renewal if
+			// that was before, such as one of a replica that crashed.
+			if t, err := time.Parse(microTime, it.Spec.RenewTime); !ok && err == nil && t.Before(start) {
+				s.at = t
+			}
+			l.seen[name] = s
+		}
+		for name := range l.seen {
+			if !present[name] {
+				delete(l.seen, name)
+			}
+		}
+	}
+	// After a failed sync, the others count by what was seen before.
+	var live, expired []string
+	for name, s := range l.seen {
+		switch {
+		case name == l.leaseName():
+		case start.Sub(s.at) < leaseFor:
+			live = append(live, s.holder)
+		case err == nil:
+			expired = append(expired, name)
+		}
+	}
+	// This replica steps down a renewal before the others would count it
+	// as gone, since it sees that only at its next sync.
+	if !l.synced.IsZero() && start.Sub(l.synced) < leaseFor-renewEvery && start.Sub(l.joined) >= joinAfter {
+		live = append(live, l.Name)
+	}
+	slices.Sort(live)
+	live = slices.Compact(live)
+	versions := map[string]string{}
+	for _, name := range expired {
+		versions[name] = l.seen[name].version
+	}
+	moved := !slices.Equal(live, l.live)
+	if moved {
+		l.live = live
+	}
+	l.mu.Unlock()
+	if moved {
+		l.Log.Info("the live replicas changed", "replicas", live)
+		select {
+		case l.changed <- struct{}{}:
+		default: // a change not taken yet covers this one
+		}
+	}
+	for name, version := range versions {
+		// Only if it has not been renewed since.
+		body := map[string]any{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": map[string]string{"resourceVersion": version}}
+		if status, err := l.do(ctx, http.MethodDelete, "/"+name, "application/json", body, nil); err != nil && status != http.StatusNotFound && status != http.StatusConflict {
+			l.Log.Warn("deleting an expired Lease failed", "lease", name, "error", err)
+		}
+	}
+}
+
+// renewAndList renews this replica's Lease, creating it if it is missing,
+// and lists the group's Leases.
+func (l *Lease) renewAndList(ctx context.Context, now time.Time) ([]leaseObject, error) {
+	var own leaseObject
+	own.Spec.HolderIdentity = l.Name
+	own.Spec.LeaseDurationSeconds = int(leaseFor / time.Second)
+	own.Spec.RenewTime = now.UTC().Format(microTime)
+	patch := map[string]any{"spec": own.Spec}
+	status, err := l.do(ctx, http.MethodPatch, "/"+l.leaseName(), "application/merge-patch+json", patch, nil)
+	if status == http.StatusNotFound {
+		own.APIVersion, own.Kind = "coordination.k8s.io/v1", "Lease"
+		own.Metadata.Name = l.leaseName()
+		own.Metadata.Labels = map[string]string{label: l.Group}
+		_, err = l.do(ctx, http.MethodPost, "", "application/json", own, nil)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("renewing %s: %w", l.leaseName(), err)
+	}
+	var list struct {
+		Items []leaseObject `json:"items"`
+	}
+	if _, err := l.do(ctx, http.MethodGet, "?labelSelector="+url.QueryEscape(label+"="+l.Group), "", nil, &list); err != nil {
+		return nil, fmt.Errorf("listing: %w", err)
+	}
+	return list.Items, nil
+}
+
+func (l *Lease) leaseName() string { return l.Group + "-" + l.Name }
+
+// do sends a request for the namespace's Leases, path after their
+// collection, and decodes the answer into out if it is not nil.
+func (l *Lease) do(ctx context.Context, method, path, contentType string, body, out any) (int, error) {
+	token, err := os.ReadFile(l.TokenFile)
+	if err != nil {
+		return 0, err
+	}
+	var payload io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, err
+		}
+		payload = bytes.NewReader(b)
+	}
+	u := strings.TrimSuffix(l.API, "/") + "/apis/coordination.k8s.io/v1/namespaces/" + url.PathEscape(l.Namespace) + "/leases" + path
+	req, err := http.NewRequestWithContext(ctx, method, u, payload)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	req.Header.Set("Accept", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := l.Client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return resp.StatusCode, err
+	}
+	if resp.StatusCode/100 != 2 {
+		var status struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(b, &status)
+		return resp.StatusCode, fmt.Errorf("status %d %s", resp.StatusCode, status.Message)
+	}
+	if out != nil {
+		return resp.StatusCode, json.Unmarshal(b, out)
+	}
+	return resp.StatusCode, nil
+}

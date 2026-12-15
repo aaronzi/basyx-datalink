@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -201,6 +202,13 @@ type Config struct {
 		} `yaml:"kubernetes"`
 	} `yaml:"vault"`
 
+	// Replicas share the AIMCs: each runs those it owns by a rendezvous
+	// hash over the live replicas of its group.
+	Replicas struct {
+		Lease string `yaml:"lease"` // none, for one replica, or kubernetes
+		Group string `yaml:"group"` // the replicas that share the AIMCs; the label of their Leases
+	} `yaml:"replicas"`
+
 	Lua struct {
 		Timeout         time.Duration `yaml:"timeout"`
 		CallStackSize   int           `yaml:"callStackSize"`
@@ -225,6 +233,8 @@ func Load(path string) (*Config, error) {
 	c.Vault.Mount = "secret"
 	c.Vault.Kubernetes.Mount = "kubernetes"
 	c.Vault.Kubernetes.TokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	c.Replicas.Lease = "none"
+	c.Replicas.Group = "datalink"
 	c.Lua.Timeout = 100 * time.Millisecond
 	c.Lua.CallStackSize = 256
 	c.Lua.RegistryMaxSize = 65536
@@ -453,11 +463,20 @@ func (c *Config) check() error {
 	} else if usesVault(reflect.ValueOf(*c)) {
 		problems = append(problems, "secrets with a vault reference need vault.address")
 	}
+	if !slices.Contains([]string{"none", "kubernetes"}, c.Replicas.Lease) {
+		problems = append(problems, "replicas.lease must be none or kubernetes")
+	}
+	if !group.MatchString(c.Replicas.Group) {
+		problems = append(problems, "replicas.group must be lower-case letters, digits and dashes, at most 40")
+	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
 }
+
+// group is a label value that leaves room in a Lease's name for the pod's.
+var group = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
 
 // usesVault tells whether a secret in v comes from Vault.
 func usesVault(v reflect.Value) bool {

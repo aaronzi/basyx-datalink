@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package members
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeAPI serves the Leases of namespace ns.
+type fakeAPI struct {
+	mu      sync.Mutex
+	leases  map[string]leaseObject
+	version int
+	down    bool
+	auth    []string         // Authorization headers
+	listed  func(f *fakeAPI) // after each list, under the lock
+}
+
+func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.auth = append(f.auth, r.Header.Get("Authorization"))
+	if f.down {
+		http.Error(w, `{"message":"down"}`, http.StatusServiceUnavailable)
+		return
+	}
+	name, ok := strings.CutPrefix(r.URL.Path, "/apis/coordination.k8s.io/v1/namespaces/ns/leases")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	name = strings.TrimPrefix(name, "/")
+	var body leaseObject
+	switch r.Method {
+	case http.MethodGet:
+		var items []leaseObject
+		for _, l := range f.leases {
+			if r.URL.Query().Get("labelSelector") == label+"="+l.Metadata.Labels[label] {
+				items = append(items, l)
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		if f.listed != nil {
+			f.listed(f)
+		}
+		return
+	case http.MethodPost:
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if _, ok := f.leases[body.Metadata.Name]; ok {
+			http.Error(w, `{"message":"exists"}`, http.StatusConflict)
+			return
+		}
+		name = body.Metadata.Name
+	case http.MethodPatch:
+		old, ok := f.leases[name]
+		if !ok || r.Header.Get("Content-Type") != "application/merge-patch+json" {
+			http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		old.Spec = body.Spec
+		body = old
+	case http.MethodDelete:
+		old, ok := f.leases[name]
+		if !ok {
+			http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
+			return
+		}
+		var options struct {
+			Preconditions struct{ ResourceVersion string }
+		}
+		_ = json.NewDecoder(r.Body).Decode(&options)
+		if v := options.Preconditions.ResourceVersion; v != "" && v != old.Metadata.ResourceVersion {
+			http.Error(w, `{"message":"conflict"}`, http.StatusConflict)
+			return
+		}
+		delete(f.leases, name)
+		return
+	}
+	f.version++
+	body.Metadata.ResourceVersion = strconv.Itoa(f.version)
+	f.leases[name] = body
+}
+
+func (f *fakeAPI) has(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.leases[name]
+	return ok
+}
+
+type leaseTest struct {
+	t     *testing.T
+	api   *fakeAPI
+	srv   *httptest.Server
+	clock time.Time
+	token string
+}
+
+func newLeaseTest(t *testing.T) *leaseTest {
+	api := &fakeAPI{leases: map[string]leaseObject{}}
+	srv := httptest.NewTLSServer(api)
+	t.Cleanup(srv.Close)
+	lt := &leaseTest{t: t, api: api, srv: srv, clock: time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), token: filepath.Join(t.TempDir(), "token")}
+	lt.setToken("first")
+	return lt
+}
+
+func (lt *leaseTest) setToken(token string) {
+	if err := os.WriteFile(lt.token, []byte(token+"\n"), 0o600); err != nil {
+		lt.t.Fatal(err)
+	}
+}
+
+func (lt *leaseTest) replica(name string) *Lease {
+	l := &Lease{API: lt.srv.URL, Namespace: "ns", Group: "g", Name: name, TokenFile: lt.token, Client: lt.srv.Client(),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), now: func() time.Time { return lt.clock }}
+	l.init()
+	return l
+}
+
+// at moves the clock to start plus d and syncs the replicas.
+func (lt *leaseTest) at(d time.Duration, replicas ...*Lease) {
+	lt.clock = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC).Add(d)
+	for _, l := range replicas {
+		l.sync(context.Background())
+	}
+}
+
+func live(t *testing.T, l *Lease, want ...string) {
+	t.Helper()
+	if got := l.Live(); !slices.Equal(got, want) {
+		t.Fatalf("%s sees %v, want %v", l.Name, got, want)
+	}
+}
+
+func changed(l *Lease) bool {
+	select {
+	case <-l.Changed():
+		return true
+	default:
+		return false
+	}
+}
+
+// TestLeaseJoinAndLeave: a replica takes AIMCs after the others have seen
+// it, and one that stops renewing counts as gone after 15 seconds.
+func TestLeaseJoinAndLeave(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.at(0, a)
+	live(t, a)
+	lt.at(5*time.Second, a)
+	live(t, a)
+	if changed(a) {
+		t.Error("a change before one")
+	}
+	lt.at(10*time.Second, a, b)
+	live(t, a, "a")
+	live(t, b, "a") // b joins only after the others have seen it
+	if !changed(a) || changed(a) {
+		t.Error("not one change")
+	}
+	lt.at(15*time.Second, a, b)
+	live(t, a, "a", "b")
+	live(t, b, "a")
+	lt.at(20*time.Second, a, b)
+	live(t, b, "a", "b")
+	// b stops renewing; a sees its last renewal, at 20 s, at 30 s.
+	lt.at(30*time.Second, a)
+	lt.at(40*time.Second, a)
+	live(t, a, "a", "b")
+	lt.at(45*time.Second, a)
+	live(t, a, "a")
+	if lt.api.has("g-b") {
+		t.Error("b's expired Lease was not deleted")
+	}
+}
+
+// TestLeaseStepsDown: a replica that can not renew stops counting itself
+// as live before the others count it as gone, and keeps its last view of
+// the others.
+func TestLeaseStepsDown(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.at(0, b, a)
+	lt.at(10*time.Second, b, a)
+	live(t, a, "a", "b")
+	changed(a)
+	lt.api.mu.Lock()
+	lt.api.down = true
+	lt.api.mu.Unlock()
+	lt.at(15*time.Second, a)
+	live(t, a, "a", "b")
+	lt.at(20*time.Second, a)
+	live(t, a, "b")
+	if !changed(a) {
+		t.Error("no change when a stepped down")
+	}
+	lt.api.mu.Lock()
+	lt.api.down = false
+	lt.api.mu.Unlock()
+	lt.at(25*time.Second, b, a)
+	live(t, a, "a", "b")
+}
+
+// TestLeaseOfACrashedReplica: a Lease that was renewed long ago counts as
+// gone when it is first seen, and is deleted.
+func TestLeaseOfACrashedReplica(t *testing.T) {
+	lt := newLeaseTest(t)
+	var old leaseObject
+	old.Metadata.Name, old.Metadata.ResourceVersion, old.Metadata.Labels = "g-c", "1", map[string]string{label: "g"}
+	old.Spec.HolderIdentity, old.Spec.RenewTime = "c", lt.clock.Add(-time.Hour).Format(microTime)
+	lt.api.leases["g-c"] = old
+	lt.api.version = 1
+	a := lt.replica("a")
+	lt.at(0, a)
+	lt.at(10*time.Second, a)
+	live(t, a, "a")
+	if lt.api.has("g-c") {
+		t.Error("c's Lease was not deleted")
+	}
+}
+
+// TestLeaseRenewedMeanwhile: a Lease renewed after the list that showed it
+// expired is not deleted.
+func TestLeaseRenewedMeanwhile(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.at(0, b, a)
+	lt.api.listed = func(f *fakeAPI) { // b renews right after a's list
+		old := f.leases["g-b"]
+		f.version++
+		old.Metadata.ResourceVersion = strconv.Itoa(f.version)
+		f.leases["g-b"] = old
+	}
+	lt.at(15*time.Second, a)
+	if !lt.api.has("g-b") {
+		t.Error("b's Lease was deleted after b renewed it")
+	}
+}
+
+// TestLeaseRun: Run creates the Lease with a fresh token for each request,
+// and deletes it when it stops.
+func TestLeaseRun(t *testing.T) {
+	lt := newLeaseTest(t)
+	a := lt.replica("a")
+	a.now = time.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	for deadline := time.Now().Add(5 * time.Second); !lt.api.has("g-a"); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no Lease")
+		}
+	}
+	lt.setToken("second")
+	cancel()
+	<-done
+	if lt.api.has("g-a") {
+		t.Error("the Lease was not deleted")
+	}
+	lt.api.mu.Lock()
+	defer lt.api.mu.Unlock()
+	if first, last := lt.api.auth[0], lt.api.auth[len(lt.api.auth)-1]; first != "Bearer first" || last != "Bearer second" {
+		t.Errorf("tokens %q, %q", first, last)
+	}
+}

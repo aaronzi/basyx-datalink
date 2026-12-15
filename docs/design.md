@@ -253,6 +253,10 @@ admin:
     rolesClaim: realm_access.roles   # Keycloak's realm roles, the default
   # token: { file: /run/secrets/datalink-admin-token }   # instead of oidc, every role
 
+replicas:           # replicas that share the AIMCs (see Scaling)
+  lease: kubernetes # none (one replica, the default) or kubernetes
+  group: datalink   # the replicas that share the AIMCs, the default
+
 metrics:
   listen: :9090     # GET /metrics for Prometheus, without a token; "" (the default) turns it off
 traces:
@@ -1108,8 +1112,11 @@ DataLink can not do more than its identity allows, whatever an AIMC says.
 DataLink replicas are stateless and run the same configuration. Milestone 4
 spreads the plans over them:
 
-* Each replica registers itself with a lease (a Kubernetes Lease, or a
-  Postgres advisory lock for installations without Kubernetes) and renews it.
+* Each replica registers itself with a lease and renews it. With
+  `replicas.lease: kubernetes`, that is a Kubernetes Lease in the pod's
+  namespace, named after `replicas.group` and the pod, with the group as the
+  label `basyx.eclipse.org/datalink`. A Postgres advisory lock for
+  installations without Kubernetes may follow.
 * The live replicas are the members of a rendezvous hash. The unit of
   ownership is the AIMC submodel: all plans of one AIMC run on the same
   replica. Its ID is stable, unlike the positional plan IDs, and one owner
@@ -1120,6 +1127,16 @@ spreads the plans over them:
 * When a lease expires, the remaining replicas recompute the hash and start
   the AIMCs they now own. With a lease duration of 15 s and a renewal every
   5 s, a killed replica's mappings move within the 30 s of #1.
+* A replica counts another as live while it sees the other's Lease change
+  within 15 s, by its own clock, so that the clocks of the nodes do not
+  matter. It counts itself as live only while it can renew its Lease and
+  list the others, and steps down 10 s after its last success, before the
+  others count it as gone. A new replica takes AIMCs only after 6 s, once
+  the others have seen it and stopped them. A replica that stops deletes
+  its Lease after its plans stopped, so the others take them at once, and
+  the replicas delete expired Leases, such as those of crashed pods.
+* The pod's service account needs the verbs list, create, patch and delete
+  on `leases` of `coordination.k8s.io` in its namespace.
 * Each replica lists all AIMCs and follows all events, but compiles and
   runs only the AIMCs it owns, and drops events for the others. When the
   replicas change, it stops the AIMCs it no longer owns at once, even
@@ -1406,14 +1423,13 @@ Foundation in the change that first uses it.
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
 | Admin tokens | `github.com/coreos/go-oidc/v3` | Apache-2.0 | 3 |
-| Leases | `k8s.io/client-go` | Apache-2.0 | 4 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
 | Metrics endpoint | `github.com/prometheus/client_golang` | Apache-2.0 | 4 |
 | Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
-brokers, and go-oidc the one it verifies tokens with. HTTP, and Vault's
-API, use `net/http`. Modbus TCP needs only the four read
+brokers, and go-oidc the one it verifies tokens with. HTTP, Vault's API
+and the Kubernetes Leases use `net/http`. Modbus TCP needs only the four read
 functions, a few lines of framing, so DataLink implements them rather than
 adding a library, and dials through the allowlist like HTTP and MQTT.
 

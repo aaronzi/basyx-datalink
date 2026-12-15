@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -140,6 +141,19 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		}
 		defer stopMetrics()
 	}
+	var replicas members.Set = members.Single("datalink")
+	if cfg.Replicas.Lease == "kubernetes" {
+		lease, err := kubernetesLease(cfg.Replicas.Group, log)
+		if err != nil {
+			return err
+		}
+		lctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { lease.Run(lctx); close(done) }()
+		// After the plans stop, so that the others take them only then.
+		defer func() { stop(); <-done }()
+		replicas = lease
+	}
 	defer supervisor.StopAll()
 
 	options := plan.Options{
@@ -228,7 +242,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	}
 	loop := &reconfig.Loop{
 		Load:     loader{aas, options},
-		Members:  members.Single("datalink"),
+		Members:  replicas,
 		Apply:    supervisor.Apply,
 		Resync:   cfg.Events.Resync,
 		Debounce: 500 * time.Millisecond,
@@ -361,6 +375,32 @@ func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) 
 		_ = srv.Shutdown(ctx)
 		_ = callback.Unregister()
 	}, nil
+}
+
+// kubernetesLease is the membership of the pod by a Lease in its namespace,
+// with its service account.
+func kubernetesLease(group string, log *slog.Logger) (*members.Lease, error) {
+	const account = "/var/run/secrets/kubernetes.io/serviceaccount/"
+	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+	if host == "" || port == "" {
+		return nil, errors.New("replicas.lease kubernetes needs to run in a Kubernetes pod")
+	}
+	namespace, err := os.ReadFile(account + "namespace")
+	if err != nil {
+		return nil, fmt.Errorf("replicas.lease: %w", err)
+	}
+	roots, err := certificates("replicas.lease", account+"ca.crt")
+	if err != nil {
+		return nil, err
+	}
+	name, err := os.Hostname() // the pod's name
+	if err != nil {
+		return nil, fmt.Errorf("replicas.lease: %w", err)
+	}
+	return &members.Lease{API: "https://" + net.JoinHostPort(host, port), Namespace: strings.TrimSpace(string(namespace)),
+		Group: group, Name: name, TokenFile: account + "token", Log: log,
+		// Shorter than a renewal, so that a hanging request does not delay the next.
+		Client: &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}}, nil
 }
 
 // loader reads the plans from the repository or through the registries.

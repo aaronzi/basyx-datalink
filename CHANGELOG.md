@@ -8,6 +8,13 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Replicas can share the AIMCs: with `replicas.lease: kubernetes`, each
+  replica holds a Kubernetes Lease in its namespace and runs the AIMCs it
+  owns by a rendezvous hash over the live replicas of `replicas.group`.
+  When a replica stops or is gone for 15 seconds, the others take its
+  AIMCs. The service account needs list, create, patch and delete on
+  Leases. The default, `none`, runs every AIMC on one replica.
+
 * Secrets can come from a KV version 2 engine of HashiCorp Vault or
   OpenBao: `{ vault: { path, key } }` wherever `env` or `file` is allowed,
   with `vault.address` and a token or a Kubernetes login. DataLink reads a
