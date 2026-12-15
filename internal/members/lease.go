@@ -265,7 +265,9 @@ func (l *Lease) renewAndList(ctx context.Context, now time.Time) (items []leaseO
 	return list.Items, nil, nil
 }
 
-func (l *Lease) leaseName() string { return l.Group + "-" + l.Name }
+// leaseName joins with a dot, which a group can not contain, so that two
+// groups never share a name.
+func (l *Lease) leaseName() string { return l.Group + "." + l.Name }
 
 // do sends a request for the namespace's Leases, path after their
 // collection, and decodes the answer into out if it is not nil.

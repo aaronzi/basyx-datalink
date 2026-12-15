@@ -233,7 +233,7 @@ func TestLeaseJoinAndLeave(t *testing.T) {
 	live(t, a, "a", "b")
 	lt.at(50*time.Second, a)
 	live(t, a, "a")
-	if lt.api.has("g-b") {
+	if lt.api.has("g.b") {
 		t.Error("b's expired Lease was not deleted")
 	}
 }
@@ -427,10 +427,10 @@ func TestLeaseRenewedDuringASlowSync(t *testing.T) {
 	lt.at(5*time.Second, a, b)
 	lt.at(10*time.Second, a, b)
 	lt.api.listing = func(f *fakeAPI) { // a renews during b's sync, then stops
-		old := f.leases["g-a"]
+		old := f.leases["g.a"]
 		f.version++
 		old.Metadata.ResourceVersion = strconv.Itoa(f.version)
-		f.leases["g-a"] = old
+		f.leases["g.a"] = old
 		f.listing = nil
 	}
 	lt.at(15 * time.Second)
@@ -456,7 +456,7 @@ func TestLeaseSyncDeadline(t *testing.T) {
 	lt.at(0, b)
 	lt.at(5*time.Second, a)
 	lt.at(20*time.Second, a) // deletes b's expired Lease
-	if lt.api.has("g-b") {
+	if lt.api.has("g.b") {
 		t.Fatal("b's Lease was not deleted")
 	}
 	lt.api.mu.Lock()
@@ -474,21 +474,21 @@ func TestLeaseSyncDeadline(t *testing.T) {
 func TestLeaseOfACrashedReplica(t *testing.T) {
 	lt := newLeaseTest(t)
 	var old leaseObject
-	old.Metadata.Name, old.Metadata.ResourceVersion, old.Metadata.Labels = "g-c", "1", map[string]string{label: "g"}
+	old.Metadata.Name, old.Metadata.ResourceVersion, old.Metadata.Labels = "g.c", "1", map[string]string{label: "g"}
 	old.Spec.HolderIdentity, old.Spec.RenewTime = "c", lt.clock.Add(-time.Hour).Format(microTime)
-	lt.api.leases["g-c"] = old
+	lt.api.leases["g.c"] = old
 	lt.api.version = 1
 	a := lt.replica("a")
 	lt.at(0, a)
 	lt.at(5*time.Second, a)
 	lt.at(10*time.Second, a)
 	live(t, a, "c")
-	if !lt.api.has("g-c") {
+	if !lt.api.has("g.c") {
 		t.Fatal("c's Lease was deleted while it counted as live")
 	}
 	lt.at(15*time.Second, a)
 	live(t, a, "a")
-	if lt.api.has("g-c") {
+	if lt.api.has("g.c") {
 		t.Error("c's Lease was not deleted")
 	}
 }
@@ -502,13 +502,13 @@ func TestLeaseRenewedMeanwhile(t *testing.T) {
 	lt.at(5*time.Second, a)
 	lt.at(10*time.Second, a)
 	lt.api.listed = func(f *fakeAPI) { // b renews right after a's list
-		old := f.leases["g-b"]
+		old := f.leases["g.b"]
 		f.version++
 		old.Metadata.ResourceVersion = strconv.Itoa(f.version)
-		f.leases["g-b"] = old
+		f.leases["g.b"] = old
 	}
 	lt.at(15*time.Second, a)
-	if !lt.api.has("g-b") {
+	if !lt.api.has("g.b") {
 		t.Error("b's Lease was deleted after b renewed it")
 	}
 }
@@ -522,7 +522,7 @@ func TestLeaseRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
-	for deadline := time.Now().Add(5 * time.Second); !lt.api.has("g-a"); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); !lt.api.has("g.a"); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no Lease")
 		}
@@ -530,12 +530,20 @@ func TestLeaseRun(t *testing.T) {
 	lt.setToken("second")
 	cancel()
 	<-done
-	if lt.api.has("g-a") {
+	if lt.api.has("g.a") {
 		t.Error("the Lease was not deleted")
 	}
 	lt.api.mu.Lock()
 	defer lt.api.mu.Unlock()
 	if first, last := lt.api.auth[0], lt.api.auth[len(lt.api.auth)-1]; first != "Bearer first" || last != "Bearer second" {
 		t.Errorf("tokens %q, %q", first, last)
+	}
+}
+
+// TestLeaseNames: two groups with dashes do not share a Lease name.
+func TestLeaseNames(t *testing.T) {
+	a, b := &Lease{Group: "line", Name: "a-datalink-0"}, &Lease{Group: "line-a", Name: "datalink-0"}
+	if a.leaseName() == b.leaseName() {
+		t.Errorf("both %s", a.leaseName())
 	}
 }

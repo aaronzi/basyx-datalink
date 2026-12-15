@@ -38,6 +38,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/members"
 	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -585,5 +586,17 @@ func TestKubernetesLeaseOutsideAPod(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	if _, err := kubernetesLease("datalink", slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), "Kubernetes pod") {
 		t.Errorf("got %v", err)
+	}
+}
+
+type notLive struct{ members.Set }
+
+func (notLive) Live() []string { return []string{"other"} }
+
+func TestReady(t *testing.T) {
+	yes, no := func() bool { return true }, func() bool { return false }
+	single := members.Single("datalink")
+	if !ready(yes, single)() || ready(no, single)() || ready(yes, notLive{single})() {
+		t.Error("ready needs an applied discovery and this replica live")
 	}
 }

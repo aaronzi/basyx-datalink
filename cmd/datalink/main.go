@@ -250,7 +250,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		Log:      log,
 	}
 	if cfg.Admin.Listen != "" {
-		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Tester: dryrun.Tester{AAS: aas, Sources: pool, Options: options}, Plans: supervisor.Status, Ready: loop.Ready, Reload: missed, Log: log})
+		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Tester: dryrun.Tester{AAS: aas, Sources: pool, Options: options}, Plans: supervisor.Status, Ready: ready(loop.Ready, replicas), Reload: missed, Log: log})
 		if err != nil {
 			return err
 		}
@@ -376,6 +376,12 @@ func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) 
 		_ = srv.Shutdown(ctx)
 		_ = callback.Unregister()
 	}, nil
+}
+
+// ready is readyz: a discovery applied, and this replica live, so that a
+// rolling update stops an old pod only once a new one runs its share.
+func ready(applied func() bool, replicas members.Set) func() bool {
+	return func() bool { return applied() && slices.Contains(replicas.Live(), replicas.Self()) }
 }
 
 // kubernetesLease is the membership of the pod by a Lease in its namespace,

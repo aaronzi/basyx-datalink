@@ -1114,7 +1114,7 @@ spreads the plans over them:
 
 * Each replica registers itself with a lease and renews it. With
   `replicas.lease: kubernetes`, that is a Kubernetes Lease in the pod's
-  namespace, named after `replicas.group` and the pod, with the group as the
+  namespace, named `<replicas.group>.<pod>`, with the group as the
   label `basyx.eclipse.org/datalink`. Each installation in a namespace
   needs its own group: with a shared one, its replicas would leave some of
   their AIMCs to the other installation's, which never run them. A Postgres
@@ -1141,7 +1141,9 @@ spreads the plans over them:
   A new replica, and one whose renewals were 15 s apart, takes AIMCs only
   after 15 s: the others see its Lease within 7.5 s, and one cut off from
   the API server steps down by then. Its AIMCs do not run for that time,
-  so a rolling update pauses each new pod's share for 15 to 20 s. A replica that
+  so a rolling update pauses each new pod's share for 15 to 20 s. A new pod
+  is ready only once it counts itself, so the update stops the next old pod
+  only then. A replica that
   stops deletes its Lease after its plans stopped, so the others take them
   at their next sync, within 7.5 s, and the replicas delete expired Leases, such as those of
   crashed pods.
@@ -1374,8 +1376,9 @@ Studio's ADR 0055 keeps live device access out of Studio.
   `datalink` unless they set one. By default every evaluation is traced,
   and a collector that is down loses spans, not evaluations: the batches
   are sent apart from them and dropped when the queue is full.
-* `readyz` is ready once a discovery has been applied, fully or in part;
-  until then, also while discoveries fail, it is not. `healthz` reports
+* `readyz` is ready once a discovery has been applied, fully or in part,
+  and the replica counts itself live (see Scaling); until then, also while
+  discoveries fail or it has stepped down, it is not. `healthz` reports
   the process alive.
 
 ## Packages
