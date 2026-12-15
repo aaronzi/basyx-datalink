@@ -338,6 +338,42 @@ func TestVaultOneAtATime(t *testing.T) {
 	}
 }
 
+// TestVaultDown: the last value stays in use while Vault breaks its answer
+// off or can not be reached at all.
+func TestVaultDown(t *testing.T) {
+	fake := &fakeVault{token: "vault-token", password: "secret"}
+	var short atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if short.Load() {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"data":`))
+			return
+		}
+		fake.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
+	v := &Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client()}
+	ref := VaultRef{"datalink/pm?200", "password"}
+	if _, err := v.read(ref); err != nil {
+		t.Fatal(err)
+	}
+	for _, down := range []func(){func() { short.Store(true) }, srv.Close} {
+		down()
+		v.mu.Lock()
+		c := v.cache[ref.Path]
+		c.at = c.at.Add(-cacheFor)
+		v.cache[ref.Path] = c
+		v.mu.Unlock()
+		if c := v.refresh(ref.Path); c.err != nil {
+			t.Fatalf("the last value was dropped: %v", c.err)
+		}
+		if s, err := v.read(ref); err != nil || s != "secret" {
+			t.Errorf("got %q, %v", s, err)
+		}
+	}
+}
+
 // TestVaultHangs: while Vault hangs, reads that have a last value give it
 // at once, also the one that asks Vault.
 func TestVaultHangs(t *testing.T) {
