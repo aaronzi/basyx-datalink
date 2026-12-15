@@ -28,6 +28,8 @@ type fakeAPI struct {
 	version int
 	down    bool
 	auth    []string         // Authorization headers
+	left    []time.Duration  // until each request's deadline, 0 if none
+	listing func(f *fakeAPI) // before each list, under the lock
 	listed  func(f *fakeAPI) // after each list, under the lock
 }
 
@@ -48,6 +50,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body leaseObject
 	switch r.Method {
 	case http.MethodGet:
+		if f.listing != nil {
+			f.listing(f)
+		}
 		var items []leaseObject
 		for _, l := range f.leases {
 			if r.URL.Query().Get("labelSelector") == label+"="+l.Metadata.Labels[label] {
@@ -97,6 +102,23 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.leases[name] = body
 }
 
+// deadlines records how long each request has until its deadline.
+type deadlines struct {
+	base http.RoundTripper
+	f    *fakeAPI
+}
+
+func (d deadlines) RoundTrip(r *http.Request) (*http.Response, error) {
+	var left time.Duration
+	if t, ok := r.Context().Deadline(); ok {
+		left = time.Until(t)
+	}
+	d.f.mu.Lock()
+	d.f.left = append(d.f.left, left)
+	d.f.mu.Unlock()
+	return d.base.RoundTrip(r)
+}
+
 func (f *fakeAPI) has(name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -128,8 +150,9 @@ func (lt *leaseTest) setToken(token string) {
 }
 
 func (lt *leaseTest) replica(name string) *Lease {
-	l := &Lease{API: lt.srv.URL, Namespace: "ns", Group: "g", Name: name, TokenFile: lt.token, Client: lt.srv.Client(),
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), now: func() time.Time { return lt.clock }}
+	l := &Lease{API: lt.srv.URL, Namespace: "ns", Group: "g", Name: name, TokenFile: lt.token,
+		Client: &http.Client{Transport: deadlines{lt.srv.Client().Transport, lt.api}},
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)), now: func() time.Time { return lt.clock }}
 	l.init()
 	return l
 }
@@ -264,6 +287,56 @@ func TestLeaseSlowFailure(t *testing.T) {
 	}
 	a.sync(context.Background())
 	live(t, a, "b")
+}
+
+// TestLeaseRenewedDuringASlowSync: a renewal seen in a slow sync counts
+// from the end of the list, which it came before, not from the start.
+func TestLeaseRenewedDuringASlowSync(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.at(0, a, b)
+	lt.at(5*time.Second, a, b)
+	lt.at(10*time.Second, a, b)
+	lt.api.listing = func(f *fakeAPI) { // a renews during b's sync, then stops
+		old := f.leases["g-a"]
+		f.version++
+		old.Metadata.ResourceVersion = strconv.Itoa(f.version)
+		f.leases["g-a"] = old
+		f.listing = nil
+	}
+	lt.at(15 * time.Second)
+	b.now = func() time.Time { // the sync's start, then the list's end
+		b.now = func() time.Time { return lt.clock }
+		lt.clock = lt.clock.Add(3 * time.Second)
+		return lt.clock.Add(-3 * time.Second)
+	}
+	b.sync(context.Background())
+	lt.at(20*time.Second, b)
+	lt.at(25*time.Second, b)
+	lt.at(30*time.Second, b)
+	live(t, b, "a", "b")
+	lt.at(35*time.Second, b)
+	live(t, b, "b")
+}
+
+// TestLeaseSyncDeadline: every request of a sync, the deletion of an
+// expired Lease included, ends within syncFor.
+func TestLeaseSyncDeadline(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.at(0, b)
+	lt.at(5*time.Second, a)
+	lt.at(20*time.Second, a) // deletes b's expired Lease
+	if lt.api.has("g-b") {
+		t.Fatal("b's Lease was not deleted")
+	}
+	lt.api.mu.Lock()
+	defer lt.api.mu.Unlock()
+	for i, left := range lt.api.left {
+		if left <= 0 || left > syncFor {
+			t.Errorf("request %d: deadline in %v", i, left)
+		}
+	}
 }
 
 // TestLeaseOfACrashedReplica: a Lease counts from when it is first seen,

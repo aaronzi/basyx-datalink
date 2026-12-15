@@ -400,8 +400,7 @@ func kubernetesLease(group string, log *slog.Logger) (*members.Lease, error) {
 	}
 	return &members.Lease{API: "https://" + net.JoinHostPort(host, port), Namespace: strings.TrimSpace(string(namespace)),
 		Group: group, Name: name, TokenFile: account + "token", Log: log,
-		// Shorter than a renewal, so that a hanging request does not delay the next.
-		Client: &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}}, nil
+		Client: &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}}, nil
 }
 
 // loader reads the plans from the repository or through the registries.

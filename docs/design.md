@@ -1129,14 +1129,16 @@ spreads the plans over them:
   5 s, a killed replica's mappings move within the 30 s of #1.
 * A replica counts another as live while it sees the other's Lease change
   within 15 s, by its own clock, so that the clocks of the nodes do not
-  matter. It counts itself as live only while it can renew its Lease and
-  list the others, and steps down 10 s after its last success, before the
-  others count it as gone. A new replica, and one whose renewals were
-  15 s apart, takes AIMCs only after 6 s, once the others have seen it and stopped
-  them. A Lease counts from when a replica first sees it, not from its
-  renewTime, which is by another node's clock. A replica that stops deletes
-  its Lease after its plans stopped, so the others take them at once, and
-  the replicas delete expired Leases, such as those of crashed pods.
+  matter. It dates a change by the end of the list that showed it, and a
+  Lease seen for the first time by then too, not by its renewTime. A
+  replica counts itself as live only while it can renew its Lease and list
+  the others. Each sync's requests end within 2.5 s, so it steps down at
+  most 12.5 s after its last renewal, before the others count it as gone.
+  A new replica, and one whose renewals were 15 s apart, takes AIMCs only
+  after 6 s, once the others have seen it and stopped them. A replica that
+  stops deletes its Lease after its plans stopped, so the others take them
+  at once, and the replicas delete expired Leases, such as those of
+  crashed pods.
 * The pod's service account needs the verbs list, create, patch and delete
   on `leases` of `coordination.k8s.io` in its namespace.
 * Each replica lists all AIMCs and follows all events, but compiles and

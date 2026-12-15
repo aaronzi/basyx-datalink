@@ -27,6 +27,9 @@ const (
 	// renewEvery is how often a replica renews its Lease and lists the
 	// others.
 	renewEvery = 5 * time.Second
+	// syncFor bounds a sync's requests, so that a replica sees that it
+	// must step down well before the others count it as gone.
+	syncFor = renewEvery / 2
 	// joinAfter is how long a new replica waits before it takes AIMCs,
 	// so that the others have seen it and stopped them.
 	joinAfter = renewEvery + time.Second
@@ -55,7 +58,7 @@ type Lease struct {
 	changed chan struct{}
 	mu      sync.Mutex
 	live    []string
-	joined  time.Time            // the first sync
+	joined  time.Time            // the end of the first sync, or of one after renewals a lease apart
 	synced  time.Time            // the start of the last sync that renewed and listed
 	seen    map[string]leaseSeen // by Lease name
 }
@@ -132,6 +135,8 @@ func (l *Lease) Run(ctx context.Context) {
 // sync renews this replica's Lease, lists the group's, deletes those that
 // expired, and updates Live.
 func (l *Lease) sync(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, syncFor)
+	defer cancel()
 	start := l.now()
 	items, err := l.renewAndList(ctx, start)
 	now := l.now() // the requests may have taken seconds
@@ -154,9 +159,10 @@ func (l *Lease) sync(ctx context.Context) {
 			if s, ok := l.seen[name]; ok && s.version == it.Metadata.ResourceVersion {
 				continue
 			}
-			// Even a Lease seen for the first time counts from now: its
-			// renewTime is by another node's clock.
-			l.seen[name] = leaseSeen{holder: it.Spec.HolderIdentity, version: it.Metadata.ResourceVersion, at: start}
+			// From the end of the list, which the renewal came before; even
+			// a Lease seen for the first time, as its renewTime is by
+			// another node's clock.
+			l.seen[name] = leaseSeen{holder: it.Spec.HolderIdentity, version: it.Metadata.ResourceVersion, at: now}
 		}
 		for name := range l.seen {
 			if !present[name] {
