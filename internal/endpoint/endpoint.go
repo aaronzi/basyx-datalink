@@ -77,11 +77,14 @@ type Pool struct {
 	OPCUASecurity OPCUASecurity
 }
 
-// connections counts the open connections to devices and brokers. HTTP
-// connections are pooled by net/http and not counted.
+// connections counts the connections to devices and brokers that the pool
+// holds. Modbus and secured OPC UA connections count down when they drop and
+// up when they are dialed again; MQTT connections and unsecured OPC UA
+// sessions reconnect on their own and count while they do. HTTP connections
+// are pooled by net/http and not counted.
 var (
 	connections, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/endpoint").Int64UpDownCounter("datalink.connections",
-		metric.WithDescription("Open connections to devices by protocol: mqtt, modbus or opcua"))
+		metric.WithDescription("Connections the pool holds to devices and brokers by protocol: mqtt, modbus or opcua. MQTT and unsecured OPC UA ones count while they reconnect"))
 	mqttConnection   = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "mqtt")))
 	modbusConnection = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "modbus")))
 	opcuaConnection  = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "opcua")))

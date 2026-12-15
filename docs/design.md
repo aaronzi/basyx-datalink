@@ -1269,8 +1269,11 @@ Studio's ADR 0055 keeps live device access out of Studio.
   * `datalink_writes_total{result}`, writes to the AAS: `ok`, `refused` by
     the server, or `failed` and retried. The AAS client picks the server,
     so writes are not by endpoint;
-  * `datalink_connections{protocol}`, open MQTT, Modbus and OPC UA
-    connections. HTTP connections are pooled by `net/http` and not counted;
+  * `datalink_connections{protocol}`, the MQTT, Modbus and OPC UA
+    connections DataLink holds. MQTT connections and unsecured OPC UA
+    sessions reconnect on their own and count while they do, so a broker
+    or server that is down shows in the read errors rather than here.
+    HTTP connections are pooled by `net/http` and not counted;
   * `datalink_event_lag_seconds`, from the time of a change in an event of
     BaSyx Go until DataLink takes the event. Events from before DataLink
     started, which the feed and Kafka read again, are left out;

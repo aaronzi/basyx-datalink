@@ -352,8 +352,6 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 	stop()
 }
 
-// evaluate runs the mapping on the values of the sources that have a fresh
-// one and queues the results.
 // transformError is an error of the transformation, such as an error it
 // raised, its time limit or a result that is no table, as opposed to one of
 // the writes.
@@ -361,6 +359,8 @@ type transformError struct{ error }
 
 func (e *transformError) Unwrap() error { return e.error }
 
+// evaluate runs the mapping on the values of the sources that have a fresh
+// one and queues the results.
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {

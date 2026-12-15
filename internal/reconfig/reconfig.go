@@ -106,7 +106,9 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 			// The feed and Kafka read from a minute before the start, so
 			// older events are replays and not lag.
 			if e.Time.After(started) {
-				eventLag.Record(ctx, time.Since(e.Time).Seconds())
+				// A clock of BaSyx Go ahead of DataLink's would make it
+				// negative, and the histogram's sum would go down.
+				eventLag.Record(ctx, max(0, time.Since(e.Time).Seconds()))
 			}
 			ids := l.concerns(e)
 			if len(ids) == 0 {
