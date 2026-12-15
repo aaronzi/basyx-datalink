@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -371,6 +372,65 @@ func TestOwnershipMovesDuringAnOutage(t *testing.T) {
 	r.changed <- struct{}{}
 	if got := h.wait(2); !slices.Equal(got, mine) {
 		t.Fatalf("after b joined: %v, want %v", got, mine)
+	}
+}
+
+// TestOwnershipOfPendingEvents: an event taken before the replicas changed
+// does not bring back an AIMC that moved away.
+func TestOwnershipOfPendingEvents(t *testing.T) {
+	f := newFake()
+	r := &replicas{live: []string{"a"}, changed: make(chan struct{}, 1)}
+	theirs := ""
+	for i := 0; theirs == ""; i++ {
+		if id := fmt.Sprintf("urn:aimc:%d", i); members.Owner([]string{"a", "b"}, id) == "b" {
+			theirs = id
+		}
+	}
+	f.version[theirs] = 1
+	h := startAs(t, f, time.Hour, r)
+	h.wait(1)
+	f.set(theirs, 2)
+	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: theirs, SemanticID: aimc.SemanticID}
+	time.Sleep(5 * time.Millisecond) // the event is taken; the debounce is 20 ms
+	r.mu.Lock()
+	r.live = []string{"a", "b"}
+	r.mu.Unlock()
+	r.changed <- struct{}{}
+	time.Sleep(100 * time.Millisecond)
+	h.mu.Lock()
+	last := h.applied[len(h.applied)-1]
+	h.mu.Unlock()
+	if slices.ContainsFunc(last, func(fp string) bool { return strings.HasPrefix(fp, theirs+"@") }) {
+		t.Errorf("%s runs after it moved: %v", theirs, last)
+	}
+}
+
+// TestOwnershipMovesDuringADiscovery: a change stops a discovery that hangs,
+// and the AIMCs that moved away stop at once.
+func TestOwnershipMovesDuringADiscovery(t *testing.T) {
+	f := newFake()
+	for i := range 8 {
+		f.version[fmt.Sprintf("urn:aimc:%d", i)] = 1
+	}
+	r := &replicas{live: []string{"a"}, changed: make(chan struct{}, 1)}
+	h := startAs(t, f, time.Hour, r)
+	h.wait(1)
+	f.block = make(chan struct{}) // never closed
+	h.lost <- struct{}{}
+	time.Sleep(50 * time.Millisecond) // into All, which hangs
+	r.mu.Lock()
+	r.live = []string{"a", "b"}
+	r.mu.Unlock()
+	r.changed <- struct{}{}
+	var mine []string
+	for id := range f.version {
+		if members.Owner([]string{"a", "b"}, id) == "a" {
+			mine = append(mine, id+"@1")
+		}
+	}
+	slices.Sort(mine)
+	if got := h.wait(2); !slices.Equal(got, mine) {
+		t.Fatalf("got %v, want %v", got, mine)
 	}
 }
 

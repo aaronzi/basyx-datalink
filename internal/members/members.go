@@ -17,7 +17,9 @@ type Set interface {
 	Self() string
 	// Live gives the names of the live replicas.
 	Live() []string
-	// Changed receives a value when Live changes.
+	// Changed receives a value when Live changes. It has room for one
+	// value, and a change that finds it full is dropped, since the change
+	// before it has not been taken yet.
 	Changed() <-chan struct{}
 }
 

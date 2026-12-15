@@ -90,17 +90,15 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 			l.Log.Debug("events may be missing; running a full discovery")
 			full.Reset(0)
 		case <-changed:
-			l.Log.Info("the replicas changed; running a full discovery", "replicas", len(l.Members.Live()))
-			// The AIMCs that moved away stop now, even if the discovery
-			// fails, so that two replicas do not run them.
-			owns, n := l.owns(), len(l.plans)
-			maps.DeleteFunc(l.plans, func(id string, _ []plan.Plan) bool { return !owns(id) })
-			if len(l.plans) < n {
-				l.apply(ctx)
-			}
+			l.moved(ctx)
 			full.Reset(0)
 		case <-full.C:
-			applied, complete := l.discover(ctx)
+			applied, complete, moved := l.discover(ctx)
+			if moved {
+				l.moved(ctx)
+				full.Reset(0)
+				continue
+			}
 			ready = ready || applied
 			l.ready.Store(ready)
 			if complete {
@@ -166,12 +164,28 @@ func (l *Loop) concerns(e events.Event) []string {
 
 // discover runs a full discovery. It tells whether it applied plans, and
 // whether it read every AIMC. AIMCs whose submodels could not be read keep
-// their running plans.
-func (l *Loop) discover(ctx context.Context) (applied, complete bool) {
+// their running plans. If the replicas change meanwhile, it stops and tells
+// so, since the owners it compiled for are out of date.
+func (l *Loop) discover(ctx context.Context) (applied, complete, moved bool) {
 	// A server that pages without end must not stop the resyncs.
 	dctx, cancel := context.WithTimeout(ctx, l.Resync)
+	defer cancel()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		select {
+		case <-l.Members.Changed():
+			moved = true
+			cancel()
+		case <-stop:
+		}
+	}()
 	plans, err := l.Load.All(dctx, l.owns())
-	cancel()
+	close(stop)
+	<-stopped
+	if moved {
+		return false, false, true
+	}
 	var partial *discovery.Unreadable
 	switch {
 	case errors.As(err, &partial):
@@ -186,11 +200,22 @@ func (l *Loop) discover(ctx context.Context) (applied, complete bool) {
 		if ctx.Err() == nil {
 			l.Log.Warn("discovery failed", "error", err)
 		}
-		return false, false
+		return false, false, false
 	}
 	l.plans = plans
 	l.apply(ctx)
-	return true, partial == nil
+	return true, partial == nil, false
+}
+
+// moved stops the AIMCs that moved to another replica now, even if the
+// discovery that follows fails, so that two replicas do not run them.
+func (l *Loop) moved(ctx context.Context) {
+	l.Log.Info("the replicas changed; running a full discovery", "replicas", len(l.Members.Live()))
+	owns, n := l.owns(), len(l.plans)
+	maps.DeleteFunc(l.plans, func(id string, _ []plan.Plan) bool { return !owns(id) })
+	if len(l.plans) < n {
+		l.apply(ctx)
+	}
 }
 
 // owns tells whether this replica owns an AIMC, as the replicas are now.
@@ -203,7 +228,12 @@ func (l *Loop) owns() func(id string) bool {
 // keeping the running plans, if the repository could not be read.
 func (l *Loop) recompile(ctx context.Context, ids map[string]bool) bool {
 	ok := true
+	owns := l.owns() // the replicas may have changed since the events
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if !owns(id) {
+			delete(l.plans, id)
+			continue
+		}
 		dctx, cancel := context.WithTimeout(ctx, l.Resync)
 		plans, err := l.Load.One(dctx, id)
 		cancel()

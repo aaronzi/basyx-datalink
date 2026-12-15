@@ -1123,7 +1123,8 @@ spreads the plans over them:
 * Each replica lists all AIMCs and follows all events, but compiles and
   runs only the AIMCs it owns, and drops events for the others. When the
   replicas change, it stops the AIMCs it no longer owns at once, even
-  while the AAS can not be reached, and runs a full discovery.
+  while the AAS can not be reached, and runs a full discovery, cancelling
+  one that is running.
 
 The single-replica case is the same code with one member.
 
