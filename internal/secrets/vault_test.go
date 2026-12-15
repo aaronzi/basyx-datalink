@@ -265,6 +265,48 @@ func TestVaultNoDefaultPolicy(t *testing.T) {
 	}
 }
 
+// TestVaultRetry: Vault is asked again 10 seconds after it was down or
+// gave an error, and a refresh that finds a fresh entry does not ask it.
+func TestVaultRetry(t *testing.T) {
+	fake := &fakeVault{token: "vault-token", password: "secret"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
+	v := &Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client()}
+	back := func(path string, d time.Duration) {
+		v.mu.Lock()
+		c := v.cache[path]
+		c.at = c.at.Add(-d)
+		v.cache[path] = c
+		v.mu.Unlock()
+	}
+	asks := func(path string, want int32) {
+		t.Helper()
+		before := fake.asked.Load()
+		v.refresh(path)
+		if n := fake.asked.Load() - before; n != want {
+			t.Errorf("%s: Vault asked %d times, want %d", path, n, want)
+		}
+	}
+	ok, denied := "datalink/pm?200", "datalink/denied"
+	asks(ok, 1)
+	asks(ok, 0) // as for a reader that waited for another's request
+	fake.mu.Lock()
+	fake.status = http.StatusServiceUnavailable
+	fake.mu.Unlock()
+	back(ok, cacheFor)
+	asks(ok, 1)
+	back(ok, retryAfter-time.Second)
+	asks(ok, 0)
+	back(ok, time.Second)
+	asks(ok, 1)
+	asks(denied, 1)
+	back(denied, retryAfter-time.Second)
+	asks(denied, 0)
+	back(denied, time.Second)
+	asks(denied, 1)
+}
+
 // TestVaultHangs: while Vault hangs, reads that have a last value give it
 // at once, also the one that asks Vault.
 func TestVaultHangs(t *testing.T) {
