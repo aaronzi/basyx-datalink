@@ -47,12 +47,18 @@ type Writer struct {
 	order    []key
 	live     map[key]bool
 	last     map[key]string    // last lexical value written, or refused for good
+	written  map[key]written   // last value written, for the status
 	failures map[key]int       // failed writes since the last success
 	held     map[key]time.Time // no write before this time, after a failure
 	failed   map[key]failure   // since the last success, for the status
 	refused  map[key]time.Time // when the server refused the last value
 	retry    time.Duration     // after which a refused value is sent again
 	wake     chan struct{}
+}
+
+type written struct {
+	value string
+	at    time.Time
 }
 
 type failure struct {
@@ -69,6 +75,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 		pending:  map[key]*item{},
 		live:     map[key]bool{},
 		last:     map[key]string{},
+		written:  map[key]written{},
 		failures: map[key]int{},
 		held:     map[key]time.Time{},
 		failed:   map[key]failure{},
@@ -133,6 +140,7 @@ func (w *Writer) Forget(p *plan.Plan) {
 			delete(w.live, k)
 			delete(w.pending, k)
 			delete(w.last, k)
+			delete(w.written, k)
 			delete(w.failures, k)
 			delete(w.held, k)
 			delete(w.failed, k)
@@ -152,6 +160,14 @@ func (w *Writer) Failure(p *plan.Plan) (sink string, since time.Time, err error)
 		}
 	}
 	return "", time.Time{}, nil
+}
+
+// Written gives the last value written to the plan's sink and when, if any.
+func (w *Writer) Written(p *plan.Plan, sink string) (string, time.Time, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	v, ok := w.written[key{p.Fingerprint, sink}]
+	return v.value, v.at, ok
 }
 
 func (w *Writer) signal() {
@@ -228,6 +244,7 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	}
 	if err == nil {
 		w.last[k] = it.lexical
+		w.written[k] = written{it.lexical, time.Now()}
 		delete(w.failures, k)
 		delete(w.held, k)
 		delete(w.failed, k)

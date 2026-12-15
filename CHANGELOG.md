@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* The plan status of the admin API has the last value of each source and
+  the last value written to each sink, with their times, in
+  `sourceValues` and `sinkValues`. The admin API is now 0.6.0.
 * Releases publish a signed image `eclipsebasyx/datalink` for amd64, arm64
   and arm/v7, with an SBOM and build provenance. The README says how to
   verify it.

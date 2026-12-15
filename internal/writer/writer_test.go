@@ -223,10 +223,21 @@ func testPermanent(t *testing.T, cause error) {
 	if queued {
 		t.Fatal("7 is queued again")
 	}
+	// A refused value is not the last written one.
+	if v, _, ok := w.Written(p, sink.ID); ok {
+		t.Fatalf("refused value counts as written: %s", v)
+	}
 	_ = write(w, p, sink, 8.0) // a new one is, after the backoff
 	eventually(t, r, "urn:other=1", "8")
 	if id, _, _ := w.Failure(&both); id != "" {
 		t.Fatalf("still failing after a write: %s", id)
+	}
+	if v, at, ok := w.Written(p, sink.ID); !ok || v != "8" || at.IsZero() {
+		t.Fatalf("written %q %v %v", v, at, ok)
+	}
+	w.Forget(p)
+	if _, _, ok := w.Written(p, sink.ID); ok {
+		t.Fatal("a forgotten plan has a written value")
 	}
 }
 

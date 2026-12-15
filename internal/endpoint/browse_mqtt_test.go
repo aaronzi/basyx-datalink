@@ -151,6 +151,11 @@ func TestBrowseMQTTFlood(t *testing.T) {
 	sent := make(chan int)
 	go func() {
 		<-b.Subscribed
+		// Each topic once with a small message, so that all of them are
+		// seen however slowly the large ones go, as under the race detector.
+		for i := range 10 {
+			b.Publish(fmt.Sprintf("flood/%d", i), `"x"`)
+		}
 		payload := `"` + strings.Repeat("x", 256<<10) + `"`
 		n := 0
 		for ; ; n++ {

@@ -861,9 +861,7 @@ admin:
 		}
 	}
 
-	// A write the AAS refuses shows in the plan's status, at its sink,
-	// until a write succeeds again.
-	failing := func() string {
+	mappings := func() []runtime.Status {
 		req, _ := http.NewRequest(http.MethodGet, "http://"+out.value("admin API listening", "address")+"/mappings", nil)
 		req.Header.Set("Authorization", "Bearer registries-admin-token")
 		resp, err := http.DefaultClient.Do(req)
@@ -875,7 +873,12 @@ admin:
 		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range list.Mappings {
+		return list.Mappings
+	}
+	// A write the AAS refuses shows in the plan's status, at its sink,
+	// until a write succeeds again.
+	failing := func() string {
+		for _, m := range mappings() {
 			if m.State == "failing" && m.Sink != "" && strings.Contains(m.Error, "403") {
 				return m.Sink
 			}
@@ -892,8 +895,35 @@ admin:
 	st.forbid.Store(false)
 	voltage.Store(233)
 	average("233")
-	if sink := failing(); sink != "" {
-		t.Errorf("still failing at %s after a write", sink)
+	// The writer records a write once BaSyx Go answered, a moment after
+	// BaSyx Go stored it, so the status may lag the value just read.
+	// shows gives what is wrong with the status, or "" once it shows the
+	// voltage the device sent and the average that BaSyx Go took.
+	shows := func() string {
+		if sink := failing(); sink != "" {
+			return "still failing at " + sink + " after a write"
+		}
+		for _, m := range mappings() {
+			sink, ok := m.SinkValues["voltage_average"]
+			if !ok {
+				continue
+			}
+			if source := m.SourceValues["voltage_l1"]; fmt.Sprint(source.Value) != "233" || source.At.IsZero() {
+				return fmt.Sprintf("source value %+v", source)
+			}
+			if sink.Value != "233" || sink.At.IsZero() {
+				return fmt.Sprintf("sink value %+v", sink)
+			}
+			return ""
+		}
+		return "no plan shows the value written to voltage_average"
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for msg := shows(); msg != ""; msg = shows() {
+		if time.Now().After(deadline) {
+			t.Fatal(msg)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 
 	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {

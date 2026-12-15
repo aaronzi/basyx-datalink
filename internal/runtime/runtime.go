@@ -9,6 +9,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,6 +38,8 @@ type Sinks interface {
 	// Failure gives the first sink whose last write failed, why, and since
 	// when; an empty sink if none.
 	Failure(p *plan.Plan) (sink string, since time.Time, err error)
+	// Written gives the last value written to the sink and when, if any.
+	Written(p *plan.Plan, sink string) (value string, at time.Time, ok bool)
 }
 
 // subscribeRetry is the first delay before a failed subscription is tried
@@ -47,6 +50,7 @@ type update struct {
 	source string
 	value  any
 	err    error
+	at     time.Time
 }
 
 // Runner runs one plan.
@@ -78,13 +82,34 @@ type Status struct {
 	Findings []string `json:"findings,omitempty"`
 	Sources  int      `json:"sources"`
 	Sinks    int      `json:"sinks"`
+	// The last value of each source, by SourceId, and the last value
+	// written to each sink, by SinkId.
+	SourceValues map[string]Value `json:"sourceValues,omitempty"`
+	SinkValues   map[string]Value `json:"sinkValues,omitempty"`
+}
+
+// Value is a value and when it arrived or was written.
+type Value struct {
+	Value any       `json:"value"`
+	At    time.Time `json:"at"`
 }
 
 // Status gives the runner's state.
 func (r *Runner) Status() Status {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.status
+	st := r.status
+	st.SourceValues = maps.Clone(st.SourceValues)
+	r.mu.Unlock()
+	// Outside the lock, which the sources need to deliver. JSON has no NaN
+	// or infinity, which a device can send as a float without a type in the
+	// AID; one of them would fail the whole answer.
+	for id, v := range st.SourceValues {
+		if _, err := json.Marshal(v.Value); err != nil {
+			v.Value = fmt.Sprint(v.Value)
+			st.SourceValues[id] = v
+		}
+	}
+	return st
 }
 
 // Start starts a runner for the plan.
@@ -97,7 +122,7 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 		done:   make(chan struct{}),
 		latest: map[string]update{},
 		wake:   make(chan struct{}, 1),
-		status: Status{ID: p.ID, State: "starting", Since: time.Now(), Sources: len(p.Sources), Sinks: len(p.Sinks)},
+		status: Status{ID: p.ID, State: "starting", Since: time.Now(), Sources: len(p.Sources), Sinks: len(p.Sinks), SourceValues: map[string]Value{}},
 	}
 	go r.run(ctx)
 	return r
@@ -112,6 +137,7 @@ func (r *Runner) Stop() {
 
 // send keeps the newest update per source and wakes the runner.
 func (r *Runner) send(u update) {
+	u.at = time.Now()
 	r.mu.Lock()
 	r.latest[u.source] = u
 	r.mu.Unlock()
@@ -167,12 +193,11 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		// Values that arrived meanwhile fold into one evaluation.
 		r.mu.Lock()
-		batch := r.latest
+		for _, u := range r.latest {
+			apply(u, values, stale, r.status.SourceValues)
+		}
 		r.latest = map[string]update{}
 		r.mu.Unlock()
-		for _, u := range batch {
-			apply(u, values, stale)
-		}
 		// Sources without a value yet, or failing ones, are left out, so the
 		// other outputs of the mapping are still written.
 		fresh := maps.Clone(values)
@@ -219,7 +244,10 @@ func degraded(stale map[string]error, setState func(string, ...any)) bool {
 	return false
 }
 
-func apply(u update, values map[string]any, stale map[string]error) {
+// apply folds the update into the values, the stale sources and the
+// status's last values. A failing source keeps its last value, which the
+// degraded state marks stale.
+func apply(u update, values map[string]any, stale map[string]error, last map[string]Value) {
 	switch {
 	case u.err != nil:
 		stale[u.source] = u.err
@@ -227,9 +255,11 @@ func apply(u update, values map[string]any, stale map[string]error) {
 		// A Property without a value: the source has none yet.
 		delete(stale, u.source)
 		delete(values, u.source)
+		delete(last, u.source)
 	default:
 		delete(stale, u.source)
 		values[u.source] = u.value
+		last[u.source] = Value{u.value, u.at}
 	}
 }
 
@@ -332,6 +362,14 @@ func (s *Supervisor) Status() []Status {
 	out := slices.Collect(maps.Values(s.invalid))
 	for _, r := range s.runners {
 		st := r.Status()
+		for _, sink := range r.plan.Sinks {
+			if v, at, ok := s.sinks.Written(&r.plan, sink.ID); ok {
+				if st.SinkValues == nil {
+					st.SinkValues = map[string]Value{}
+				}
+				st.SinkValues[sink.ID] = Value{v, at}
+			}
+		}
 		// Writes fail apart from the evaluation, in the writer.
 		if st.State == "running" || st.State == "degraded" {
 			if sink, since, err := s.sinks.Failure(&r.plan); sink != "" {
