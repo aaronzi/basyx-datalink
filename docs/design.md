@@ -1131,7 +1131,7 @@ spreads the plans over them:
   5 s, a killed replica's mappings move within the 30 s of #1.
 * A replica counts another as live while it sees the other's Lease change
   within 15 s, by its own clock, so that the clocks of the nodes do not
-  matter. It dates a change by the end of the list that showed it, and a
+  matter. It dates a change by the end of the sync whose list showed it, and a
   Lease seen for the first time by then too, not by its renewTime, and
   judges the others as of its last good sync. A
   replica counts itself as live only while it can renew its Lease and list

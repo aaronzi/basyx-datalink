@@ -342,7 +342,7 @@ func TestLeaseSlowFailure(t *testing.T) {
 }
 
 // TestLeaseRenewedDuringASlowSync: a renewal seen in a slow sync counts
-// from the end of the list, which it came before, not from the start.
+// from the end of the sync, which it came before, not from the start.
 func TestLeaseRenewedDuringASlowSync(t *testing.T) {
 	lt := newLeaseTest(t)
 	a, b := lt.replica("a"), lt.replica("b")
@@ -357,7 +357,7 @@ func TestLeaseRenewedDuringASlowSync(t *testing.T) {
 		f.listing = nil
 	}
 	lt.at(15 * time.Second)
-	b.now = func() time.Time { // the sync's start, then the list's end
+	b.now = func() time.Time { // the sync's start, then its end
 		b.now = func() time.Time { return lt.clock }
 		lt.clock = lt.clock.Add(3 * time.Second)
 		return lt.clock.Add(-3 * time.Second)

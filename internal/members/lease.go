@@ -166,7 +166,7 @@ func (l *Lease) sync(ctx context.Context) {
 			if s, ok := l.seen[name]; ok && s.version == it.Metadata.ResourceVersion {
 				continue
 			}
-			// From the end of the list, which the renewal came before; even
+			// From the end of the sync, which the renewal came before; even
 			// a Lease seen for the first time, as its renewTime is by
 			// another node's clock.
 			l.seen[name] = leaseSeen{holder: it.Spec.HolderIdentity, version: it.Metadata.ResourceVersion, at: now}
