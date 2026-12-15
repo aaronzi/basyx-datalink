@@ -1135,7 +1135,9 @@ spreads the plans over them:
   the others. Each sync's requests end within 2.5 s, so it steps down at
   most 12.5 s after its last renewal, before the others count it as gone.
   A new replica, and one whose renewals were 15 s apart, takes AIMCs only
-  after 6 s, once the others have seen it and stopped them. A replica that
+  after 15 s: the others see its Lease within 7.5 s, and one cut off from
+  the API server steps down by then. Its AIMCs do not run for that time,
+  so a rolling update pauses each new pod's share for 15 to 20 s. A replica that
   stops deletes its Lease after its plans stopped, so the others take them
   at once, and the replicas delete expired Leases, such as those of
   crashed pods.

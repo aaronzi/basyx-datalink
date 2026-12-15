@@ -30,9 +30,16 @@ const (
 	// syncFor bounds a sync's requests, so that a replica sees that it
 	// must step down well before the others count it as gone.
 	syncFor = renewEvery / 2
-	// joinAfter is how long a new replica waits before it takes AIMCs,
-	// so that the others have seen it and stopped them.
-	joinAfter = renewEvery + time.Second
+	// stepDownAfter is how long after its last renewal a replica that can
+	// not renew stops counting itself: midway between the ticks of its
+	// first and second failed sync, so that timer jitter can not move the
+	// step down a tick later. It steps down within 12.5 s of the renewal.
+	stepDownAfter = leaseFor - renewEvery - syncFor/2
+	// joinAfter is how long a new replica waits before it takes AIMCs.
+	// The others see its Lease within a tick and a sync, 7.5 s, and one
+	// cut off from the API server steps down within 12.5 s of its last
+	// list, which came before the new Lease.
+	joinAfter = leaseFor
 	// label marks the Leases of DataLink replicas; its value is the group.
 	label = "basyx.eclipse.org/datalink"
 	// microTime is the format of a Lease's renewTime.
@@ -181,9 +188,7 @@ func (l *Lease) sync(ctx context.Context) {
 			expired = append(expired, name)
 		}
 	}
-	// This replica steps down a renewal before the others would count it
-	// as gone, since it sees that only at its next sync.
-	if !l.synced.IsZero() && now.Sub(l.synced) < leaseFor-renewEvery && now.Sub(l.joined) >= joinAfter {
+	if !l.synced.IsZero() && now.Sub(l.synced) < stepDownAfter && now.Sub(l.joined) >= joinAfter {
 		live = append(live, l.Name)
 	}
 	slices.Sort(live)

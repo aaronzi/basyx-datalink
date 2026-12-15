@@ -181,38 +181,59 @@ func changed(l *Lease) bool {
 	}
 }
 
-// TestLeaseJoinAndLeave: a replica takes AIMCs after the others have seen
-// it, and one that stops renewing counts as gone after 15 seconds.
+func (lt *leaseTest) down(down bool) {
+	lt.api.mu.Lock()
+	defer lt.api.mu.Unlock()
+	lt.api.down = down
+}
+
+// TestLeaseJoinAndLeave: a replica takes AIMCs 15 seconds after its first
+// sync, when the others have seen it, and one that stops renewing counts as
+// gone 15 seconds after its last renewal was seen.
 func TestLeaseJoinAndLeave(t *testing.T) {
 	lt := newLeaseTest(t)
 	a, b := lt.replica("a"), lt.replica("b")
-	lt.at(0, a)
-	live(t, a)
-	lt.at(5*time.Second, a)
-	live(t, a)
+	for d := time.Duration(0); d <= 10*time.Second; d += 5 * time.Second {
+		lt.at(d, a)
+		live(t, a)
+	}
 	if changed(a) {
 		t.Error("a change before one")
 	}
-	lt.at(10*time.Second, a, b)
+	lt.at(15*time.Second, a, b)
 	live(t, a, "a")
-	live(t, b, "a") // b joins only after the others have seen it
+	live(t, b, "a")
 	if !changed(a) || changed(a) {
 		t.Error("not one change")
 	}
-	lt.at(15*time.Second, a, b)
-	live(t, a, "a", "b")
-	live(t, b, "a")
 	lt.at(20*time.Second, a, b)
-	live(t, b, "a", "b")
-	// b stops renewing; a sees its last renewal, at 20 s, at 25 s.
-	lt.at(25*time.Second, a)
-	lt.at(30*time.Second, a)
+	live(t, a, "a", "b") // a stops b's AIMCs here
+	lt.at(25*time.Second, a, b)
+	live(t, b, "a")
+	lt.at(30*time.Second, a, b)
+	live(t, b, "a", "b") // and b takes them only here
+	// b stops renewing; a sees its last renewal, at 30 s, at 35 s.
 	lt.at(35*time.Second, a)
-	live(t, a, "a", "b")
 	lt.at(40*time.Second, a)
+	lt.at(45*time.Second, a)
+	live(t, a, "a", "b")
+	lt.at(50*time.Second, a)
 	live(t, a, "a")
 	if lt.api.has("g-b") {
 		t.Error("b's expired Lease was not deleted")
+	}
+}
+
+// joined syncs the replicas until they all count themselves, at 15 s.
+func (lt *leaseTest) joined(replicas ...*Lease) {
+	for d := time.Duration(0); d <= 15*time.Second; d += 5 * time.Second {
+		lt.at(d, replicas...)
+	}
+	for _, l := range replicas {
+		if !slices.Contains(l.Live(), l.Name) {
+			lt.t.Fatalf("%s has not joined", l.Name)
+		}
+		changed(l)
 	}
 }
 
@@ -222,29 +243,34 @@ func TestLeaseJoinAndLeave(t *testing.T) {
 func TestLeaseStepsDown(t *testing.T) {
 	lt := newLeaseTest(t)
 	a, b := lt.replica("a"), lt.replica("b")
-	lt.at(0, b, a)
-	lt.at(5*time.Second, b, a)
-	lt.at(10*time.Second, b, a)
-	live(t, a, "a", "b")
-	changed(a)
-	lt.api.mu.Lock()
-	lt.api.down = true
-	lt.api.mu.Unlock()
-	lt.at(15*time.Second, a)
-	live(t, a, "a", "b")
+	lt.joined(b, a)
+	lt.down(true)
 	lt.at(20*time.Second, a)
+	live(t, a, "a", "b")
+	lt.at(25*time.Second, a)
 	live(t, a, "b")
 	if !changed(a) {
 		t.Error("no change when a stepped down")
 	}
-	lt.api.mu.Lock()
-	lt.api.down = false
-	lt.api.mu.Unlock()
-	lt.at(25*time.Second, b, a) // renewals 15 s apart, so b may have taken a's AIMCs
-	lt.at(30*time.Second, b, a)
+	lt.down(false)
+	lt.at(30*time.Second, b, a) // renewals 15 s apart, so b may have taken a's AIMCs
+	lt.at(40*time.Second, b, a)
 	live(t, a, "b")
-	lt.at(35*time.Second, b, a)
+	lt.at(45*time.Second, b, a)
 	live(t, a, "a", "b")
+}
+
+// TestLeaseStepDownJitter: a sync that starts a little late does not move
+// the step down a tick later.
+func TestLeaseStepDownJitter(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.joined(b, a)
+	lt.at(20*time.Second+3*time.Millisecond, b, a)
+	lt.down(true)
+	lt.at(25*time.Second, a)
+	lt.at(30*time.Second, a)
+	live(t, a, "b")
 }
 
 // TestLeaseOneFailedRenewal: a replica that misses one renewal keeps its
@@ -252,18 +278,11 @@ func TestLeaseStepsDown(t *testing.T) {
 func TestLeaseOneFailedRenewal(t *testing.T) {
 	lt := newLeaseTest(t)
 	a, b := lt.replica("a"), lt.replica("b")
-	lt.at(0, b, a)
-	lt.at(5*time.Second, b, a)
-	lt.at(10*time.Second, b, a)
-	live(t, a, "a", "b")
-	lt.api.mu.Lock()
-	lt.api.down = true
-	lt.api.mu.Unlock()
-	lt.at(15*time.Second, a)
-	lt.api.mu.Lock()
-	lt.api.down = false
-	lt.api.mu.Unlock()
-	lt.at(20*time.Second, b, a)
+	lt.joined(b, a)
+	lt.down(true)
+	lt.at(20*time.Second, a)
+	lt.down(false)
+	lt.at(25*time.Second, b, a)
 	live(t, a, "a", "b")
 	live(t, b, "a", "b")
 }
@@ -273,16 +292,11 @@ func TestLeaseOneFailedRenewal(t *testing.T) {
 func TestLeaseSlowFailure(t *testing.T) {
 	lt := newLeaseTest(t)
 	a, b := lt.replica("a"), lt.replica("b")
-	lt.at(0, b, a)
-	lt.at(5*time.Second, b, a)
-	lt.at(10*time.Second, b, a)
-	live(t, a, "a", "b")
-	lt.api.mu.Lock()
-	lt.api.down = true
-	lt.api.mu.Unlock()
-	lt.at(15 * time.Second)
+	lt.joined(b, a)
+	lt.down(true)
+	lt.at(20 * time.Second)
 	a.now = func() time.Time { // the first call is the sync's start
-		a.now = func() time.Time { return lt.clock.Add(7 * time.Second) }
+		a.now = func() time.Time { return lt.clock.Add(4 * time.Second) }
 		return lt.clock
 	}
 	a.sync(context.Background())
@@ -353,7 +367,7 @@ func TestLeaseOfACrashedReplica(t *testing.T) {
 	lt.at(0, a)
 	lt.at(5*time.Second, a)
 	lt.at(10*time.Second, a)
-	live(t, a, "a", "c")
+	live(t, a, "c")
 	if !lt.api.has("g-c") {
 		t.Fatal("c's Lease was deleted while it counted as live")
 	}
