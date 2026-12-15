@@ -89,7 +89,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 		secrets.UseVault(&secrets.Vault{Address: v.Address, Mount: v.Mount, Token: v.Token,
 			Role: v.Kubernetes.Role, AuthMount: v.Kubernetes.Mount, JWTFile: v.Kubernetes.TokenFile,
-			Client: &http.Client{Timeout: 10 * time.Second, Transport: transport}})
+			Client: &http.Client{Timeout: 10 * time.Second, Transport: transport}, Log: log})
 	}
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { log.Warn("telemetry", "error", err) }))
 	if cfg.Traces.Endpoint != "" {

@@ -5,7 +5,9 @@
 package secrets
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,7 +88,9 @@ func TestVaultToken(t *testing.T) {
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
 	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
-	UseVault(&Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client()})
+	var logged bytes.Buffer
+	UseVault(&Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client(),
+		Log: slog.New(slog.NewTextHandler(&logged, nil))})
 	defer UseVault(nil)
 	password := Secret{Vault: VaultRef{Path: "datalink/pm 200", Key: "password"}}
 
@@ -130,6 +134,9 @@ func TestVaultToken(t *testing.T) {
 		if again, _ := fake.count(); again != reads {
 			t.Errorf("Vault was asked again right after it answered %d", status)
 		}
+	}
+	if n := strings.Count(logged.String(), "the last value of a secret from Vault stays in use"); n != 2 || strings.Contains(logged.String(), "secret\"") {
+		t.Errorf("%d warnings in %s", n, logged.String())
 	}
 	fake.mu.Lock()
 	fake.status = 0

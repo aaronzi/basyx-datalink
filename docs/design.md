@@ -997,8 +997,8 @@ passwords, OIDC client secrets and the admin token, comes from one of:
   the default policy, or `read` on `auth/token/lookup-self`; without it,
   refusals cause a login at most every 5 minutes. A secret is
   read again after a minute; while Vault can not be reached, or answers
-  with a server error, the last value stays in use and Vault is asked again
-  every 10 seconds, also while it limits the rate. Requests go one at a
+  with a server error, the last value stays in use, with a warning in the
+  log, and Vault is asked again every 10 seconds, also while it limits the rate. Requests go one at a
   time, and a read that has a last value does not wait for another's
   request, so a Vault that hangs does not hold up the plans. A secret that Vault
   refuses or no longer has is an error, which stands for 10 seconds

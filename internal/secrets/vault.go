@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,6 +38,7 @@ type Vault struct {
 	AuthMount string // the Kubernetes auth method's path
 	JWTFile   string // the service account token
 	Client    *http.Client
+	Log       *slog.Logger // for the last values in use while Vault can not be reached
 
 	mu    sync.Mutex // of the cache
 	cache map[string]cached
@@ -117,6 +119,9 @@ func (v *Vault) refresh(path string) cached {
 	case ok && c.err == nil && errors.As(err, &down):
 		// The last data stays in use, and Vault is asked again later.
 		c.at = time.Now().Add(retryAfter - cacheFor)
+		if v.Log != nil {
+			v.Log.Warn("the last value of a secret from Vault stays in use", "path", path, "error", err)
+		}
 	default:
 		// The error stands until Vault is asked again, so that a path
 		// the policy refuses does not cost a request, and a login, on
@@ -155,7 +160,7 @@ func (v *Vault) fetch(path string) (map[string]any, error) {
 				Data map[string]any `json:"data"`
 			} `json:"data"`
 		}
-		status, err := v.do(http.MethodGet, "/v1/"+url.PathEscape(v.Mount)+"/data/"+escapePath(path), token, nil, &body)
+		status, err := v.do(http.MethodGet, "/v1/"+escapePath(v.Mount)+"/data/"+escapePath(path), token, nil, &body)
 		switch {
 		case status == http.StatusForbidden && again && v.Token == (Secret{}) && time.Since(v.forced) >= reloginAfter && !v.valid(token):
 			// The login's token expired or was revoked. A refusal of a
@@ -199,7 +204,7 @@ func (v *Vault) login() (string, error) {
 		} `json:"auth"`
 	}
 	login, _ := json.Marshal(map[string]string{"role": v.Role, "jwt": strings.TrimSpace(string(jwt))})
-	if _, err := v.do(http.MethodPost, "/v1/auth/"+url.PathEscape(v.AuthMount)+"/login", "", login, &body); err != nil {
+	if _, err := v.do(http.MethodPost, "/v1/auth/"+escapePath(v.AuthMount)+"/login", "", login, &body); err != nil {
 		return "", fmt.Errorf("vault: logging in as %s: %w", v.Role, err)
 	}
 	if body.Auth.ClientToken == "" {
