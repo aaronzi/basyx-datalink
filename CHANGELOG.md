@@ -8,6 +8,12 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* DataLink serves Prometheus metrics at `GET /metrics` on the port in
+  `metrics.listen`, without a token; it is off by default. They count the
+  plans by state, evaluations and their duration, Lua errors, reads by
+  endpoint and writes by result, open connections and the lag of BaSyx Go's
+  events. The design document lists them.
+
 * The plan status of the admin API has the last value of each source and
   the last value written to each sink, with their times, in
   `sourceValues` and `sinkValues`. The admin API is now 0.6.0.

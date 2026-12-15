@@ -20,6 +20,9 @@ import (
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 	"github.com/eclipse-aascw/aas-core3.2-golang/verification"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -228,6 +231,14 @@ func (w *Writer) next() (key, *item) {
 	return found, next
 }
 
+var (
+	writes, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/writer").Int64Counter("datalink.writes",
+		metric.WithDescription("Writes to the AAS by result: ok, refused by the AAS, or failed and retried"))
+	writeOK      = metric.WithAttributeSet(attribute.NewSet(attribute.String("result", "ok")))
+	writeRefused = metric.WithAttributeSet(attribute.NewSet(attribute.String("result", "refused")))
+	writeFailed  = metric.WithAttributeSet(attribute.NewSet(attribute.String("result", "failed")))
+)
+
 func (w *Writer) send(ctx context.Context, k key, it *item) {
 	p := types.NewProperty(it.sink.ValueType)
 	idShort, lexical := it.sink.IDShort, it.lexical
@@ -236,6 +247,14 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	err := w.patch(callCtx, it.sink, p)
 	cancel()
+	switch {
+	case err == nil:
+		writes.Add(ctx, 1, writeOK)
+	case permanent(err):
+		writes.Add(ctx, 1, writeRefused)
+	default:
+		writes.Add(ctx, 1, writeFailed)
+	}
 
 	w.mu.Lock()
 	defer w.mu.Unlock()

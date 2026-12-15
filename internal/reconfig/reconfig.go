@@ -16,6 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
@@ -51,6 +54,10 @@ func (l *Loop) Ready() bool { return l.ready.Load() }
 // seenMax is how many event IDs are remembered to drop duplicates; feeds
 // deliver again only what they delivered shortly before.
 const seenMax = 10000
+
+var eventLag, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/reconfig").Float64Histogram("datalink.event.lag",
+	metric.WithUnit("s"), metric.WithDescription("Time from a change in BaSyx Go, by its event's time, until DataLink takes its event"),
+	metric.WithExplicitBucketBoundaries(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300))
 
 // Run discovers the plans, then applies events until ctx is done. Events
 // that arrive during a discovery wait in the channel and are applied after
@@ -94,6 +101,9 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case e := <-incoming:
 			if l.seen.add(e.ID) {
 				continue
+			}
+			if !e.Time.IsZero() {
+				eventLag.Record(ctx, time.Since(e.Time).Seconds())
 			}
 			ids := l.concerns(e)
 			if len(ids) == 0 {

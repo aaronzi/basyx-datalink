@@ -171,6 +171,12 @@ type Config struct {
 		} `yaml:"oidc"`
 	} `yaml:"admin"`
 
+	// Metrics is GET /metrics for Prometheus, without a token, on a port of
+	// its own.
+	Metrics struct {
+		Listen string `yaml:"listen"` // "" turns it off, the default
+	} `yaml:"metrics"`
+
 	Lua struct {
 		Timeout         time.Duration `yaml:"timeout"`
 		CallStackSize   int           `yaml:"callStackSize"`

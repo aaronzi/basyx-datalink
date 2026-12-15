@@ -32,6 +32,9 @@ import (
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/gopcua/opcua/ua"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -73,6 +76,16 @@ type Pool struct {
 	// before the pool is used.
 	OPCUASecurity OPCUASecurity
 }
+
+// connections counts the open connections to devices and brokers. HTTP
+// connections are pooled by net/http and not counted.
+var (
+	connections, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/endpoint").Int64UpDownCounter("datalink.connections",
+		metric.WithDescription("Open connections to devices by protocol: mqtt, modbus or opcua"))
+	mqttConnection   = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "mqtt")))
+	modbusConnection = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "modbus")))
+	opcuaConnection  = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "opcua")))
+)
 
 // NewPool creates a pool. aas reads the AAS sources.
 func NewPool(guard *netguard.Guard, store secrets.Store, aas aasclient.Submodels, log *slog.Logger) *Pool {
@@ -282,6 +295,7 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 			return nil, err
 		}
 		p.brokers[key] = b
+		connections.Add(context.Background(), 1, mqttConnection)
 	}
 	h := &handler{device: d, deliver: deliver}
 	first := b.add(topic, h)
@@ -295,6 +309,7 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 		last, empty := b.remove(topic, h)
 		if empty {
 			delete(p.brokers, key)
+			connections.Add(context.Background(), -1, mqttConnection)
 		}
 		p.mu.Unlock()
 		if empty {

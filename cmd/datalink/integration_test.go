@@ -31,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
 // The integration tests run DataLink against BaSyx Go with its event feed,
@@ -802,6 +804,8 @@ events:
 admin:
   listen: 127.0.0.1:0
   token: { env: ADMIN_TOKEN }
+metrics:
+  listen: 127.0.0.1:0
 `, url, aidID, device.URL, st.auth))
 	plan0, plan1 := aimcID+"#0", aimcID+"#1"
 	out.waitFor(t, "plan started", plan0, 1)
@@ -924,6 +928,26 @@ admin:
 			t.Fatal(msg)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+	// The metrics count the reads at the device, the writes, the refused
+	// ones among them, and the lag of BaSyx Go's events about the writes.
+	resp, err := http.Get("http://" + out.value("metrics listening", "address") + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	for _, series := range []string{`datalink_reads_total{endpoint="` + secrets.Origin(device.URL) + `",result="ok"}`, `datalink_writes_total{result="ok"}`,
+		`datalink_writes_total{result="refused"}`, "datalink_event_lag_seconds_count", `datalink_evaluation_duration_seconds_count{result="ok"}`} {
+		var n float64
+		for line := range strings.Lines(string(body)) {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), series+" "); ok {
+				n, _ = strconv.ParseFloat(v, 64)
+			}
+		}
+		if n <= 0 {
+			t.Errorf("%s is %v in\n%s", series, n, body)
+		}
 	}
 
 	if err := submodelrepository.DeleteSubmodelByID(ctx, server, aimcID); err != nil {

@@ -31,9 +31,13 @@ import (
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
@@ -482,5 +486,52 @@ func TestOPCUASecurity(t *testing.T) {
 		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
 			t.Errorf("%s %s %s: %v, want %q", c.certificate, c.key, c.trust, err, c.want)
 		}
+	}
+}
+
+// TestServeMetrics: /metrics has the plans by state, the instruments of the
+// packages and the Go runtime, without a token.
+func TestServeMetrics(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	plans := func() []runtime.Status {
+		return []runtime.Status{{State: "running"}, {State: "running"}, {State: "failing"}}
+	}
+	addr, stop, err := serveMetrics("127.0.0.1:0", plans, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	// An instrument made before the meter provider was set.
+	b := mqtttest.New(t, "")
+	pool := endpoint.NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{}, log)
+	unsubscribe, err := pool.Subscribe(t.Context(), plan.Source{ID: "t", Device: &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "t", Type: "number"}},
+		func(any, error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	for _, want := range []string{`datalink_plans{state="running"} 2`, `datalink_plans{state="failing"} 1`, `datalink_plans{state="degraded"} 0`,
+		`datalink_connections{protocol="mqtt"} 1`, "go_goroutines "} {
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), want) {
+			t.Errorf("%s: no %s in\n%s", resp.Status, want, body)
+		}
+	}
+	if strings.Contains(string(body), "otel_scope_name") {
+		t.Error("the metrics have scope labels")
+	}
+	resp, err = http.Post("http://"+addr+"/metrics", "text/plain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %s", resp.Status)
 	}
 }

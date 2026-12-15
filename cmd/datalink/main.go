@@ -21,11 +21,20 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
@@ -94,6 +103,13 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
 	go w.Run(ctx)
 	supervisor := runtime.NewSupervisor(pool, w, log)
+	if cfg.Metrics.Listen != "" {
+		_, stopMetrics, err := serveMetrics(cfg.Metrics.Listen, supervisor.Status, log)
+		if err != nil {
+			return err
+		}
+		defer stopMetrics()
+	}
 	defer supervisor.StopAll()
 
 	options := plan.Options{
@@ -240,6 +256,63 @@ func serveAdmin(cfg *config.Config, api admin.API) (string, func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+	}, nil
+}
+
+// metrics is the Prometheus registry and the meter provider, made once per
+// process: the packages' instruments follow only the first global provider.
+var metrics = sync.OnceValues(func() (*prometheus.Registry, error) {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	exporter, err := otelprom.New(otelprom.WithRegisterer(registry), otelprom.WithoutScopeInfo())
+	if err != nil {
+		return nil, err
+	}
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter)))
+	return registry, nil
+})
+
+// serveMetrics serves GET /metrics for Prometheus at addr, with the plans by
+// state, until the returned function is called.
+func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) (string, func(), error) {
+	registry, err := metrics()
+	if err != nil {
+		return "", nil, err
+	}
+	meter := otel.Meter("github.com/eclipse-basyx/basyx-datalink/cmd/datalink")
+	gauge, err := meter.Int64ObservableGauge("datalink.plans", metric.WithDescription("Plans on this replica by state"))
+	if err != nil {
+		return "", nil, err
+	}
+	callback, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		// Every state, so that a state no plan has shows as 0.
+		n := map[string]int64{"starting": 0, "running": 0, "degraded": 0, "failing": 0, "invalid": 0}
+		for _, s := range plans() {
+			n[s.State]++
+		}
+		for state, count := range n {
+			o.ObserveInt64(gauge, count, metric.WithAttributes(attribute.String("state", state)))
+		}
+		return nil
+	}, gauge)
+	if err != nil {
+		return "", nil, err
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		_ = callback.Unregister()
+		return "", nil, fmt.Errorf("metrics.listen: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute}
+	go func() { _ = srv.Serve(l) }()
+	log.Info("metrics listening", "address", l.Addr().String())
+	return l.Addr().String(), func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		_ = callback.Unregister()
 	}, nil
 }
 
