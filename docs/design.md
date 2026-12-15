@@ -188,7 +188,16 @@ credentials:
     scheme: basic_sc
     origin: http://pm-200.plant.example.com:8080
     username: { env: PM200_USER }
-    password: { file: /run/secrets/pm200-password }
+    password: { file: /run/secrets/pm200-password }   # such as a mounted Kubernetes secret
+    # password: { vault: { path: datalink/pm-200, key: password } }   # from vault below
+
+vault:               # for secrets with a vault reference
+  address: https://vault.example.com:8200
+  mount: secret      # the KV version 2 engine, the default
+  # ca: /etc/datalink/vault-ca.pem   # the CAs for address, if not the system's
+  kubernetes:
+    role: datalink   # logs in with the pod's service account token
+  # token: { file: /vault/token }   # instead, a token such as Vault Agent keeps
 
 opcua:              # for OPC UA interfaces with a security policy
   certificate: /etc/datalink/opcua.crt   # DataLink's application certificate, with its URI
@@ -969,10 +978,28 @@ and HTTP redirects are not followed: Go keeps the `Authorization` header on a
 redirect to another port of the same host. Without the origin, whoever can edit the AID could point the interface at an
 allowlisted host of their own and receive the password.
 
-Secrets come from environment variables or files in the MVP, and from
-Kubernetes secrets and Vault in milestone 4. They are read when needed, for
-HTTP on each request and for MQTT on each connection attempt, so a corrected
-or rotated secret is used without a restart. OPC UA reads them when it
+Every secret in the configuration, device credentials as well as broker
+passwords, OIDC client secrets and the admin token, comes from one of:
+
+* an environment variable (`env`);
+* a file (`file`), such as a Kubernetes secret mounted as a volume. The
+  kubelet updates such files when the secret changes, unless the volume
+  is mounted with `subPath`;
+* a field of a secret in a KV version 2 engine of HashiCorp Vault or
+  OpenBao (`vault`, with `path` and `key`). DataLink reads it over
+  `net/http`, without Vault's client library, with a token from `env` or
+  `file`, such as one Vault Agent keeps, or by logging in with the
+  Kubernetes auth method and the pod's service account token, again after
+  two thirds of the token's lease or when Vault refuses it. A secret is
+  read again after a minute; while Vault can not be reached, or answers
+  with a server error, the last value stays in use and Vault is asked again
+  every 10 seconds. A secret that Vault refuses or no longer has is an
+  error. `vault.address` must be https, or http on localhost, and
+  redirects are not followed, since Go would send the token along.
+
+They are read when needed, for HTTP on each request and for MQTT on each
+connection attempt, so a corrected or rotated secret is used without a
+restart, from Vault within a minute. OPC UA reads them when it
 creates a session, and gopcua keeps them for its reconnects. They are held
 only in the
 endpoint pool, and never logged, written to the AAS or returned
@@ -1366,7 +1393,8 @@ Foundation in the change that first uses it.
 | Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
-brokers, and go-oidc the one it verifies tokens with. HTTP uses `net/http`. Modbus TCP needs only the four read
+brokers, and go-oidc the one it verifies tokens with. HTTP, and Vault's
+API, use `net/http`. Modbus TCP needs only the four read
 functions, a few lines of framing, so DataLink implements them rather than
 adding a library, and dials through the allowlist like HTTP and MQTT.
 

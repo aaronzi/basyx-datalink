@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package secrets
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeVault serves one KV version 2 secret and the Kubernetes login.
+type fakeVault struct {
+	mu       sync.Mutex
+	status   int    // of reads, if not 200
+	token    string // the one reads take
+	reads    int
+	logins   int
+	password string
+}
+
+func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch r.URL.Path {
+	case "/v1/auth/kubernetes/login":
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["role"] != "datalink" || body["jwt"] != "service-account-jwt" {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		f.logins++
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": f.token, "lease_duration": 3600}})
+	case "/v1/kv/data/datalink/pm 200":
+		f.reads++
+		switch {
+		case r.Header.Get("X-Vault-Token") != f.token:
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+		case f.status != 0:
+			http.Error(w, `{"errors":["sealed"]}`, f.status)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"data": map[string]any{"username": "meter", "password": f.password, "port": 8080}}})
+		}
+	default:
+		http.Error(w, `{"errors":[]}`, http.StatusNotFound)
+	}
+}
+
+func (f *fakeVault) count() (reads, logins int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads, f.logins
+}
+
+func TestVaultToken(t *testing.T) {
+	fake := &fakeVault{token: "vault-token", password: "secret"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
+	UseVault(&Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client()})
+	defer UseVault(nil)
+	password := Secret{Vault: VaultRef{Path: "datalink/pm 200", Key: "password"}}
+
+	if v, err := password.Read(); err != nil || v != "secret" {
+		t.Fatalf("got %q, %v", v, err)
+	}
+	if v, err := (Secret{Vault: VaultRef{Path: "datalink/pm 200", Key: "username"}}).Read(); err != nil || v != "meter" {
+		t.Fatalf("got %q, %v", v, err)
+	}
+	if reads, _ := fake.count(); reads != 1 {
+		t.Errorf("%d reads, want 1 for both fields", reads)
+	}
+	for _, ref := range []VaultRef{{"datalink/pm 200", "port"}, {"datalink/pm 200", "missing"}, {"datalink/other", "password"}} {
+		if _, err := (Secret{Vault: ref}).Read(); err == nil {
+			t.Errorf("%v: no error", ref)
+		}
+	}
+
+	// Vault is asked again after a minute, and while it is down the last
+	// value stays in use.
+	v := vault.Load()
+	expire := func() {
+		v.mu.Lock()
+		c := v.cache["datalink/pm 200"]
+		c.at = c.at.Add(-cacheFor)
+		v.cache["datalink/pm 200"] = c
+		v.mu.Unlock()
+	}
+	fake.mu.Lock()
+	fake.password, fake.status = "rotated", http.StatusServiceUnavailable
+	fake.mu.Unlock()
+	expire()
+	if v, err := password.Read(); err != nil || v != "secret" {
+		t.Fatalf("while Vault is down: %q, %v", v, err)
+	}
+	reads, _ := fake.count()
+	if _, err := password.Read(); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := fake.count(); again != reads {
+		t.Error("Vault was asked again right after it was down")
+	}
+	fake.mu.Lock()
+	fake.status = 0
+	fake.mu.Unlock()
+	expire()
+	if v, err := password.Read(); err != nil || v != "rotated" {
+		t.Fatalf("after the rotation: %q, %v", v, err)
+	}
+
+	// A refused token is an error, not the last value.
+	t.Setenv("VAULT_TOKEN_TEST", "revoked")
+	expire()
+	if _, err := password.Read(); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("with a revoked token: %v", err)
+	}
+}
+
+func TestVaultKubernetes(t *testing.T) {
+	fake := &fakeVault{token: "first", password: "secret"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	jwt := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(jwt, []byte("service-account-jwt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := &Vault{Address: srv.URL + "/", Mount: "kv", Role: "datalink", AuthMount: "kubernetes", JWTFile: jwt, Client: srv.Client()}
+	ref := VaultRef{Path: "datalink/pm 200", Key: "password"}
+	if s, err := v.read(ref); err != nil || s != "secret" {
+		t.Fatalf("got %q, %v", s, err)
+	}
+	// The token is revoked: DataLink logs in again once.
+	fake.mu.Lock()
+	fake.token = "second"
+	fake.mu.Unlock()
+	v.cache = nil
+	if s, err := v.read(ref); err != nil || s != "secret" {
+		t.Fatalf("after the revocation: %q, %v", s, err)
+	}
+	if reads, logins := fake.count(); reads != 3 || logins != 2 {
+		t.Errorf("%d reads and %d logins, want 3 and 2", reads, logins)
+	}
+	v.Role, v.token, v.cache = "other", "", nil
+	if _, err := v.read(ref); err == nil || !strings.Contains(err.Error(), "logging in as other") {
+		t.Errorf("with another role: %v", err)
+	}
+}
+
+func TestSecretCheck(t *testing.T) {
+	for _, s := range []Secret{
+		{Env: "A", File: "/f"},
+		{Env: "A", Vault: VaultRef{"p", "k"}},
+		{Vault: VaultRef{Path: "p"}},
+		{Vault: VaultRef{Path: "a/../b", Key: "k"}},
+		{Vault: VaultRef{Path: "/a", Key: "k"}},
+		{Vault: VaultRef{Key: "k"}},
+	} {
+		if s.Check() == nil {
+			t.Errorf("%+v passed", s)
+		}
+	}
+	for _, s := range []Secret{{}, {Env: "A"}, {File: "/f"}, {Vault: VaultRef{"datalink/pm-200", "password"}}} {
+		if err := s.Check(); err != nil {
+			t.Errorf("%+v: %v", s, err)
+		}
+	}
+	if _, err := (Secret{Vault: VaultRef{"p", "k"}}).Read(); err == nil {
+		t.Error("a vault secret was read without vault")
+	}
+}

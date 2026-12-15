@@ -43,7 +43,9 @@ an MQTT broker (`POST /browse`), one-off reads of AID properties (`POST
 access token of an OIDC issuer (`admin.oidc`) or a static token. OPC UA
 channels can be signed and encrypted with DataLink's application
 certificate (`opcua`), toward servers whose certificates it trusts, and log
-in with a user name. With `metrics.listen` set, DataLink serves Prometheus
+in with a user name. Credentials and other secrets come from environment
+variables, files such as mounted Kubernetes secrets, or HashiCorp Vault and
+OpenBao (`vault`). With `metrics.listen` set, DataLink serves Prometheus
 metrics at `GET /metrics` on that port, without a token: plans by state,
 evaluations, Lua errors, reads and writes, open connections and event lag.
 With `traces.endpoint` set, it sends a span per evaluation and per write to

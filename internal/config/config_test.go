@@ -290,6 +290,14 @@ func TestInvalidValues(t *testing.T) {
 		"admin jwks over http":        "aas:\n  submodelRepository: http://x\nadmin:\n  oidc: { issuer: \"https://idp\", audience: datalink, jwksUrl: \"http://idp/certs\" }\n",
 		"admin oidc empty roles":      "aas:\n  submodelRepository: http://x\nadmin:\n  oidc: { issuer: \"https://idp\", audience: datalink, rolesClaim: \"\" }\n",
 		"no AAS":                      "events:\n  source: none\n",
+		"vault secret without vault":  "aas:\n  submodelRepository: http://x\nadmin:\n  token: { vault: { path: datalink/admin, key: token } }\n",
+		"vault credential no vault":   "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h\", username: { env: U }, password: { vault: { path: d/p, key: password } } }\n",
+		"vault over http":             "aas:\n  submodelRepository: http://x\nvault:\n  address: http://vault:8200\n  token: { env: T }\n",
+		"vault without login":         "aas:\n  submodelRepository: http://x\nvault:\n  address: https://vault:8200\n",
+		"vault token from vault":      "aas:\n  submodelRepository: http://x\nvault:\n  address: https://vault:8200\n  token: { vault: { path: a, key: b } }\n",
+		"secret env and vault":        "aas:\n  submodelRepository: http://x\nvault:\n  address: https://vault:8200\n  token: { env: T }\nadmin:\n  token: { env: A, vault: { path: a, key: b } }\n",
+		"vault path with dots":        "aas:\n  submodelRepository: http://x\nvault:\n  address: https://vault:8200\n  token: { env: T }\nadmin:\n  token: { vault: { path: a/../b, key: k } }\n",
+		"vault path without key":      "aas:\n  submodelRepository: http://x\nvault:\n  address: https://vault:8200\n  token: { env: T }\nadmin:\n  token: { vault: { path: a } }\n",
 		"traces over grpc":            "aas:\n  submodelRepository: http://x\ntraces:\n  endpoint: grpc://c:4317\n",
 		"traces without host":         "aas:\n  submodelRepository: http://x\ntraces:\n  endpoint: http:///v1/traces\n",
 		"traces with user":            "aas:\n  submodelRepository: http://x\ntraces:\n  endpoint: http://u:p@c:4318/v1/traces\n",
@@ -321,5 +329,32 @@ func TestInvalidValues(t *testing.T) {
 				t.Fatal("accepted")
 			}
 		})
+	}
+}
+
+func TestVault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	if err := os.WriteFile(path, []byte(`aas:
+  submodelRepository: http://x
+vault:
+  address: https://vault:8200
+  kubernetes: { role: datalink }
+credentials:
+  - aid: a
+    interface: i
+    scheme: s
+    origin: http://h
+    username: { vault: { path: datalink/pm-200, key: username } }
+    password: { vault: { path: datalink/pm-200, key: password } }
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := c.Vault.Kubernetes
+	if c.Vault.Mount != "secret" || k.Mount != "kubernetes" || k.TokenFile != "/var/run/secrets/kubernetes.io/serviceaccount/token" {
+		t.Errorf("defaults %q %+v", c.Vault.Mount, k)
 	}
 }

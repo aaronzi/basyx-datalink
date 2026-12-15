@@ -8,6 +8,13 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Secrets can come from a KV version 2 engine of HashiCorp Vault or
+  OpenBao: `{ vault: { path, key } }` wherever `env` or `file` is allowed,
+  with `vault.address` and a token or a Kubernetes login. DataLink reads a
+  secret again after a minute and keeps the last value while Vault can not
+  be reached. The design document says how mounted Kubernetes secrets are
+  read.
+
 * DataLink serves Prometheus metrics at `GET /metrics` on the port in
   `metrics.listen`, without a token; it is off by default. They count the
   plans by state, evaluations and their duration, Lua errors, reads by
