@@ -273,6 +273,19 @@ func TestLeaseStepDownJitter(t *testing.T) {
 	live(t, a, "b")
 }
 
+// TestLeaseFailedSyncKeepsOthers: a replica whose sync fails counts the
+// others as of its last good sync, since they may have renewed after it.
+func TestLeaseFailedSyncKeepsOthers(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.joined(a, b)             // b sees a's renewal at 15 s
+	lt.at(20*time.Second, b)    // a misses one renewal
+	lt.at(25*time.Second, b, a) // a renews after b's list
+	lt.down(true)
+	lt.at(30*time.Second+3*time.Millisecond, b)
+	live(t, b, "a", "b")
+}
+
 // TestLeaseOneFailedRenewal: a replica that misses one renewal keeps its
 // AIMCs, since the others still count it as live.
 func TestLeaseOneFailedRenewal(t *testing.T) {

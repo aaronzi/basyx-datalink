@@ -1130,7 +1130,8 @@ spreads the plans over them:
 * A replica counts another as live while it sees the other's Lease change
   within 15 s, by its own clock, so that the clocks of the nodes do not
   matter. It dates a change by the end of the list that showed it, and a
-  Lease seen for the first time by then too, not by its renewTime. A
+  Lease seen for the first time by then too, not by its renewTime, and
+  judges the others as of its last good sync. A
   replica counts itself as live only while it can renew its Lease and list
   the others. Each sync's requests end within 2.5 s, so it steps down at
   most 12.5 s after its last renewal, before the others count it as gone.

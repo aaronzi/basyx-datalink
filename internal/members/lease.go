@@ -177,12 +177,13 @@ func (l *Lease) sync(ctx context.Context) {
 			}
 		}
 	}
-	// After a failed sync, the others count by what was seen before.
+	// As of the last good sync: after a failed one, the others may have
+	// renewed since the last list.
 	var live, expired []string
 	for name, s := range l.seen {
 		switch {
 		case name == l.leaseName():
-		case start.Sub(s.at) < leaseFor:
+		case l.synced.Sub(s.at) < leaseFor:
 			live = append(live, s.holder)
 		case err == nil:
 			expired = append(expired, name)
