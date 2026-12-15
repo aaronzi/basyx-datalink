@@ -217,11 +217,53 @@ func TestLeaseStepsDown(t *testing.T) {
 	lt.api.mu.Lock()
 	lt.api.down = false
 	lt.api.mu.Unlock()
-	lt.at(25*time.Second, b, a)
+	lt.at(25*time.Second, b, a) // renewals 15 s apart, so b may have taken a's AIMCs
 	lt.at(30*time.Second, b, a)
 	live(t, a, "b")
 	lt.at(35*time.Second, b, a)
 	live(t, a, "a", "b")
+}
+
+// TestLeaseOneFailedRenewal: a replica that misses one renewal keeps its
+// AIMCs, since the others still count it as live.
+func TestLeaseOneFailedRenewal(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.at(0, b, a)
+	lt.at(5*time.Second, b, a)
+	lt.at(10*time.Second, b, a)
+	live(t, a, "a", "b")
+	lt.api.mu.Lock()
+	lt.api.down = true
+	lt.api.mu.Unlock()
+	lt.at(15*time.Second, a)
+	lt.api.mu.Lock()
+	lt.api.down = false
+	lt.api.mu.Unlock()
+	lt.at(20*time.Second, b, a)
+	live(t, a, "a", "b")
+	live(t, b, "a", "b")
+}
+
+// TestLeaseSlowFailure: a replica steps down by the time its failed
+// requests end, not by when they started.
+func TestLeaseSlowFailure(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.at(0, b, a)
+	lt.at(5*time.Second, b, a)
+	lt.at(10*time.Second, b, a)
+	live(t, a, "a", "b")
+	lt.api.mu.Lock()
+	lt.api.down = true
+	lt.api.mu.Unlock()
+	lt.at(15 * time.Second)
+	a.now = func() time.Time { // the first call is the sync's start
+		a.now = func() time.Time { return lt.clock.Add(7 * time.Second) }
+		return lt.clock
+	}
+	a.sync(context.Background())
+	live(t, a, "b")
 }
 
 // TestLeaseOfACrashedReplica: a Lease counts from when it is first seen,

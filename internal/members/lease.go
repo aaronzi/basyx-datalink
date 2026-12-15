@@ -134,14 +134,15 @@ func (l *Lease) Run(ctx context.Context) {
 func (l *Lease) sync(ctx context.Context) {
 	start := l.now()
 	items, err := l.renewAndList(ctx, start)
+	now := l.now() // the requests may have taken seconds
 	l.mu.Lock()
 	if err != nil {
 		l.Log.Warn("renewing or listing the replicas' Leases failed", "error", err)
 	} else {
-		// After a step down too, the others may have taken its AIMCs and
-		// stop them only once they see it again.
-		if l.synced.IsZero() || start.Sub(l.synced) >= leaseFor-renewEvery {
-			l.joined = start
+		// Renewals a lease apart, the others may have counted it as gone
+		// and taken its AIMCs, and stop them only once they see it again.
+		if l.synced.IsZero() || now.Sub(l.synced) >= leaseFor {
+			l.joined = now
 		}
 		l.synced = start
 	}
@@ -176,7 +177,7 @@ func (l *Lease) sync(ctx context.Context) {
 	}
 	// This replica steps down a renewal before the others would count it
 	// as gone, since it sees that only at its next sync.
-	if !l.synced.IsZero() && start.Sub(l.synced) < leaseFor-renewEvery && start.Sub(l.joined) >= joinAfter {
+	if !l.synced.IsZero() && now.Sub(l.synced) < leaseFor-renewEvery && now.Sub(l.joined) >= joinAfter {
 		live = append(live, l.Name)
 	}
 	slices.Sort(live)
