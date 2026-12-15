@@ -84,7 +84,7 @@ func (f *fakeVault) count() (reads, logins int) {
 }
 
 func TestVaultToken(t *testing.T) {
-	fake := &fakeVault{token: "vault-token", password: "secret"}
+	fake := &fakeVault{token: "vault-token", password: "pm200-password"}
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
 	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
@@ -94,7 +94,7 @@ func TestVaultToken(t *testing.T) {
 	defer UseVault(nil)
 	password := Secret{Vault: VaultRef{Path: "datalink/pm?200", Key: "password"}}
 
-	if v, err := password.Read(); err != nil || v != "secret" {
+	if v, err := password.Read(); err != nil || v != "pm200-password" {
 		t.Fatalf("got %q, %v", v, err)
 	}
 	if v, err := (Secret{Vault: VaultRef{Path: "datalink/pm?200", Key: "username"}}).Read(); err != nil || v != "meter" {
@@ -128,12 +128,12 @@ func TestVaultToken(t *testing.T) {
 		fake.password, fake.status = "rotated", status
 		fake.mu.Unlock()
 		expire()
-		if v, err := password.Read(); err != nil || v != "secret" {
+		if v, err := password.Read(); err != nil || v != "pm200-password" {
 			t.Fatalf("while Vault answers %d: %q, %v", status, v, err)
 		}
 		settle()
 		reads, _ := fake.count()
-		if v, err := password.Read(); err != nil || v != "secret" {
+		if v, err := password.Read(); err != nil || v != "pm200-password" {
 			t.Fatalf("after Vault answered %d: %q, %v", status, v, err)
 		}
 		settle()
@@ -141,14 +141,14 @@ func TestVaultToken(t *testing.T) {
 			t.Errorf("Vault was asked again right after it answered %d", status)
 		}
 	}
-	if n := strings.Count(logged.String(), "the last value of a secret from Vault stays in use"); n != 3 || strings.Contains(logged.String(), "secret\"") || !strings.Contains(logged.String(), "status 503 sealed") {
+	if n := strings.Count(logged.String(), "the last value of a secret from Vault stays in use"); n != 3 || strings.Contains(logged.String(), "pm200-password") || !strings.Contains(logged.String(), "status 503 sealed") {
 		t.Errorf("%d warnings in %s", n, logged.String())
 	}
 	fake.mu.Lock()
 	fake.status = 0
 	fake.mu.Unlock()
 	expire()
-	if v, err := password.Read(); err != nil || v != "secret" {
+	if v, err := password.Read(); err != nil || v != "pm200-password" {
 		t.Fatalf("the read that asks Vault apart: %q, %v", v, err)
 	}
 	settle()
