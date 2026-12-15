@@ -49,7 +49,9 @@ OpenBao (`vault`). With `metrics.listen` set, DataLink serves Prometheus
 metrics at `GET /metrics` on that port, without a token: plans by state,
 evaluations, Lua errors, reads and writes, open connections and event lag.
 With `traces.endpoint` set, it sends a span per evaluation and per write to
-an OpenTelemetry collector over OTLP/HTTP.
+an OpenTelemetry collector over OTLP/HTTP. With `replicas.lease:
+kubernetes`, replicas share the AIMCs by Kubernetes Leases in their
+namespace, each running those it owns by a rendezvous hash.
 
 ## Try It
 
