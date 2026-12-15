@@ -21,7 +21,9 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -38,7 +40,7 @@ type Sources interface {
 // Sinks writes the results of plans (the writer).
 type Sinks interface {
 	// Write queues the values, keyed by SinkId, all or none of them.
-	Write(p *plan.Plan, values map[string]any) error
+	Write(ctx context.Context, p *plan.Plan, values map[string]any) error
 	Forget(p *plan.Plan)
 	// Failure gives the first sink whose last write failed, why, and since
 	// when; an empty sink if none.
@@ -61,6 +63,14 @@ var (
 	luaErrors, _ = meter.Int64Counter("datalink.lua.errors", metric.WithDescription("Evaluations that failed with an error of the transformation"))
 	reads, _     = meter.Int64Counter("datalink.reads", metric.WithDescription("Values and errors that sources delivered, by endpoint origin, or aas for AAS sources, and result"))
 )
+
+var tracer = otel.Tracer("github.com/eclipse-basyx/basyx-datalink/internal/runtime")
+
+// source is a source's endpoint, for its reads' metrics and span events.
+type source struct {
+	endpoint   attribute.KeyValue
+	ok, failed metric.AddOption
+}
 
 func result(r string) metric.MeasurementOption {
 	return metric.WithAttributeSet(attribute.NewSet(attribute.String("result", r)))
@@ -95,7 +105,7 @@ type Runner struct {
 	wake   chan struct{}
 	status Status
 
-	reads map[string][2]metric.AddOption // by source: ok, error
+	endpoints map[string]source // by SourceId
 }
 
 // Status is the state of a plan, for the admin API.
@@ -145,13 +155,13 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 	ctx, cancel := context.WithCancel(parent)
 	r := &Runner{
 		plan: p, sources: sources, sinks: sinks,
-		log:    log.With("plan", p.ID),
-		cancel: cancel,
-		done:   make(chan struct{}),
-		latest: map[string]update{},
-		wake:   make(chan struct{}, 1),
-		status: Status{ID: p.ID, State: "starting", Since: time.Now(), Sources: len(p.Sources), Sinks: len(p.Sinks), SourceValues: map[string]Value{}},
-		reads:  map[string][2]metric.AddOption{},
+		log:       log.With("plan", p.ID),
+		cancel:    cancel,
+		done:      make(chan struct{}),
+		latest:    map[string]update{},
+		wake:      make(chan struct{}, 1),
+		status:    Status{ID: p.ID, State: "starting", Since: time.Now(), Sources: len(p.Sources), Sinks: len(p.Sinks), SourceValues: map[string]Value{}},
+		endpoints: map[string]source{},
 	}
 	for _, src := range p.Sources {
 		endpoint := "aas"
@@ -159,9 +169,10 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 			endpoint = secrets.Origin(src.Device.Base)
 		}
 		e := attribute.String("endpoint", endpoint)
-		r.reads[src.ID] = [2]metric.AddOption{
-			metric.WithAttributeSet(attribute.NewSet(e, attribute.String("result", "ok"))),
-			metric.WithAttributeSet(attribute.NewSet(e, attribute.String("result", "error"))),
+		r.endpoints[src.ID] = source{
+			endpoint: e,
+			ok:       metric.WithAttributeSet(attribute.NewSet(e, attribute.String("result", "ok"))),
+			failed:   metric.WithAttributeSet(attribute.NewSet(e, attribute.String("result", "error"))),
 		}
 	}
 	go r.run(ctx)
@@ -178,10 +189,10 @@ func (r *Runner) Stop() {
 // send keeps the newest update per source and wakes the runner.
 func (r *Runner) send(u update) {
 	u.at = time.Now()
-	if opts, ok := r.reads[u.source]; ok {
-		opt := opts[0]
+	if src, ok := r.endpoints[u.source]; ok {
+		opt := src.ok
 		if u.err != nil {
-			opt = opts[1]
+			opt = src.failed
 		}
 		reads.Add(context.Background(), 1, opt)
 	}
@@ -240,7 +251,8 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		// Values that arrived meanwhile fold into one evaluation.
 		r.mu.Lock()
-		for _, u := range r.latest {
+		batch := r.latest
+		for _, u := range batch {
 			apply(u, values, stale, r.status.SourceValues)
 		}
 		r.latest = map[string]update{}
@@ -252,11 +264,15 @@ func (r *Runner) run(ctx context.Context) {
 			delete(fresh, id)
 		}
 		var err error
+		span := trace.SpanFromContext(ctx)
 		start := time.Now()
 		if len(fresh) > 0 {
-			err = r.evaluate(ctx, fresh)
+			var evalCtx context.Context
+			evalCtx, span = tracer.Start(ctx, "evaluate", trace.WithAttributes(attribute.String("datalink.plan", r.plan.ID)))
+			r.readEvents(span, batch)
+			err = r.evaluate(evalCtx, fresh)
 		}
-		took, outcome := time.Since(start).Seconds(), resultOK
+		took, outcome, result := time.Since(start).Seconds(), resultOK, "ok"
 		var scriptErr *luasandbox.ScriptError
 		switch {
 		case err != nil && len(fresh) < len(r.plan.Sources) && errors.As(err, &scriptErr):
@@ -264,10 +280,11 @@ func (r *Runner) run(ctx context.Context) {
 			// value, as the demo's do: nothing is written until it has one.
 			r.log.Debug("waiting for sources", "error", short(err))
 			degraded(stale, setState)
-			outcome = resultWaiting
+			outcome, result = resultWaiting, "waiting"
 		case err != nil:
 			setState("failing", "error", short(err))
-			outcome = resultError
+			outcome, result = resultError, "error"
+			span.SetStatus(codes.Error, short(err))
 			var transformErr *transformError
 			if errors.As(err, &transformErr) && ctx.Err() == nil {
 				luaErrors.Add(ctx, 1)
@@ -279,7 +296,25 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		if len(fresh) > 0 {
 			evaluations.Record(ctx, took, outcome)
+			span.SetAttributes(attribute.String("datalink.result", result))
+			span.End()
 		}
+	}
+}
+
+// readEvents adds an event to the evaluation's span for the last value or
+// error of each source since the evaluation before, at the time it came.
+// Values are not recorded, as they are not logged above debug level.
+func (r *Runner) readEvents(span trace.Span, batch map[string]update) {
+	if !span.IsRecording() {
+		return
+	}
+	for _, u := range batch {
+		attrs := []attribute.KeyValue{attribute.String("datalink.source", u.source), r.endpoints[u.source].endpoint}
+		if u.err != nil {
+			attrs = append(attrs, attribute.String("datalink.error", short(u.err)))
+		}
+		span.AddEvent("read", trace.WithTimestamp(u.at), trace.WithAttributes(attrs...))
 	}
 }
 
@@ -369,7 +404,7 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	if r.plan.Script != nil {
 		// The writer refuses only values that do not fit their sink, which
 		// here are the transformation's results.
-		if err := r.sinks.Write(&r.plan, writes); err != nil {
+		if err := r.sinks.Write(ctx, &r.plan, writes); err != nil {
 			return &transformError{err}
 		}
 		return nil
@@ -378,7 +413,7 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	var errs []error
 	for _, sink := range r.plan.Sinks {
 		if v, ok := writes[sink.ID]; ok {
-			errs = append(errs, r.sinks.Write(&r.plan, map[string]any{sink.ID: v}))
+			errs = append(errs, r.sinks.Write(ctx, &r.plan, map[string]any{sink.ID: v}))
 		}
 	}
 	return errors.Join(errs...)

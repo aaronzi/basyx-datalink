@@ -10,18 +10,23 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
-
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
-	"github.com/eclipse-basyx/basyx-datalink/internal/metricstest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
 )
 
 type recorder struct {
@@ -70,7 +75,7 @@ func newWriter(r *recorder) *Writer {
 func write(w *Writer, p *plan.Plan, sink plan.Sink, value any) error {
 	one := *p
 	one.Sinks = []plan.Sink{sink}
-	return w.Write(&one, map[string]any{sink.ID: value})
+	return w.Write(context.Background(), &one, map[string]any{sink.ID: value})
 }
 
 func TestWholeEvaluationOrNothing(t *testing.T) {
@@ -80,10 +85,10 @@ func TestWholeEvaluationOrNothing(t *testing.T) {
 		{ID: "count", Submodel: "urn:sm", Path: "Count", IDShort: "Count", ValueType: types.DataTypeDefXSDByte},
 		sink,
 	}}
-	if err := w.Write(whole, map[string]any{"count": 300.0, "power": 1.0}); err == nil {
+	if err := w.Write(context.Background(), whole, map[string]any{"count": 300.0, "power": 1.0}); err == nil {
 		t.Fatal("300 fits xs:byte")
 	}
-	if err := w.Write(whole, map[string]any{"count": 3.0, "power": 2.0}); err != nil {
+	if err := w.Write(context.Background(), whole, map[string]any{"count": 3.0, "power": 2.0}); err != nil {
 		t.Fatal(err)
 	}
 	run(t, w)
@@ -203,7 +208,7 @@ func TestRetry(t *testing.T) {
 // TestMetrics: each write counts once, by result.
 func TestMetrics(t *testing.T) {
 	count := func(result string) float64 {
-		return metricstest.Value(t, "datalink.writes", attribute.String("result", result))
+		return telemetrytest.Value(t, "datalink.writes", attribute.String("result", result))
 	}
 	ok, failed, refused := count("ok"), count("failed"), count("refused")
 	down := &recorder{fail: 1, failWith: errors.New("server down")}
@@ -217,6 +222,39 @@ func TestMetrics(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); count("ok") != ok+1 || count("failed") != failed+1 || count("refused") != refused+1; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("ok %v, failed %v, refused %v", count("ok")-ok, count("failed")-failed, count("refused")-refused)
+		}
+	}
+}
+
+func TestSpans(t *testing.T) {
+	telemetrytest.Start()
+	ctx, evaluation := otel.Tracer("test").Start(context.Background(), "evaluate")
+	evaluation.End()
+	w := newWriter(&recorder{fail: 1, failWith: fmt.Errorf("patch: %w", client.ErrForbidden)})
+	run(t, w)
+	one := *p
+	one.Sinks = []plan.Sink{sink}
+	if err := w.Write(ctx, &one, map[string]any{sink.ID: 7.0}); err != nil {
+		t.Fatal(err)
+	}
+	var span sdktrace.ReadOnlySpan
+	for deadline := time.Now().Add(5 * time.Second); span == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no span of the write under the evaluation")
+		}
+		for _, s := range telemetrytest.Spans("write") {
+			if s.Parent().SpanID() == evaluation.SpanContext().SpanID() {
+				span = s
+			}
+		}
+	}
+	if span.SpanKind() != trace.SpanKindClient || span.Status().Code != codes.Error || !strings.HasPrefix(span.Status().Description, "refused: ") {
+		t.Errorf("kind %v, status %+v", span.SpanKind(), span.Status())
+	}
+	for _, want := range []attribute.KeyValue{attribute.String("datalink.plan", p.ID), attribute.String("datalink.sink", sink.ID),
+		attribute.String("datalink.submodel", sink.Submodel), attribute.String("datalink.path", sink.Path)} {
+		if !slices.Contains(span.Attributes(), want) {
+			t.Errorf("no %v in %v", want, span.Attributes())
 		}
 	}
 }

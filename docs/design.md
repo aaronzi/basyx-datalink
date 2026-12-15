@@ -246,6 +246,8 @@ admin:
 
 metrics:
   listen: :9090     # GET /metrics for Prometheus, without a token; "" (the default) turns it off
+traces:
+  endpoint: http://collector:4318/v1/traces   # OTLP/HTTP; "" (the default) turns them off
 ```
 
 The file is read at startup. The milestone that adds a setting also adds
@@ -1283,7 +1285,22 @@ Studio's ADR 0055 keeps live device access out of Studio.
 
   The metrics name device origins but no values. Like the probes they need
   no token, so the port should be reachable only by the monitoring.
-* Traces (milestone 4): one span per evaluation with its reads and writes.
+* Traces, with OpenTelemetry over OTLP/HTTP to `traces.endpoint`, the
+  collector's URL for traces, used as it is:
+  * `evaluate`, a span per evaluation, with the plan, its result as in the
+    metrics, and the error. The last value or error of each source since
+    the evaluation before is a `read` event, at the time it came, with the
+    SourceId and endpoint;
+  * `write`, a span per attempt to write a sink, under the evaluation that
+    gave the value, with the plan, SinkId, submodel and path, and the error
+    if the server refused the write or it failed.
+
+  Spans name no values, like the logs above debug level. The `OTEL_`
+  variables of the OpenTelemetry SDK set the headers, such as a token,
+  certificates, the sampler and resource attributes; the service name is
+  `datalink` unless they set one. By default every evaluation is traced,
+  and a collector that is down loses spans, not evaluations: the batches
+  are sent apart from them and dropped when the queue is full.
 * `readyz` is ready once a discovery has been applied, fully or in part;
   until then, also while discoveries fail, it is not. `healthz` reports
   the process alive.
@@ -1311,7 +1328,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/netguard` | the allowlist dialer |
 | `internal/modbussim` | a minimal Modbus TCP server for tests and the demo |
 | `internal/mqtttest` | a minimal MQTT 5 broker for tests |
-| `internal/metricstest` | what the instruments measured, for tests |
+| `internal/telemetrytest` | what the instruments and spans recorded, for tests |
 | `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API |

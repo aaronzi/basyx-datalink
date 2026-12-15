@@ -12,9 +12,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
-	"github.com/eclipse-basyx/basyx-datalink/internal/metricstest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
 )
 
 // TestConnections: the open connections count one up when a connection
@@ -22,7 +22,7 @@ import (
 // the other tests leave idle Modbus connections that close later.
 func TestConnections(t *testing.T) {
 	open := func(protocol string) float64 {
-		return metricstest.Value(t, "datalink.connections", attribute.String("protocol", protocol))
+		return telemetrytest.Value(t, "datalink.connections", attribute.String("protocol", protocol))
 	}
 	check := func(protocol string, base, want float64) {
 		t.Helper()

@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Package metricstest reads what the instruments of a package measured, for
-// its tests.
-package metricstest
+// Package telemetrytest reads what the instruments and spans of a package
+// recorded, for its tests.
+package telemetrytest
 
 import (
 	"context"
@@ -15,20 +15,39 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 var (
-	once   sync.Once
-	reader *sdkmetric.ManualReader
+	once     sync.Once
+	reader   *sdkmetric.ManualReader
+	recorder *tracetest.SpanRecorder
 )
 
-// Start sets the global meter provider, once per test binary, since the
-// instruments follow only the first. Measurements before it are lost.
+// Start sets the global meter and tracer providers, once per test binary,
+// since the instruments and tracers follow only the first. What happens
+// before it is lost.
 func Start() {
 	once.Do(func() {
 		reader = sdkmetric.NewManualReader()
 		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+		recorder = tracetest.NewSpanRecorder()
+		otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
 	})
+}
+
+// Spans gives the ended spans with the name, oldest first. They add up over
+// a test binary.
+func Spans(name string) []sdktrace.ReadOnlySpan {
+	Start()
+	var spans []sdktrace.ReadOnlySpan
+	for _, s := range recorder.Ended() {
+		if s.Name() == name {
+			spans = append(spans, s)
+		}
+	}
+	return spans
 }
 
 // Value gives the sum of a counter, or the count of a histogram, over the

@@ -22,7 +22,9 @@ import (
 	"github.com/eclipse-aascw/aas-core3.2-golang/verification"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -36,6 +38,7 @@ type item struct {
 	planID  string // for logs
 	sink    plan.Sink
 	lexical string
+	span    trace.SpanContext // of the evaluation, the parent of the write's span
 }
 
 // Writer writes sink values. Run must be running for writes to happen.
@@ -95,7 +98,8 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 // Write queues the values of the plan's sinks, keyed by SinkId, replacing
 // values still pending for them. If a value does not fit its sink, it queues
 // none and returns an error, so an evaluation is written whole or not at all.
-func (w *Writer) Write(p *plan.Plan, values map[string]any) error {
+func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any) error {
+	span := trace.SpanContextFromContext(ctx)
 	var items []*item
 	var errs []error
 	for _, sink := range p.Sinks {
@@ -108,7 +112,7 @@ func (w *Writer) Write(p *plan.Plan, values map[string]any) error {
 			errs = append(errs, fmt.Errorf("sink %s: %w", sink.ID, err))
 			continue
 		}
-		items = append(items, &item{planID: p.ID, sink: sink, lexical: lexical})
+		items = append(items, &item{planID: p.ID, sink: sink, lexical: lexical, span: span})
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
@@ -231,6 +235,8 @@ func (w *Writer) next() (key, *item) {
 	return found, next
 }
 
+var tracer = otel.Tracer("github.com/eclipse-basyx/basyx-datalink/internal/writer")
+
 var (
 	writes, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/writer").Int64Counter("datalink.writes",
 		metric.WithDescription("Writes to the AAS by result: ok, refused by the AAS, or failed and retried"))
@@ -240,6 +246,12 @@ var (
 )
 
 func (w *Writer) send(ctx context.Context, k key, it *item) {
+	// A span per attempt, under the evaluation that gave the value. Values
+	// are not recorded, as they are not logged above debug level.
+	ctx, span := tracer.Start(trace.ContextWithSpanContext(ctx, it.span), "write", trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("datalink.plan", it.planID), attribute.String("datalink.sink", it.sink.ID),
+			attribute.String("datalink.submodel", it.sink.Submodel), attribute.String("datalink.path", it.sink.Path)))
+	defer span.End()
 	p := types.NewProperty(it.sink.ValueType)
 	idShort, lexical := it.sink.IDShort, it.lexical
 	p.SetIDShort(&idShort)
@@ -252,8 +264,10 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 		writes.Add(ctx, 1, writeOK)
 	case permanent(err):
 		writes.Add(ctx, 1, writeRefused)
+		span.SetStatus(codes.Error, "refused: "+err.Error())
 	default:
 		writes.Add(ctx, 1, writeFailed)
+		span.SetStatus(codes.Error, err.Error())
 	}
 
 	w.mu.Lock()

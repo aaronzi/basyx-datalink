@@ -46,6 +46,8 @@ certificate (`opcua`), toward servers whose certificates it trusts, and log
 in with a user name. With `metrics.listen` set, DataLink serves Prometheus
 metrics at `GET /metrics` on that port, without a token: plans by state,
 evaluations, Lua errors, reads and writes, open connections and event lag.
+With `traces.endpoint` set, it sends a span per evaluation and per write to
+an OpenTelemetry collector over OTLP/HTTP.
 
 ## Try It
 

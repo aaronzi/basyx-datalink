@@ -32,9 +32,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
@@ -76,6 +79,21 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return fmt.Errorf("configuration: %w", err)
+	}
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) { log.Warn("telemetry", "error", err) }))
+	if cfg.Traces.Endpoint != "" {
+		provider, err := tracerProvider(ctx, cfg.Traces.Endpoint)
+		if err != nil {
+			return err
+		}
+		// The tracers follow only the first provider; run is called once per
+		// process.
+		otel.SetTracerProvider(provider)
+		defer func() { // last, to send the spans of the stopping plans
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = provider.Shutdown(ctx)
+		}()
 	}
 
 	httpClient, err := aasHTTPClient(cfg, log)
@@ -271,6 +289,22 @@ var metrics = sync.OnceValues(func() (*prometheus.Registry, error) {
 	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter)))
 	return registry, nil
 })
+
+// tracerProvider sends spans to the collector's URL for traces, in batches.
+// The OTEL_ variables set headers, certificates, the sampler and resource
+// attributes; the service name is datalink unless they set one.
+func tracerProvider(ctx context.Context, endpoint string) (*sdktrace.TracerProvider, error) {
+	exporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint))
+	if err != nil {
+		return nil, fmt.Errorf("traces: %w", err)
+	}
+	res, err := resource.New(ctx, resource.WithAttributes(attribute.String("service.name", "datalink")),
+		resource.WithFromEnv(), resource.WithTelemetrySDK())
+	if err != nil {
+		return nil, fmt.Errorf("traces: %w", err)
+	}
+	return sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter), sdktrace.WithResource(res)), nil
+}
 
 // serveMetrics serves GET /metrics for Prometheus at addr, with the plans by
 // state, until the returned function is called.

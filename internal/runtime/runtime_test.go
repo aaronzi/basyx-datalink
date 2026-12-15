@@ -19,11 +19,14 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
-	"github.com/eclipse-basyx/basyx-datalink/internal/metricstest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -107,20 +110,22 @@ type fakeSinks struct {
 	mu        sync.Mutex
 	written   map[string]any
 	history   []any
-	failFor   string        // a sink whose writes fail
-	failing   string        // a sink whose writes fail later, in the writer
-	gate      chan struct{} // if set, each write waits for it
+	failFor   string            // a sink whose writes fail
+	failing   string            // a sink whose writes fail later, in the writer
+	span      trace.SpanContext // of the last write's context
+	gate      chan struct{}     // if set, each write waits for it
 	forgotten []string
 }
 
 func newSinks() *fakeSinks { return &fakeSinks{written: map[string]any{}} }
 
-func (f *fakeSinks) Write(_ *plan.Plan, values map[string]any) error {
+func (f *fakeSinks) Write(ctx context.Context, _ *plan.Plan, values map[string]any) error {
 	if f.gate != nil {
 		<-f.gate
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.span = trace.SpanContextFromContext(ctx)
 	if _, ok := values[f.failFor]; ok {
 		return errors.New("does not fit") // the writer queues none of them
 	}
@@ -572,15 +577,16 @@ func TestStatusWhileStopping(t *testing.T) {
 
 // TestMetrics: a plan counts what its sources delivered, its evaluations and
 // the errors of its transformation.
-func TestMetrics(t *testing.T) {
-	metricstest.Start()
-	value := func(name string, attrs ...attribute.KeyValue) float64 { return metricstest.Value(t, name, attrs...) }
+func TestTelemetry(t *testing.T) {
+	telemetrytest.Start()
+	value := func(name string, attrs ...attribute.KeyValue) float64 { return telemetrytest.Value(t, name, attrs...) }
 	ok, failed := attribute.String("result", "ok"), attribute.String("result", "error")
 	device := attribute.String("endpoint", "http://pm-200.local:8080")
 	readsOK, readsFailed := value("datalink.reads", device, ok), value("datalink.reads", device, failed)
 	evaluationsOK, luaErrors := value("datalink.evaluation.duration", ok), value("datalink.lua.errors")
+	started := time.Now() // spans add up over the test binary
 
-	p := plan.Plan{ID: "aimc#0", Fingerprint: "metrics",
+	p := plan.Plan{ID: "telemetry#0", Fingerprint: "metrics",
 		Script: compile(t, `function aimc_main(s)
 			if s.x < 0 then error("negative") end
 			if s.x > 100 then return 1 end
@@ -594,6 +600,9 @@ func TestMetrics(t *testing.T) {
 	waitFor(t, "subscription", sources.subscribed)
 	sources.push(1.0)
 	waitFor(t, "an evaluation", func() bool { return value("datalink.evaluation.duration", ok) == evaluationsOK+1 })
+	sinks.mu.Lock()
+	written := sinks.span
+	sinks.mu.Unlock()
 	sources.push(-1.0)
 	waitFor(t, "a Lua error", func() bool { return value("datalink.lua.errors") == luaErrors+1 })
 	sources.push(200.0) // a result that is no table, which is no error raised in Lua
@@ -616,5 +625,32 @@ func TestMetrics(t *testing.T) {
 	}
 	if n := value("datalink.evaluation.duration", failed); n < 1 {
 		t.Errorf("%v failed evaluations", n)
+	}
+
+	// A span per evaluation, none for the failed read alone.
+	var spans []sdktrace.ReadOnlySpan
+	waitFor(t, "a span per evaluation", func() bool {
+		spans = nil
+		for _, s := range telemetrytest.Spans("evaluate") {
+			if slices.Contains(s.Attributes(), attribute.String("datalink.plan", p.ID)) && s.StartTime().After(started) {
+				spans = append(spans, s)
+			}
+		}
+		return len(spans) == 4
+	})
+	first, raised := spans[0], spans[1]
+	if !slices.Contains(first.Attributes(), attribute.String("datalink.result", "ok")) || first.Status().Code != codes.Unset {
+		t.Errorf("first evaluation: %v, %+v", first.Attributes(), first.Status())
+	}
+	if first.SpanContext().SpanID() != written.SpanID() {
+		t.Error("the write did not get the evaluation's span")
+	}
+	if events := first.Events(); len(events) != 1 || events[0].Name != "read" ||
+		!slices.Contains(events[0].Attributes, attribute.String("datalink.source", "x")) || !slices.Contains(events[0].Attributes, device) {
+		t.Errorf("events %+v", events)
+	}
+	if !slices.Contains(raised.Attributes(), attribute.String("datalink.result", "error")) ||
+		raised.Status().Code != codes.Error || !strings.Contains(raised.Status().Description, "negative") {
+		t.Errorf("failed evaluation: %v, %+v", raised.Attributes(), raised.Status())
 	}
 }

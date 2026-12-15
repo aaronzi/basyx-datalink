@@ -13,6 +13,11 @@ SPDX-License-Identifier: MIT
   plans by state, evaluations and their duration, Lua errors, reads by
   endpoint and writes by result, open connections and the lag of BaSyx Go's
   events. The design document lists them.
+* DataLink sends traces over OTLP/HTTP to the collector in
+  `traces.endpoint`; they are off by default. Each evaluation is a span,
+  with the reads that led to it as events, and each write to the AAS is a
+  span under the evaluation that gave the value. The `OTEL_` variables set
+  headers, certificates, the sampler and resource attributes.
 
 * The plan status of the admin API has the last value of each source and
   the last value written to each sink, with their times, in

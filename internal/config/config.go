@@ -177,6 +177,14 @@ type Config struct {
 		Listen string `yaml:"listen"` // "" turns it off, the default
 	} `yaml:"metrics"`
 
+	// Traces are sent over OTLP/HTTP: a span per evaluation, with its reads
+	// as events, and a span per write.
+	Traces struct {
+		// Endpoint is the collector's URL for traces, such as
+		// http://collector:4318/v1/traces. "" turns them off, the default.
+		Endpoint string `yaml:"endpoint"`
+	} `yaml:"traces"`
+
 	Lua struct {
 		Timeout         time.Duration `yaml:"timeout"`
 		CallStackSize   int           `yaml:"callStackSize"`
@@ -387,6 +395,13 @@ func (c *Config) check() error {
 		}
 		if !SecureURL(keys) {
 			problems = append(problems, name+" must be an https URL, or http on localhost")
+		}
+	}
+	if e := c.Traces.Endpoint; e != "" {
+		// The exporter ignores user info, so it is refused rather than dropped.
+		u, err := url.Parse(e)
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil {
+			problems = append(problems, "traces.endpoint must be an http or https URL without user info")
 		}
 	}
 	for i, b := range c.Credentials {
