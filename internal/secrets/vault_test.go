@@ -123,7 +123,7 @@ func TestVaultToken(t *testing.T) {
 		v.cache["datalink/pm?200"] = c
 		v.mu.Unlock()
 	}
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusTooManyRequests} {
 		fake.mu.Lock()
 		fake.password, fake.status = "rotated", status
 		fake.mu.Unlock()
@@ -141,7 +141,7 @@ func TestVaultToken(t *testing.T) {
 			t.Errorf("Vault was asked again right after it answered %d", status)
 		}
 	}
-	if n := strings.Count(logged.String(), "the last value of a secret from Vault stays in use"); n != 2 || strings.Contains(logged.String(), "secret\"") {
+	if n := strings.Count(logged.String(), "the last value of a secret from Vault stays in use"); n != 3 || strings.Contains(logged.String(), "secret\"") {
 		t.Errorf("%d warnings in %s", n, logged.String())
 	}
 	fake.mu.Lock()
