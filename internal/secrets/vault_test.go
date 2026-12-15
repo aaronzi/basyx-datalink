@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeVault serves one KV version 2 secret and the Kubernetes login.
@@ -24,12 +25,27 @@ type fakeVault struct {
 	reads    int
 	logins   int
 	password string
+	hang     chan struct{} // if set, requests wait for it
+	asked    atomic.Int32  // requests, also hanging ones
 }
 
 func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.asked.Add(1)
+	f.mu.Lock()
+	hang := f.hang
+	f.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch r.URL.Path {
+	case "/v1/auth/token/lookup-self":
+		if r.Header.Get("X-Vault-Token") != f.token {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{}}`))
 	case "/v1/auth/kubernetes/login":
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
@@ -160,8 +176,9 @@ func TestVaultKubernetes(t *testing.T) {
 	}
 }
 
-// TestVaultRefused: a path the policy refuses costs one read, and one
-// login, per 10 seconds, not per use, and the error says why in one line.
+// TestVaultRefused: a path the policy refuses costs one read per 10
+// seconds, not per use, and no new login, and the error says why in one
+// line.
 func TestVaultRefused(t *testing.T) {
 	fake := &fakeVault{token: "first"}
 	srv := httptest.NewServer(fake)
@@ -176,8 +193,50 @@ func TestVaultRefused(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	}
-	if reads, logins := fake.count(); reads != 2 || logins != 2 {
-		t.Errorf("%d reads and %d logins for 5 uses, want 2 and 2", reads, logins)
+	if reads, logins := fake.count(); reads != 1 || logins != 1 {
+		t.Errorf("%d reads and %d logins for 5 uses, want 1 and 1", reads, logins)
+	}
+}
+
+// TestVaultHangs: while one read waits for a Vault that hangs, others use
+// the last value.
+func TestVaultHangs(t *testing.T) {
+	fake := &fakeVault{token: "vault-token", password: "secret"}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
+	v := &Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client()}
+	ref := VaultRef{"datalink/pm 200", "password"}
+	if _, err := v.read(ref); err != nil {
+		t.Fatal(err)
+	}
+	v.mu.Lock()
+	c := v.cache[ref.Path]
+	c.at = c.at.Add(-cacheFor)
+	v.cache[ref.Path] = c
+	v.mu.Unlock()
+	hang := make(chan struct{})
+	fake.mu.Lock()
+	fake.hang = hang
+	fake.mu.Unlock()
+	asked := fake.asked.Load()
+	first := make(chan error)
+	go func() {
+		_, err := v.read(ref)
+		first <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); fake.asked.Load() == asked; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first read did not ask Vault")
+		}
+	}
+	start := time.Now()
+	if s, err := v.read(ref); err != nil || s != "secret" || time.Since(start) > time.Second {
+		t.Errorf("got %q, %v after %v while Vault hangs", s, err, time.Since(start))
+	}
+	close(hang)
+	if err := <-first; err != nil {
+		t.Error(err)
 	}
 }
 

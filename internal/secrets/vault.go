@@ -38,10 +38,12 @@ type Vault struct {
 	JWTFile   string // the service account token
 	Client    *http.Client
 
-	mu      sync.Mutex // also makes one request to Vault at a time
-	token   string     // of the Kubernetes login
+	mu    sync.Mutex // of the cache
+	cache map[string]cached
+	// asking makes one request to Vault at a time, and guards the token.
+	asking  sync.Mutex
+	token   string // of the Kubernetes login
 	expires time.Time
-	cache   map[string]cached
 }
 
 type cached struct {
@@ -71,29 +73,61 @@ type unreachable struct{ error }
 func (e unreachable) Unwrap() error { return e.error }
 
 func (v *Vault) read(ref VaultRef) (string, error) {
+	c, ok := v.cached(ref.Path)
+	if !ok || time.Since(c.at) >= cacheFor {
+		// A reader with data does not wait for another's request, so the
+		// last data stays in use while Vault hangs.
+		if ok && c.err == nil {
+			if !v.asking.TryLock() {
+				return c.field(ref)
+			}
+		} else {
+			v.asking.Lock()
+		}
+		c = v.refresh(ref.Path)
+		v.asking.Unlock()
+	}
+	return c.field(ref)
+}
+
+func (v *Vault) cached(path string) (cached, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	c, ok := v.cache[ref.Path]
-	if !ok || time.Since(c.at) >= cacheFor {
-		data, err := v.fetch(ref.Path)
-		var down unreachable
-		switch {
-		case err == nil:
-			c = cached{data: data, at: time.Now()}
-		case ok && c.err == nil && errors.As(err, &down):
-			// The last data stays in use, and Vault is asked again later.
-			c.at = time.Now().Add(retryAfter - cacheFor)
-		default:
-			// The error stands until Vault is asked again, so that a path
-			// the policy refuses does not cost a request, and a login, on
-			// each read.
-			c = cached{err: err, at: time.Now().Add(retryAfter - cacheFor)}
-		}
-		if v.cache == nil {
-			v.cache = map[string]cached{}
-		}
-		v.cache[ref.Path] = c
+	c, ok := v.cache[path]
+	return c, ok
+}
+
+// refresh reads the secret again, unless a request that ended meanwhile
+// did. v.asking is held.
+func (v *Vault) refresh(path string) cached {
+	c, ok := v.cached(path)
+	if ok && time.Since(c.at) < cacheFor {
+		return c
 	}
+	data, err := v.fetch(path)
+	var down unreachable
+	switch {
+	case err == nil:
+		c = cached{data: data, at: time.Now()}
+	case ok && c.err == nil && errors.As(err, &down):
+		// The last data stays in use, and Vault is asked again later.
+		c.at = time.Now().Add(retryAfter - cacheFor)
+	default:
+		// The error stands until Vault is asked again, so that a path
+		// the policy refuses does not cost a request, and a login, on
+		// each read.
+		c = cached{err: err, at: time.Now().Add(retryAfter - cacheFor)}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.cache == nil {
+		v.cache = map[string]cached{}
+	}
+	v.cache[path] = c
+	return c
+}
+
+func (c cached) field(ref VaultRef) (string, error) {
 	if c.err != nil {
 		return "", c.err
 	}
@@ -118,8 +152,10 @@ func (v *Vault) fetch(path string) (map[string]any, error) {
 		}
 		status, err := v.do(http.MethodGet, "/v1/"+url.PathEscape(v.Mount)+"/data/"+escapePath(path), token, nil, &body)
 		switch {
-		case status == http.StatusForbidden && again && v.Token == (Secret{}):
-			// The login's token expired or was revoked.
+		case status == http.StatusForbidden && again && v.Token == (Secret{}) && !v.valid(token):
+			// The login's token expired or was revoked. A refusal of a
+			// path the policy does not allow needs no new login, which
+			// would leave one more token in Vault each time.
 			v.token = ""
 			continue
 		case err != nil:
@@ -127,6 +163,13 @@ func (v *Vault) fetch(path string) (map[string]any, error) {
 		}
 		return body.Data.Data, nil
 	}
+}
+
+// valid tells whether Vault takes the token. Every token's default policy
+// allows looking it up.
+func (v *Vault) valid(token string) bool {
+	status, _ := v.do(http.MethodGet, "/v1/auth/token/lookup-self", token, nil, &struct{}{})
+	return status != http.StatusForbidden
 }
 
 // login gives the token, and logs in with Kubernetes if there is none.

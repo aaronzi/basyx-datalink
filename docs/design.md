@@ -990,10 +990,15 @@ passwords, OIDC client secrets and the admin token, comes from one of:
   `net/http`, without Vault's client library, with a token from `env` or
   `file`, such as one Vault Agent keeps, or by logging in with the
   Kubernetes auth method and the pod's service account token, again after
-  two thirds of the token's lease or when Vault refuses it. A secret is
+  two thirds of the token's lease or when Vault refuses it. Vault refuses
+  a path the policy does not allow in the same way, so DataLink first
+  looks its token up, and logs in again only if Vault refuses that too;
+  each login leaves a token in Vault until it expires. A secret is
   read again after a minute; while Vault can not be reached, or answers
   with a server error, the last value stays in use and Vault is asked again
-  every 10 seconds, also while it limits the rate. A secret that Vault
+  every 10 seconds, also while it limits the rate. Requests go one at a
+  time, and a read that has a last value does not wait for another's
+  request, so a Vault that hangs does not hold up the plans. A secret that Vault
   refuses or no longer has is an error, which stands for 10 seconds
   before Vault is asked again. `vault.address` must be https, or http on localhost, and
   redirects are not followed, since Go would send the token along.
