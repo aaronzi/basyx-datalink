@@ -58,7 +58,7 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.logins++
 		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": f.token, "lease_duration": 3600}})
-	case "/v1/kv/data/datalink/pm 200":
+	case "/v1/kv/data/datalink/pm?200":
 		f.reads++
 		switch {
 		case r.Header.Get("X-Vault-Token") != f.token:
@@ -92,18 +92,18 @@ func TestVaultToken(t *testing.T) {
 	UseVault(&Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client(),
 		Log: slog.New(slog.NewTextHandler(&logged, nil))})
 	defer UseVault(nil)
-	password := Secret{Vault: VaultRef{Path: "datalink/pm 200", Key: "password"}}
+	password := Secret{Vault: VaultRef{Path: "datalink/pm?200", Key: "password"}}
 
 	if v, err := password.Read(); err != nil || v != "secret" {
 		t.Fatalf("got %q, %v", v, err)
 	}
-	if v, err := (Secret{Vault: VaultRef{Path: "datalink/pm 200", Key: "username"}}).Read(); err != nil || v != "meter" {
+	if v, err := (Secret{Vault: VaultRef{Path: "datalink/pm?200", Key: "username"}}).Read(); err != nil || v != "meter" {
 		t.Fatalf("got %q, %v", v, err)
 	}
 	if reads, _ := fake.count(); reads != 1 {
 		t.Errorf("%d reads, want 1 for both fields", reads)
 	}
-	for _, ref := range []VaultRef{{"datalink/pm 200", "port"}, {"datalink/pm 200", "missing"}, {"datalink/other", "password"}} {
+	for _, ref := range []VaultRef{{"datalink/pm?200", "port"}, {"datalink/pm?200", "missing"}, {"datalink/other", "password"}} {
 		if _, err := (Secret{Vault: ref}).Read(); err == nil {
 			t.Errorf("%v: no error", ref)
 		}
@@ -118,9 +118,9 @@ func TestVaultToken(t *testing.T) {
 	}
 	expire := func() {
 		v.mu.Lock()
-		c := v.cache["datalink/pm 200"]
+		c := v.cache["datalink/pm?200"]
 		c.at = c.at.Add(-cacheFor)
-		v.cache["datalink/pm 200"] = c
+		v.cache["datalink/pm?200"] = c
 		v.mu.Unlock()
 	}
 	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
@@ -175,7 +175,7 @@ func TestVaultKubernetes(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := &Vault{Address: srv.URL + "/", Mount: "kv", Role: "datalink", AuthMount: "kubernetes", JWTFile: jwt, Client: srv.Client()}
-	ref := VaultRef{Path: "datalink/pm 200", Key: "password"}
+	ref := VaultRef{Path: "datalink/pm?200", Key: "password"}
 	if s, err := v.read(ref); err != nil || s != "secret" {
 		t.Fatalf("got %q, %v", s, err)
 	}
@@ -189,6 +189,17 @@ func TestVaultKubernetes(t *testing.T) {
 	}
 	if reads, logins := fake.count(); reads != 3 || logins != 2 {
 		t.Errorf("%d reads and %d logins, want 3 and 2", reads, logins)
+	}
+	// The next login is due after 2/3 of the lease of an hour.
+	if due := time.Until(v.expires); due < 39*time.Minute || due > 40*time.Minute {
+		t.Errorf("next login in %v, want 40 minutes", due)
+	}
+	v.cache, v.expires = nil, time.Now()
+	if s, err := v.read(ref); err != nil || s != "secret" {
+		t.Fatalf("after the lease: %q, %v", s, err)
+	}
+	if reads, logins := fake.count(); reads != 4 || logins != 3 {
+		t.Errorf("%d reads and %d logins, want 4 and 3", reads, logins)
 	}
 	v.Role, v.token, v.cache = "other", "", nil
 	if _, err := v.read(ref); err == nil || !strings.Contains(err.Error(), "logging in as other") {
@@ -244,7 +255,7 @@ func TestVaultNoDefaultPolicy(t *testing.T) {
 	fake.token = "second" // revoked
 	fake.mu.Unlock()
 	v.cache = nil
-	ref := VaultRef{"datalink/pm 200", "password"}
+	ref := VaultRef{"datalink/pm?200", "password"}
 	if _, err := v.read(ref); err == nil {
 		t.Error("read with a revoked token within 5 minutes of a login")
 	}
@@ -262,7 +273,7 @@ func TestVaultHangs(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
 	v := &Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: srv.Client()}
-	ref := VaultRef{"datalink/pm 200", "password"}
+	ref := VaultRef{"datalink/pm?200", "password"}
 	if _, err := v.read(ref); err != nil {
 		t.Fatal(err)
 	}
