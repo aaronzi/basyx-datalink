@@ -1010,7 +1010,8 @@ connection attempt, so a corrected or rotated secret is used without a
 restart, from Vault within a minute. OPC UA reads them when it
 creates a session, and gopcua keeps them for its reconnects. The admin
 token is read at the start, so a new one needs a restart. Secrets are held
-only in the endpoint pool, and those from Vault in its cache for a minute.
+only in the endpoint pool, and those from Vault also in its cache, which
+keeps the last value of each until the process ends.
 They are never logged, written to the AAS or returned
 by the admin API.
 
