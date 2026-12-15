@@ -146,7 +146,7 @@ func (l *Lease) Run(ctx context.Context) {
 func (l *Lease) sync(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, syncFor)
 	defer cancel()
-	start := l.now().UTC().Truncate(time.Microsecond) // as renewTime keeps it
+	start := l.now() // with the monotonic clock, which UTC and Truncate would drop
 	items, err, renewErr := l.renewAndList(ctx, start)
 	now := l.now() // the requests may have taken seconds
 	l.mu.Lock()
@@ -165,7 +165,7 @@ func (l *Lease) sync(ctx context.Context) {
 		for _, it := range items {
 			name := it.Metadata.Name
 			present[name] = true
-			if t, perr := time.Parse(microTime, it.Spec.RenewTime); name == l.leaseName() && perr == nil && t.Equal(l.sent) && renewed.IsZero() && l.sent.After(l.renewed) {
+			if t, perr := time.Parse(microTime, it.Spec.RenewTime); name == l.leaseName() && perr == nil && t.Equal(l.sent.Truncate(time.Microsecond)) && renewed.IsZero() && l.sent.After(l.renewed) {
 				renewed = l.sent // an earlier renewal landed after all
 			}
 			if s, ok := l.seen[name]; ok && s.version == it.Metadata.ResourceVersion {

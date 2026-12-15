@@ -364,6 +364,30 @@ func TestLeaseRenewalRefused(t *testing.T) {
 	live(t, a, "a")
 }
 
+// TestLeaseMonotonic: the times of renewals keep the monotonic clock, so
+// that a step of the wall clock does not move the step down, also for a
+// renewal answered late.
+func TestLeaseMonotonic(t *testing.T) {
+	lt := newLeaseTest(t)
+	b := lt.replica("b")
+	b.TokenFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(b.TokenFile, []byte("b"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Nanoseconds below renewTime's microseconds, on any clock.
+	b.now = func() time.Time { return time.Now().Add(123 * time.Nanosecond) }
+	b.sync(context.Background()) // creates the Lease
+	first := b.renewed
+	lt.api.mu.Lock()
+	lt.api.late = "Bearer b"
+	lt.api.mu.Unlock()
+	b.sync(context.Background())
+	b.sync(context.Background()) // finds the late renewal in its list
+	if !b.renewed.After(first) || !strings.Contains(b.renewed.String(), "m=") || !strings.Contains(b.synced.String(), "m=") {
+		t.Errorf("renewed %v after %v, synced %v", b.renewed, first, b.synced)
+	}
+}
+
 // TestLeaseOneFailedRenewal: a replica that misses one renewal keeps its
 // AIMCs, since the others still count it as live.
 func TestLeaseOneFailedRenewal(t *testing.T) {
