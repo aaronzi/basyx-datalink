@@ -268,7 +268,8 @@ func (r *Runner) run(ctx context.Context) {
 		case err != nil:
 			setState("failing", "error", short(err))
 			outcome = resultError
-			if errors.As(err, &scriptErr) {
+			var transformErr *transformError
+			if errors.As(err, &transformErr) && ctx.Err() == nil {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
@@ -353,10 +354,17 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 
 // evaluate runs the mapping on the values of the sources that have a fresh
 // one and queues the results.
+// transformError is an error of the transformation, such as an error it
+// raised, its time limit or a result that is no table, as opposed to one of
+// the writes.
+type transformError struct{ error }
+
+func (e *transformError) Unwrap() error { return e.error }
+
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
-		return err
+		return &transformError{err}
 	}
 	if r.plan.Script != nil {
 		return r.sinks.Write(&r.plan, writes)

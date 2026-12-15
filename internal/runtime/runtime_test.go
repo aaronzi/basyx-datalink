@@ -581,7 +581,11 @@ func TestMetrics(t *testing.T) {
 	evaluationsOK, luaErrors := value("datalink.evaluation.duration", ok), value("datalink.lua.errors")
 
 	p := plan.Plan{ID: "aimc#0", Fingerprint: "metrics",
-		Script:  compile(t, `function aimc_main(s) if s.x < 0 then error("negative") end return { out = s.x } end`),
+		Script: compile(t, `function aimc_main(s)
+			if s.x < 0 then error("negative") end
+			if s.x > 100 then return 1 end
+			return { out = s.x }
+		end`),
 		Sources: []plan.Source{{ID: "x", Device: &aid.Property{Base: "http://PM-200.local:8080/api/"}}}, Sinks: []plan.Sink{{ID: "out"}}}
 	sources, sinks := &fakeSources{}, newSinks()
 	s := NewSupervisor(sources, sinks, quiet)
@@ -592,13 +596,15 @@ func TestMetrics(t *testing.T) {
 	waitFor(t, "an evaluation", func() bool { return value("datalink.evaluation.duration", ok) == evaluationsOK+1 })
 	sources.push(-1.0)
 	waitFor(t, "a Lua error", func() bool { return value("datalink.lua.errors") == luaErrors+1 })
+	sources.push(200.0) // a result that is no table, which is no error raised in Lua
+	waitFor(t, "a result that is no table", func() bool { return value("datalink.lua.errors") == luaErrors+2 })
 	sources.mu.Lock()
 	deliver := sources.deliver
 	sources.mu.Unlock()
 	deliver(nil, errors.New("unreachable"))
 	waitFor(t, "a failed read", func() bool { return value("datalink.reads", device, failed) == readsFailed+1 })
-	if n := value("datalink.reads", device, ok); n != readsOK+2 {
-		t.Errorf("%v reads, want %v", n, readsOK+2)
+	if n := value("datalink.reads", device, ok); n != readsOK+3 {
+		t.Errorf("%v reads, want %v", n, readsOK+3)
 	}
 	if n := value("datalink.evaluation.duration", failed); n < 1 {
 		t.Errorf("%v failed evaluations", n)

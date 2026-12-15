@@ -64,6 +64,7 @@ var eventLag, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/r
 // it, so that nothing between the start of the feed and the discovery is
 // missed. A value on lost runs a full discovery.
 func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan struct{}) {
+	started := time.Now()
 	l.plans, l.readers, l.users = map[string][]plan.Plan{}, map[string][]string{}, map[string][]string{}
 	l.seen = seen{ids: map[string]bool{}}
 	retry := min(time.Second, l.Resync)
@@ -102,7 +103,9 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 			if l.seen.add(e.ID) {
 				continue
 			}
-			if !e.Time.IsZero() {
+			// The feed and Kafka read from a minute before the start, so
+			// older events are replays and not lag.
+			if e.Time.After(started) {
 				eventLag.Record(ctx, time.Since(e.Time).Seconds())
 			}
 			ids := l.concerns(e)

@@ -111,6 +111,15 @@ developed at SoundCloud Ltd. (http://soundcloud.com/)." They use perks
 * https://github.com/munnerz/goautoneg
 * https://github.com/protocolbuffers/protobuf-go
 
+OpenTelemetry also brings in xxhash (MIT), logr and stdr (Apache-2.0), the
+OpenTelemetry Go auto SDK (Apache-2.0) and golang.org/x/sys (BSD-3-Clause):
+
+* https://github.com/cespare/xxhash
+* https://github.com/go-logr/logr
+* https://github.com/go-logr/stdr
+* https://github.com/open-telemetry/opentelemetry-go-instrumentation
+* https://cs.opensource.google/go/x/sys
+
 Testcontainers for Go (MIT), used only by the integration tests and not
 part of the binary:
 

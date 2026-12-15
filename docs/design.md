@@ -1261,7 +1261,8 @@ Studio's ADR 0055 keeps live device access out of Studio.
   * `datalink_evaluation_duration_seconds{result}`, evaluations by result
     (`ok`, `error`, or `waiting` for a source a transformation needs);
   * `datalink_lua_errors_total`, evaluations that failed in the
-    transformation;
+    transformation: an error it raised, its time limit, or a result that is
+    no table of SinkIds;
   * `datalink_reads_total{endpoint,result}`, the values and errors sources
     delivered, by the origin of the device's endpoint, or `aas` for an AAS
     source, and `ok` or `error`;
@@ -1271,7 +1272,8 @@ Studio's ADR 0055 keeps live device access out of Studio.
   * `datalink_connections{protocol}`, open MQTT, Modbus and OPC UA
     connections. HTTP connections are pooled by `net/http` and not counted;
   * `datalink_event_lag_seconds`, from the time of a change in an event of
-    BaSyx Go until DataLink takes the event;
+    BaSyx Go until DataLink takes the event. Events from before DataLink
+    started, which the feed and Kafka read again, are left out;
   * the Go runtime and the process.
 
   The metrics name device origins but no values. Like the probes they need

@@ -252,16 +252,17 @@ func TestOtherEventsAndDuplicatesAreDropped(t *testing.T) {
 	h.quiet(2)
 }
 
-// TestEventLag: each event with a time counts its lag once.
+// TestEventLag: each event with a time since the start counts its lag once.
 func TestEventLag(t *testing.T) {
 	lags := func() float64 { return metricstest.Value(t, "datalink.event.lag") }
 	base := lags()
 	f := newFake()
 	h := start(t, f)
 	h.wait(1)
-	h.in <- events.Event{ID: "1", Subject: "urn:other", Time: time.Now().Add(-2 * time.Second)}
-	h.in <- events.Event{ID: "1", Subject: "urn:other", Time: time.Now().Add(-2 * time.Second)} // a duplicate
-	h.in <- events.Event{ID: "2", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}           // without a time
+	h.in <- events.Event{ID: "1", Subject: "urn:other", Time: time.Now()}
+	h.in <- events.Event{ID: "1", Subject: "urn:other", Time: time.Now()}                   // a duplicate
+	h.in <- events.Event{ID: "3", Subject: "urn:other", Time: time.Now().Add(-time.Minute)} // replayed from before the start
+	h.in <- events.Event{ID: "2", Subject: "urn:aimc:a", SemanticID: aimc.SemanticID}       // without a time
 	h.wait(2)
 	if n := lags() - base; n != 1 {
 		t.Fatalf("%v lags, want 1", n)
