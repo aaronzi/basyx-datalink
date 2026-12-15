@@ -30,8 +30,9 @@ import (
 // reached, it gives the plans of the other AIMCs and an *Unreadable error
 // with that AIMC, whose running plans should stay. A submodel that can be
 // read but not used gives findings to the mappings that reference it, or to
-// all mappings of an AIMC that can not be used.
-func Plans(ctx context.Context, aas aasclient.Submodels, options plan.Options) (map[string][]plan.Plan, error) {
+// all mappings of an AIMC that can not be used. It compiles only the AIMCs
+// that owns tells it to.
+func Plans(ctx context.Context, aas aasclient.Submodels, options plan.Options, owns func(id string) bool) (map[string][]plan.Plan, error) {
 	// IDs only, so that one submodel that does not deserialize does not
 	// fail the whole listing.
 	listed, err := aas.List(ctx, aimc.SemanticID, aimc.SemanticID10)
@@ -43,6 +44,9 @@ func Plans(ctx context.Context, aas aasclient.Submodels, options plan.Options) (
 	byAIMC := map[string][]plan.Plan{}
 	unreadable := &Unreadable{}
 	for _, id := range ids {
+		if !owns(id) {
+			continue
+		}
 		r.hit = nil
 		sm, err := r.get(id)
 		// A registry's descriptor may give another semantic ID than the
@@ -65,7 +69,7 @@ func Plans(ctx context.Context, aas aasclient.Submodels, options plan.Options) (
 		}
 	}
 	for _, id := range old {
-		if !slices.Contains(ids, id) { // else read above, and its own semantic ID counted
+		if owns(id) && !slices.Contains(ids, id) { // else read above, and its own semantic ID counted
 			byAIMC[id] = []plan.Plan{unsupported(id)}
 		}
 	}

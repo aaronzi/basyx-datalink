@@ -22,13 +22,14 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
+	"github.com/eclipse-basyx/basyx-datalink/internal/members"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
 // Loader compiles plans by AIMC ID (the discovery package).
 type Loader interface {
-	// All lists and compiles every AIMC.
-	All(ctx context.Context) (map[string][]plan.Plan, error)
+	// All lists every AIMC and compiles those that owns tells it to.
+	All(ctx context.Context, owns func(id string) bool) (map[string][]plan.Plan, error)
 	// One compiles one AIMC; no plans if it is gone or no AIMC.
 	One(ctx context.Context, id string) ([]plan.Plan, error)
 }
@@ -36,6 +37,7 @@ type Loader interface {
 // Loop applies discoveries and events to the supervisor.
 type Loop struct {
 	Load     Loader
+	Members  members.Set // the replicas; this one runs the AIMCs it owns
 	Apply    func(ctx context.Context, plans []plan.Plan)
 	Resync   time.Duration
 	Debounce time.Duration // how long events are collected after the first one
@@ -74,6 +76,7 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 	flush.Stop()
 	pending := map[string]bool{} // AIMC IDs to recompile
 	ready := false               // after the first discovery
+	changed := l.Members.Changed()
 
 	for {
 		var incoming <-chan events.Event
@@ -86,8 +89,16 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case <-lost:
 			l.Log.Debug("events may be missing; running a full discovery")
 			full.Reset(0)
+		case <-changed:
+			l.moved(ctx)
+			full.Reset(0)
 		case <-full.C:
-			applied, complete := l.discover(ctx)
+			applied, complete, moved := l.discover(ctx)
+			if moved {
+				l.moved(ctx)
+				full.Reset(0)
+				continue
+			}
 			ready = ready || applied
 			l.ready.Store(ready)
 			if complete {
@@ -110,7 +121,8 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 				// negative, and the histogram's sum would go down.
 				eventLag.Record(ctx, max(0, time.Since(e.Time).Seconds()))
 			}
-			ids := l.concerns(e)
+			owns := l.owns()
+			ids := slices.DeleteFunc(l.concerns(e), func(id string) bool { return !owns(id) })
 			if len(ids) == 0 {
 				continue
 			}
@@ -121,10 +133,14 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 				pending[id] = true
 			}
 		case <-flush.C:
-			if !l.recompile(ctx, pending) {
+			ok, moved := l.recompile(ctx, pending)
+			clear(pending)
+			if moved {
+				l.moved(ctx)
+			}
+			if !ok || moved {
 				full.Reset(0) // a full discovery covers them
 			}
-			clear(pending)
 		}
 	}
 }
@@ -152,12 +168,17 @@ func (l *Loop) concerns(e events.Event) []string {
 
 // discover runs a full discovery. It tells whether it applied plans, and
 // whether it read every AIMC. AIMCs whose submodels could not be read keep
-// their running plans.
-func (l *Loop) discover(ctx context.Context) (applied, complete bool) {
+// their running plans. If the replicas change meanwhile, it stops and tells
+// so, since the owners it compiled for are out of date.
+func (l *Loop) discover(ctx context.Context) (applied, complete, moved bool) {
+	wctx, stop := l.watch(ctx)
 	// A server that pages without end must not stop the resyncs.
-	dctx, cancel := context.WithTimeout(ctx, l.Resync)
-	plans, err := l.Load.All(dctx)
+	dctx, cancel := context.WithTimeout(wctx, l.Resync)
+	plans, err := l.Load.All(dctx, l.owns())
 	cancel()
+	if stop() {
+		return false, false, true
+	}
 	var partial *discovery.Unreadable
 	switch {
 	case errors.As(err, &partial):
@@ -172,23 +193,69 @@ func (l *Loop) discover(ctx context.Context) (applied, complete bool) {
 		if ctx.Err() == nil {
 			l.Log.Warn("discovery failed", "error", err)
 		}
-		return false, false
+		return false, false, false
 	}
 	l.plans = plans
 	l.apply(ctx)
-	return true, partial == nil
+	return true, partial == nil, false
 }
 
-// recompile compiles the AIMCs again and applies the result. It gives false,
-// keeping the running plans, if the repository could not be read.
-func (l *Loop) recompile(ctx context.Context, ids map[string]bool) bool {
-	ok := true
+// watch gives a context that a change of the replicas cancels, and a stop
+// that tells whether one came.
+func (l *Loop) watch(ctx context.Context) (context.Context, func() bool) {
+	wctx, cancel := context.WithCancel(ctx)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	moved := false
+	go func() {
+		defer close(stopped)
+		select {
+		case <-l.Members.Changed():
+			moved = true
+			cancel()
+		case <-stop:
+		}
+	}()
+	return wctx, func() bool {
+		close(stop)
+		<-stopped
+		cancel()
+		return moved
+	}
+}
+
+// moved stops the AIMCs that moved to another replica now, even if the
+// discovery that follows fails, so that two replicas do not run them.
+func (l *Loop) moved(ctx context.Context) {
+	l.Log.Info("the replicas changed; running a full discovery", "replicas", len(l.Members.Live()))
+	owns, n := l.owns(), len(l.plans)
+	maps.DeleteFunc(l.plans, func(id string, _ []plan.Plan) bool { return !owns(id) })
+	if len(l.plans) < n {
+		l.apply(ctx)
+	}
+}
+
+// owns tells whether this replica owns an AIMC, as the replicas are now.
+func (l *Loop) owns() func(id string) bool {
+	live, self := l.Members.Live(), l.Members.Self()
+	return func(id string) bool { return members.Owner(live, id) == self }
+}
+
+// recompile compiles the AIMCs again and applies the result. It gives
+// false, keeping the running plans, if the repository could not be read,
+// and tells whether the replicas changed meanwhile, which stops it.
+func (l *Loop) recompile(ctx context.Context, ids map[string]bool) (ok, moved bool) {
+	ok = true
+	wctx, stop := l.watch(ctx)
+	owns := l.owns() // the replicas may have changed since the events
 	for _, id := range slices.Sorted(maps.Keys(ids)) {
-		dctx, cancel := context.WithTimeout(ctx, l.Resync)
+		if !owns(id) {
+			continue
+		}
+		dctx, cancel := context.WithTimeout(wctx, l.Resync)
 		plans, err := l.Load.One(dctx, id)
 		cancel()
 		if err != nil {
-			if ctx.Err() == nil {
+			if wctx.Err() == nil {
 				l.Log.Warn("recompiling an AIMC failed", "aimc", id, "error", err)
 			}
 			ok = false
@@ -201,8 +268,11 @@ func (l *Loop) recompile(ctx context.Context, ids map[string]bool) bool {
 			l.plans[id] = plans
 		}
 	}
+	if stop() {
+		return false, true
+	}
 	l.apply(ctx)
-	return ok
+	return ok, false
 }
 
 func (l *Loop) apply(ctx context.Context) {

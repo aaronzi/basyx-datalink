@@ -47,6 +47,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/events"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
+	"github.com/eclipse-basyx/basyx-datalink/internal/members"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/reconfig"
@@ -227,6 +228,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	}
 	loop := &reconfig.Loop{
 		Load:     loader{aas, options},
+		Members:  members.Single("datalink"),
 		Apply:    supervisor.Apply,
 		Resync:   cfg.Events.Resync,
 		Debounce: 500 * time.Millisecond,
@@ -367,8 +369,8 @@ type loader struct {
 	options plan.Options
 }
 
-func (l loader) All(ctx context.Context) (map[string][]plan.Plan, error) {
-	return discovery.Plans(ctx, l.aas, l.options)
+func (l loader) All(ctx context.Context, owns func(id string) bool) (map[string][]plan.Plan, error) {
+	return discovery.Plans(ctx, l.aas, l.options, owns)
 }
 
 func (l loader) One(ctx context.Context, id string) ([]plan.Plan, error) {
