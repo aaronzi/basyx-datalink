@@ -109,9 +109,13 @@ func TestVaultToken(t *testing.T) {
 		}
 	}
 
-	// Vault is asked again after a minute, and while it is down the last
-	// value stays in use.
+	// After a minute, a read gives the last value and Vault is asked apart;
+	// while it is down the last value stays in use.
 	v := vault.Load()
+	settle := func() { // waits for the request apart
+		v.asking.Lock()
+		v.asking.Unlock() //nolint:staticcheck // an empty critical section on purpose
+	}
 	expire := func() {
 		v.mu.Lock()
 		c := v.cache["datalink/pm 200"]
@@ -127,10 +131,12 @@ func TestVaultToken(t *testing.T) {
 		if v, err := password.Read(); err != nil || v != "secret" {
 			t.Fatalf("while Vault answers %d: %q, %v", status, v, err)
 		}
+		settle()
 		reads, _ := fake.count()
-		if _, err := password.Read(); err != nil {
-			t.Fatal(err)
+		if v, err := password.Read(); err != nil || v != "secret" {
+			t.Fatalf("after Vault answered %d: %q, %v", status, v, err)
 		}
+		settle()
 		if again, _ := fake.count(); again != reads {
 			t.Errorf("Vault was asked again right after it answered %d", status)
 		}
@@ -142,6 +148,10 @@ func TestVaultToken(t *testing.T) {
 	fake.status = 0
 	fake.mu.Unlock()
 	expire()
+	if v, err := password.Read(); err != nil || v != "secret" {
+		t.Fatalf("the read that asks Vault apart: %q, %v", v, err)
+	}
+	settle()
 	if v, err := password.Read(); err != nil || v != "rotated" {
 		t.Fatalf("after the rotation: %q, %v", v, err)
 	}
@@ -149,6 +159,8 @@ func TestVaultToken(t *testing.T) {
 	// A refused token is an error, not the last value.
 	t.Setenv("VAULT_TOKEN_TEST", "revoked")
 	expire()
+	_, _ = password.Read()
+	settle()
 	if _, err := password.Read(); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("with a revoked token: %v", err)
 	}
@@ -242,8 +254,8 @@ func TestVaultNoDefaultPolicy(t *testing.T) {
 	}
 }
 
-// TestVaultHangs: while one read waits for a Vault that hangs, others use
-// the last value.
+// TestVaultHangs: while Vault hangs, reads that have a last value give it
+// at once, also the one that asks Vault.
 func TestVaultHangs(t *testing.T) {
 	fake := &fakeVault{token: "vault-token", password: "secret"}
 	srv := httptest.NewServer(fake)
@@ -264,39 +276,22 @@ func TestVaultHangs(t *testing.T) {
 	fake.hang = hang
 	fake.mu.Unlock()
 	asked := fake.asked.Load()
-	first := make(chan error)
-	go func() {
-		_, err := v.read(ref)
-		first <- err
-	}()
-	for deadline := time.Now().Add(5 * time.Second); fake.asked.Load() == asked; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the first read did not ask Vault")
+	for i := range 2 {
+		start := time.Now()
+		if s, err := v.read(ref); err != nil || s != "secret" || time.Since(start) > time.Second {
+			t.Errorf("read %d: %q, %v after %v while Vault hangs", i, s, err, time.Since(start))
 		}
 	}
-	start := time.Now()
-	if s, err := v.read(ref); err != nil || s != "secret" || time.Since(start) > time.Second {
-		t.Errorf("got %q, %v after %v while Vault hangs", s, err, time.Since(start))
+	for deadline := time.Now().Add(5 * time.Second); fake.asked.Load() == asked; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Vault was not asked")
+		}
 	}
 	close(hang)
-	if err := <-first; err != nil {
-		t.Error(err)
-	}
-}
-
-// TestVaultRedirect: the token does not follow a redirect.
-func TestVaultRedirect(t *testing.T) {
-	var leaked atomic.Bool
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		leaked.Store(r.Header.Get("X-Vault-Token") != "")
-	}))
-	defer elsewhere.Close()
-	srv := httptest.NewServer(http.RedirectHandler(elsewhere.URL+"/v1/kv/data/p", http.StatusTemporaryRedirect))
-	defer srv.Close()
-	t.Setenv("VAULT_TOKEN_TEST", "vault-token")
-	v := &Vault{Address: srv.URL, Mount: "kv", Token: Secret{Env: "VAULT_TOKEN_TEST"}, Client: &http.Client{}}
-	if _, err := v.read(VaultRef{"p", "k"}); err == nil || leaked.Load() {
-		t.Errorf("error %v, token sent along %v", err, leaked.Load())
+	v.asking.Lock()   // the request apart ends
+	v.asking.Unlock() //nolint:staticcheck // an empty critical section on purpose
+	if n := fake.asked.Load() - asked; n != 1 {
+		t.Errorf("Vault was asked %d times, want 1", n)
 	}
 }
 

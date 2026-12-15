@@ -995,19 +995,21 @@ passwords, OIDC client secrets and the admin token, comes from one of:
   looks its token up, and logs in again only if Vault refuses that too;
   each login leaves a token in Vault until it expires. The lookup needs
   the default policy, or `read` on `auth/token/lookup-self`; without it,
-  refusals cause a login at most every 5 minutes. A secret is
-  read again after a minute; while Vault can not be reached, or answers
-  with a server error, the last value stays in use, with a warning in the
-  log, and Vault is asked again every 10 seconds, also while it limits the rate. Requests go one at a
-  time, and a read that has a last value does not wait for another's
-  request, so a Vault that hangs does not hold up the plans. A secret that Vault
-  refuses or no longer has is an error, which stands for 10 seconds
-  before Vault is asked again. `vault.address` must be https, or http on localhost, and
-  redirects are not followed, since Go would send the token along.
+  refusals cause a login at most every 5 minutes. A read
+  that has a last value never waits for Vault: once the value is a minute
+  old, the read gives it and Vault is asked apart, and the next read gets
+  the answer. Requests go one at a time, so a Vault that hangs holds up
+  only the first read of a secret. While Vault can not be reached, answers
+  with a server error or limits the rate, the last value stays in use,
+  with a warning in the log, and Vault is asked again every 10 seconds. A
+  secret that Vault refuses or no longer has is an error, which stands for
+  10 seconds before Vault is asked again. `vault.address` must be https,
+  or http on localhost, and redirects are not followed, since Go would
+  send the token along.
 
 They are read when needed, for HTTP on each request and for MQTT on each
 connection attempt, so a corrected or rotated secret is used without a
-restart, from Vault within a minute. OPC UA reads them when it
+restart, from Vault after a minute and one more read. OPC UA reads them when it
 creates a session, and gopcua keeps them for its reconnects. The admin
 token is read at the start, so a new one needs a restart. Secrets are held
 only in the endpoint pool, and those from Vault also in its cache, which

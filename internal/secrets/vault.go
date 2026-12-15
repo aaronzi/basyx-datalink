@@ -81,16 +81,20 @@ func (e unreachable) Unwrap() error { return e.error }
 
 func (v *Vault) read(ref VaultRef) (string, error) {
 	c, ok := v.cached(ref.Path)
-	if !ok || time.Since(c.at) >= cacheFor {
-		// A reader with data does not wait for another's request, so the
-		// last data stays in use while Vault hangs.
-		if ok && c.err == nil {
-			if !v.asking.TryLock() {
-				return c.field(ref)
-			}
-		} else {
-			v.asking.Lock()
+	switch {
+	case ok && time.Since(c.at) < cacheFor:
+	case ok && c.err == nil:
+		// A reader with data never waits: Vault is asked apart, and the
+		// next read gets the answer, so the last data stays in use while
+		// Vault hangs.
+		if v.asking.TryLock() {
+			go func() {
+				defer v.asking.Unlock()
+				v.refresh(ref.Path)
+			}()
 		}
+	default:
+		v.asking.Lock()
 		c = v.refresh(ref.Path)
 		v.asking.Unlock()
 	}
