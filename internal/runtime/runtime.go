@@ -518,8 +518,12 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 	// Stopping waits for the sources to unsubscribe, which can take
 	// seconds per device, so the status stays readable meanwhile, with
 	// the stopping plans in their last state. Plans stop before their
-	// successors start.
+	// successors start. All are cancelled first, so none keeps running
+	// while another unsubscribes, such as after another replica took them.
 	s.mu.Unlock()
+	for _, r := range stop {
+		r.cancel()
+	}
 	for _, r := range stop {
 		r.Stop()
 	}
