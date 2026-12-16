@@ -131,12 +131,17 @@ func TestFailover(t *testing.T) {
 		kubectl(t, nil, "-n", ns, "annotate", "pod", pod, "controller.kubernetes.io/pod-deletion-cost=-1000")
 		start := time.Now()
 		kubectl(t, nil, "-n", ns, "scale", "deployment/datalink", "--replicas=1")
-		set(t, "b")
-		arrived(t, "b", 20*time.Second)
-		t.Logf("all values arrived %s after the stop", time.Since(start).Round(time.Second))
-		if slices.Contains(leases(t), "datalink."+pod) {
-			t.Errorf("the stopped replica %s left its Lease", pod)
+		// The replica deletes its Lease after its plans stopped, so the new
+		// value can only arrive through the other replica.
+		for slices.Contains(leases(t), "datalink."+pod) {
+			if time.Since(start) > 20*time.Second {
+				t.Fatalf("the stopped replica %s kept its Lease", pod)
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
+		set(t, "b")
+		arrived(t, "b", 20*time.Second-time.Since(start))
+		t.Logf("all values arrived %s after the stop", time.Since(start).Round(time.Second))
 	})
 
 	t.Run("a frozen replica's AIMCs move within 45 s", func(t *testing.T) {
