@@ -4,61 +4,86 @@ SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
 SPDX-License-Identifier: MIT
 -->
 
-# Eclipse BaSyx DataLink
+<div align="center">
+  <img src="docs/assets/readme/basyx-logo.svg" alt="" width="112">
+  <h1>BaSyx DataLink</h1>
+  <p><strong>Connects assets to Asset Administration Shells, configured only through the standard AID and AIMC submodels.</strong></p>
 
-Connects assets to Asset Administration Shells: a runtime for the Asset
-Interfaces Description and Mapping Configuration submodels (AID, AIMC).
+  <p>
+    <img alt="AID 1.2" src="https://img.shields.io/badge/AID-1.2-blue">
+    <img alt="AIMC 2.0" src="https://img.shields.io/badge/AIMC-2.0-blue">
+    <a href="https://github.com/eclipse-basyx/basyx-datalink/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/eclipse-basyx/basyx-datalink/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+    <a href="https://hub.docker.com/r/eclipsebasyx/datalink"><img alt="Docker image" src="https://img.shields.io/docker/v/eclipsebasyx/datalink?sort=semver&label=image"></a>
+    <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/eclipse-basyx/basyx-datalink"></a>
+  </p>
 
-DataLink reads the mappings of IDTA 02027 *Asset Interfaces Mapping
-Configuration* (AIMC 2.0) from BaSyx infrastructures. It connects to the
-assets as their IDTA 02017 *Asset Interfaces Description* (AID 1.2) describes
-them, runs the optional Lua transformation of each mapping, and writes the
-results to AAS elements. AIMC 2.0 calls this role a *Data Mapping Processor*.
+  <p>
+    <a href="#quick-start">Quick start</a> ·
+    <a href="docs/design.md">Design</a> ·
+    <a href="docs/design.md#configuration">Configuration</a> ·
+    <a href="internal/admin/openapi.yaml">Admin API</a> ·
+    <a href="CHANGELOG.md">Changelog</a> ·
+    <a href="CONTRIBUTING.md">Contributing</a>
+  </p>
+</div>
+
+BaSyx DataLink is the data mapping processor of
+[Eclipse BaSyx](https://eclipse.dev/basyx/). It reads the mappings of IDTA
+02027 *Asset Interfaces Mapping Configuration* (AIMC 2.0) from BaSyx
+infrastructures, connects to the assets as their IDTA 02017 *Asset
+Interfaces Description* (AID 1.2) describes them, runs the optional Lua
+transformation of each mapping, and writes the results to AAS elements.
 
 DataLink succeeds the archived
-[BaSyx DataBridge](https://github.com/eclipse-basyx/basyx-databridge). It is
-configured only through the two standard submodels, which the asset interfaces
-app of [BaSyx Studio](https://github.com/eclipse-basyx/basyx-studio) creates
-and edits graphically. DataLink has no UI of its own.
+[BaSyx DataBridge](https://github.com/eclipse-basyx/basyx-databridge). It has
+no configuration of mappings and no UI of its own: the asset interfaces app
+of [BaSyx Studio](https://github.com/eclipse-basyx/basyx-studio) creates and
+edits the two submodels, and DataLink picks up each change within seconds.
 
-## Status
+> [!WARNING]
+> DataLink is at an early stage (version 0.x). Expect breaking changes between
+> releases, and test it carefully before you rely on it in production.
+> DataLink is in milestone 4 of the [design](docs/design.md#milestones): a
+> Helm chart and an entry in the BaSyx starter kit come next.
 
-DataLink is in milestone 4 of the [design](docs/design.md). It finds the
-AIMC submodels in one submodel repository or through the AAS and submodel
-registries, runs mappings with HTTP, MQTT,
-Modbus TCP and OPC UA device sources, AAS sources and Lua transformations,
-and writes the results to Property sinks. With `events.source` set to
-`feed`, `mqtt`, `amqp` or `kafka`, changes to an AIMC or an AID take effect
-within seconds through BaSyx Go's event feed or the broker it publishes
-to; otherwise at the next resync (`events.resync`). Toward the AAS servers, DataLink can authenticate with
-OIDC client credentials (`aas.auth.oidc`) and a client certificate
-(`aas.tls`), which can also authenticate it at the identity provider.
-Toward the event brokers, it can send a client certificate too
-(`events.mqtt`, `amqp` or `kafka`, `certificate` and `key`). The
-admin API (`admin.listen`, `:8081`) serves health and readiness probes, the
-status of the plans (`GET /mappings`), a full discovery on request (`POST
-/reload`), and for Studio the nodes of an OPC UA server or the topics of
-an MQTT broker (`POST /browse`), one-off reads of AID properties (`POST
-/read`) and dry runs of mappings (`POST /dry-run`), to callers with an
-access token of an OIDC issuer (`admin.oidc`) or a static token. OPC UA
-channels can be signed and encrypted with DataLink's application
-certificate (`opcua`), toward servers whose certificates it trusts, and log
-in with a user name. Credentials and other secrets come from environment
-variables, files such as mounted Kubernetes secrets, or HashiCorp Vault and
-OpenBao (`vault`). With `metrics.listen` set, DataLink serves Prometheus
-metrics at `GET /metrics` on that port, without a token: plans by state,
-evaluations, Lua errors, reads and writes, open connections and event lag.
-With `traces.endpoint` set, it sends a span per evaluation and per write to
-an OpenTelemetry collector over OTLP/HTTP. With `replicas.lease:
-kubernetes`, replicas share the AIMCs by Kubernetes Leases in their
-namespace, each running those it owns by a rendezvous hash.
+<img alt="The mapping editor of BaSyx Studio's asset interfaces app: three voltage readings of a power meter over HTTP flow into a Lua transformation, which writes the average voltage and its imbalance to two Properties" src="docs/assets/readme/mapping-editor.webp">
 
-## Try It
+## Features
 
-The PM-200 demo shell of BaSyx Studio's asset interfaces app runs with
-BaSyx Go, Mosquitto and a simulator of the power meter:
+- **Standard submodels only.** Mappings are AIMC 2.0 submodels and devices
+  are AID 1.2 interfaces, stored next to the shells they belong to. DataLink
+  finds them in a submodel repository or through the AAS and submodel
+  registries.
+- **Many protocols.** HTTP, MQTT, Modbus TCP and OPC UA devices, with
+  subscriptions where the protocol has them and shared polling otherwise,
+  and AAS elements as sources. OPC UA channels can be signed and encrypted.
+- **Lua transformations.** Each mapping can compute its targets from its
+  sources in a Lua 5.1 sandbox with a time limit and bounded stacks.
+- **Changes within seconds.** DataLink follows BaSyx Go's event feed or the
+  MQTT, AMQP or Kafka broker it publishes to, and restarts only the mappings
+  that a change affects.
+- **Secure by default.** Devices are reached only through an allowlist, with
+  credentials bound to an AID security scheme and an origin. DataLink
+  authenticates to the AAS servers with OIDC client credentials or a client
+  certificate, and reads its secrets from files, environment variables or
+  HashiCorp Vault and OpenBao.
+- **Made for BaSyx Studio.** The admin API lets Studio browse OPC UA servers
+  and MQTT brokers, read a property once and dry-run a mapping before it is
+  saved, behind OIDC roles or a static token.
+- **Ready to operate.** Health and readiness probes, the state of each
+  mapping, Prometheus metrics, OpenTelemetry traces, replicas that share the
+  mappings through Kubernetes Leases, and a signed multi-arch image.
+
+## Quick start
+
+### The PM-200 demo
+
+The demo runs DataLink with BaSyx Go, Mosquitto and a simulator of a power
+meter, the PM-200 of BaSyx Studio's asset interfaces app:
 
 ```bash
+git clone https://github.com/eclipse-basyx/basyx-datalink.git
+cd basyx-datalink
 docker compose --file examples/pm-200/docker-compose.yml up --build
 ```
 
@@ -69,39 +94,104 @@ its imbalance computed in Lua from three HTTP readings, the currents and
 the frequency from Modbus TCP registers, and the device temperature from an
 OPC UA subscription.
 
-The demo's admin API lists the nodes of the simulator's OPC UA server.
-Without a `node` it lists the Objects folder, which has the simulator's
-folder `ns=2;i=85`:
-
-```bash
-curl -H "Authorization: Bearer pm200-demo-admin-token" -d '{"base": "opc.tcp://pm-200.local:4840", "node": "ns=2;i=85", "browsePath": "/Objects/urn&:datalink&:opcuasim"}' http://localhost:18081/browse
-```
-
-The state of each mapping:
+The state of each mapping, from the admin API:
 
 ```bash
 curl -H "Authorization: Bearer pm200-demo-admin-token" http://localhost:18081/mappings
 ```
 
-Its OpenAPI description is at `http://localhost:18081/openapi.yaml`.
+The nodes of the simulator's OPC UA server, as Studio browses them. Without
+a `node`, DataLink lists the Objects folder:
 
-[examples/pm-200/datalink.yaml](examples/pm-200/datalink.yaml) is a
-complete configuration.
+```bash
+curl -H "Authorization: Bearer pm200-demo-admin-token" -d '{"base": "opc.tcp://pm-200.local:4840", "node": "ns=2;i=85", "browsePath": "/Objects/urn&:datalink&:opcuasim"}' http://localhost:18081/browse
+```
 
-## Image
+The API describes itself at `http://localhost:18081/openapi.yaml`.
+[examples/pm-200/datalink.yaml](examples/pm-200/datalink.yaml) is a complete
+configuration.
+
+### Container image
 
 Each release publishes `eclipsebasyx/datalink` for `linux/amd64`,
 `linux/arm64` and `linux/arm/v7`, tagged with its version, such as `0.1.0`.
 The highest release of a line is also tagged `0.1`, and the highest release
-overall `latest`. Prereleases get only their own tag. The image
-runs as a non-root user and takes the configuration file with `-config`. The
-admin API listens on port 8081:
+overall `latest`. Prereleases get only their own tag. The image runs as a
+non-root user and takes the configuration file with `-config`. The admin API
+listens on port 8081:
 
 ```bash
 docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:0.1.0 -config /etc/datalink/datalink.yaml
 ```
 
-The image is signed keyless with cosign by the release workflow of its tag:
+The [configuration](docs/design.md#configuration) section of the design
+shows every setting in an example file. Environment variables with the
+prefix `DATALINK_` override scalar settings, such as
+`DATALINK_POLLING_DEFAULT` for `polling.default`.
+
+## How it works
+
+At startup DataLink discovers the AIMC submodels, compiles each mapping into
+a plan and starts one runner per plan. A runner keeps the last value of each
+source. Whenever a source delivers a value, it evaluates the mapping and
+hands the results to the writer, which coalesces them and writes them to the
+AAS. A shared endpoint pool owns the connections to the assets, through the
+allowlist. The event source reports changes to submodels, and DataLink
+recompiles and restarts the plans they affect. The
+[design document](docs/design.md) explains each step and the boundaries of
+trust.
+
+## Develop DataLink
+
+You need Go 1.26 or later. Docker is needed only for the integration tests.
+
+```bash
+go test -race ./...
+go test -tags integration ./cmd/...   # needs Docker
+golangci-lint run
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) lists all checks that CI runs.
+
+| Folder | Contents |
+| --- | --- |
+| [`cmd/datalink/`](cmd/datalink) | The binary and its integration tests |
+| [`internal/`](internal) | Discovery, plans, runtime, endpoints, Lua, writer and admin API |
+| [`examples/`](examples) | The PM-200 demo |
+| [`docs/`](docs/design.md) | The design document |
+
+## DataLink in Eclipse BaSyx
+
+- [BaSyx Go components](https://github.com/eclipse-basyx/basyx-go-components):
+  the repositories and registries DataLink reads and writes, and the event
+  feed it follows
+- [BaSyx Studio](https://github.com/eclipse-basyx/basyx-studio): its asset
+  interfaces app edits the AID and AIMC submodels and calls DataLink to
+  browse devices and dry-run mappings
+- [BaSyx DataBridge](https://github.com/eclipse-basyx/basyx-databridge): the
+  archived predecessor
+
+The [BaSyx wiki](https://wiki.basyx.org) documents the whole BaSyx stack.
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first; in
+short:
+
+1. Sign the [Eclipse Contributor Agreement](https://www.eclipse.org/legal/ECA.php)
+   with the email address of your commits.
+2. Open an issue for larger changes before you write code.
+3. Fork the repository, make your change on a branch, and open a pull request.
+
+Ask questions in [GitHub Discussions](https://github.com/eclipse-basyx/basyx-datalink/discussions).
+Everyone taking part follows the
+[Eclipse Foundation Community Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Report vulnerabilities privately as the [security policy](SECURITY.md)
+describes, not in a public issue. The image is signed keyless with cosign by
+the release workflow of its tag:
 
 ```bash
 cosign verify eclipsebasyx/datalink:0.1.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.1.0
@@ -113,12 +203,8 @@ Its SBOM and build provenance are attached as attestations:
 docker buildx imagetools inspect eclipsebasyx/datalink:0.1.0 --format '{{ json .SBOM }}'
 ```
 
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities as described in
-[SECURITY.md](SECURITY.md).
-
 ## License
 
-DataLink is licensed under the [MIT License](LICENSE), see
-[NOTICE.md](NOTICE.md).
+BaSyx DataLink is licensed under the [MIT License](LICENSE), see
+[NOTICE.md](NOTICE.md) for third-party content. [REUSE.toml](REUSE.toml) and
+the SPDX header of each file give its license.
