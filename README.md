@@ -91,26 +91,26 @@ complete configuration.
 ## Image
 
 Each release publishes `eclipsebasyx/datalink` for `linux/amd64`,
-`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `1.2.3`.
-The highest release of a line is also tagged `1.2`, and the highest release
+`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `0.1.0`.
+The highest release of a line is also tagged `0.1`, and the highest release
 overall `latest`. Prereleases get only their own tag. The image
 runs as a non-root user and takes the configuration file with `-config`. The
 admin API listens on port 8081:
 
 ```bash
-docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:1.2.3 -config /etc/datalink/datalink.yaml
+docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:0.1.0 -config /etc/datalink/datalink.yaml
 ```
 
 The image is signed keyless with cosign by the release workflow of its tag:
 
 ```bash
-cosign verify eclipsebasyx/datalink:1.2.3 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v1.2.3
+cosign verify eclipsebasyx/datalink:0.1.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.1.0
 ```
 
 Its SBOM and build provenance are attached as attestations:
 
 ```bash
-docker buildx imagetools inspect eclipsebasyx/datalink:1.2.3 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect eclipsebasyx/datalink:0.1.0 --format '{{ json .SBOM }}'
 ```
 
 ## Contributing
