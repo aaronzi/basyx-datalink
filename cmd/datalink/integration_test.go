@@ -485,14 +485,18 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 		server["GENERAL_SUBMODELREGISTRYINTEGRATION"] = "true"
 		server["GENERAL_EXTERNALURL"] = proxy.URL
 	}
-	c := start("eclipsebasyx/aasenvironment-go:1.1.6", nil,
+	var extra []testcontainers.ContainerCustomizer
+	for _, name := range aasNetworks {
+		extra = append(extra, network.WithNetworkName(nil, name))
+	}
+	c := start("eclipsebasyx/aasenvironment-go:1.1.6", nil, append(extra,
 		testcontainers.WithCmd("/app/aasenvironmentservice"),
 		testcontainers.WithEnv(server),
 		testcontainers.WithFiles(append(files, testcontainers.ContainerFile{
 			HostFilePath: "../../testdata/pm-200.json", ContainerFilePath: "/app/preconfiguration/pm-200.json", FileMode: 0o644,
 		})...),
 		testcontainers.WithExposedPorts("5004/tcp"),
-		testcontainers.WithWaitStrategy(wait.ForHTTP("/description").WithPort("5004/tcp").WithStartupTimeout(2*time.Minute)))
+		testcontainers.WithWaitStrategy(wait.ForHTTP("/description").WithPort("5004/tcp").WithStartupTimeout(2*time.Minute)))...)
 	endpoint, err := c.PortEndpoint(ctx, "5004/tcp", "http")
 	if err != nil {
 		t.Fatal(err)
@@ -528,6 +532,10 @@ const (
 )
 
 // stack is what basyx started.
+// aasNetworks are further Docker networks for BaSyx Go's AAS environment,
+// joined at its start.
+var aasNetworks []string
+
 type stack struct {
 	url      string
 	aas      *testcontainers.DockerContainer // BaSyx Go's AAS environment

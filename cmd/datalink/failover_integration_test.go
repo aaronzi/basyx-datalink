@@ -35,9 +35,12 @@ func TestFailover(t *testing.T) {
 	if image == "" {
 		t.Fatal("DATALINK_IMAGE names the image of DataLink in the cluster")
 	}
+	// The pods reach BaSyx Go through the nodes' network. It joins at the
+	// start: connected later, its published port refused connections on
+	// GitHub's runners.
+	aasNetworks = []string{"kind"}
+	t.Cleanup(func() { aasNetworks = nil })
 	st := basyx(t, false, "", noProvider)
-	// The pods reach BaSyx Go through the nodes' network.
-	docker(t, "network", "connect", "kind", st.aas.GetContainerID())
 	ip := docker(t, "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, st.aas.GetContainerID())
 
 	// Enough that each replica owns some: the hash is over random pod names.
