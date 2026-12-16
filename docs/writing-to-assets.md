@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT
 
 # Writing to Assets
 
-Status: proposal. Nothing here is implemented.
+Status: proposal, with the decisions of the maintainer (see
+[Decisions](#decisions)). Nothing here is implemented.
 
 DataLink 0.1.0 maps in one direction: from the asset, or from the AAS, to
 an AAS element. The compiler refuses a sink that is not a Property in a
@@ -29,6 +30,7 @@ its terms.
 * [Errors and Status](#errors-and-status)
 * [Testing](#testing)
 * [Order of Work](#order-of-work)
+* [Decisions](#decisions)
 * [Open Questions](#open-questions)
 
 ## What the Standards Say
@@ -78,11 +80,13 @@ IDTA 02017 AID 1.2 (October 2026):
 * A property can restrict its values: `min_max` for integer and number,
   `enum`, and `const` (sections 2.9 to 2.12).
 
-DataLink's write direction is therefore its own reading of the two
-standards, and we keep that reading narrow: a sink that points to an AID
-property definition is written with the operation its form names. Other
-Data Mapping Processors may refuse such an AIMC. Actions wait for an AID
-version that defines them.
+Writing to assets is therefore a BaSyx extension of AIMC 2.0 and AID 1.2.
+It adds no elements to either template: a sink that points to an AID
+property definition is written with the operation its form names, and
+`orderRelevant` of the Sinks list asks for writes in order (see
+[Delivery and Retries](#delivery-and-retries)). Other Data Mapping
+Processors may refuse such an AIMC. Actions wait for an AID version that
+defines them.
 
 ## Mappings That Write to a Device
 
@@ -112,9 +116,6 @@ The compiler accepts a device sink only if:
 * the sinks of the mapping are all device sinks. A mapping that writes to
   the AAS and to a device is two mappings, so that the two directions do
   not share a status or a retry,
-* the sources are all AAS sources. A device source in a write plan maps
-  one device to another past the AAS; see
-  [Open Questions](#open-questions),
 * the property is a top-level property of type `boolean`, `integer`,
   `number` or `string`, without `const`. Nested properties, objects and
   arrays would need a read before each write to keep the rest of the
@@ -123,9 +124,14 @@ The compiler accepts a device sink only if:
 * the property is not inside `actions`, which gives the finding that AID
   1.2 does not define actions,
 * the operator allows writes to it (see [Who May Write](#who-may-write)),
-* an event source is configured (`events.source` is not `none`), since
-  writes follow events (see the next section),
+* an event source is configured (`events.source` is not `none`) if the
+  mapping has AAS sources, since they are followed by events (see the
+  next section),
 * the mapping passes the loop check (see [Loops](#loops)).
+
+Sources may be AAS elements or AID properties. A mapping with a device
+source and a device sink reads one device and writes another, or another
+datapoint of the same one, without a detour through the AAS.
 
 A device source still needs a read form, as today. The two checks are on
 the form, not on the property, so one Modbus or OPC UA property can be the
@@ -138,7 +144,10 @@ edit of the AID restarts the write plan.
 
 ## What Triggers a Write
 
-A write plan reacts to changes of its AAS sources. It does not poll them.
+A write plan reacts to changes of its sources. Device sources deliver
+values as in any plan, polled or pushed (see
+[Polling and Push](design.md#polling-and-push)). AAS sources follow events
+instead of being polled.
 
 BaSyx Go publishes one `io.admin-shell.submodel.updated.v1` per change of
 a submodel, with the submodel ID, its semantic ID and its assets, but
@@ -153,54 +162,63 @@ the submodel changed, and DataLink reads the values it needs:
   `GET …/$value`, as it polls AAS sources today. At most one read per plan
   is in flight; events that arrive during it cause one more read after it,
   so a busy submodel costs a plan at most one read at a time.
-* A source whose value equals its last value is not new. If no source is
-  new, nothing is evaluated and nothing is written. This is what filters
-  the events of other elements in the same submodel.
-* If a source is new, the runner evaluates the mapping and hands the
-  values to the device writer.
+* The values go to the runner like those of device sources.
 
-When a write plan starts, it reads its sources once and keeps them as the
-last values, without writing. Only changes seen while it runs are
-written. A plan that restarts, moves to another replica or starts with
-DataLink therefore does not send the AAS's current values to the device
-again, which matters for a value that starts a motion. The cost is that a
-change that happened while no replica ran the plan is not written. See
-[Open Questions](#open-questions).
+In a write plan, a value that equals the source's last value is not new
+and causes no evaluation, whatever delivered it: an event for another
+element of the submodel, or a poll of a device that did not change. A new
+value evaluates the mapping, and the runner hands the results to the
+device writer.
 
-How fast a write follows a change depends on the event source: with `mqtt`,
-`amqp` and `kafka` it follows within the broker's latency, with `feed`
-within `events.feed.interval` (2 seconds by default). The periodic resync
-reads no values and triggers no writes. With `events.source: none`, a
-write plan is invalid.
+A write plan writes only what a change of a source causes. When a source
+delivers its first value after the plan started, the runner evaluates
+silently: the results become the last written values of their sinks, and
+nothing is sent. A plan that restarts, moves to another replica or starts
+with DataLink therefore does not send the current values to the device
+again, which matters for a value that starts a motion. A change that
+happened while no replica ran the plan is not written; this is wanted.
+
+How fast a write follows a change of an AAS source depends on the event
+source: with `mqtt`, `amqp` and `kafka` it follows within the broker's
+latency, with `feed` within `events.feed.interval` (2 seconds by default).
+The periodic resync reads no values and triggers no writes. A write plan
+with AAS sources is invalid with `events.source: none`.
 
 Only the owner of the AIMC reacts, as for every plan; the others drop the
 events (see [Scaling](design.md#scaling)).
 
 ## Loops
 
-A loop through DataLink needs a value that DataLink wrote to the AAS to
-come back as the source of a write plan: the device reports a value, a
-read plan writes it to element P, and a write plan reads P and writes the
-device. Since write plans take only AAS sources, every loop passes through
-an AAS element that DataLink writes. The rule that follows is: DataLink
-never writes a value to a device that it derived from its own writes to
-the AAS.
+A loop through DataLink is a chain of mappings that leads from a device
+sink back to a source of the same write plan. Two kinds exist: through
+the AAS, where the device reports a value, a read plan writes it to
+element P, and a write plan reads P and writes the device; and through
+devices alone, where a write plan reads device A and writes device B, and
+another reads B and writes A. The rules:
 
-* At compile time, a source of a write plan must not be the sink of
-  another mapping of the same AIMC. All plans of an AIMC are compiled
-  together and run on one replica, so the check does not depend on
-  other AIMCs.
-* At run time, the AAS writer, which keeps the last value written to
-  each sink, can also look it up by element. If a write plan reads a
-  value that equals the last value this replica wrote to that element,
-  the change
-  came from DataLink. The plan writes nothing to the device and is
-  `failing` with an error that names the element and the plan that wrote
-  it. This covers loops across AIMCs that run on the same replica.
-* Loops across AIMCs on different replicas are not detected. The device
-  writer skips a value that equals the last one written to the sink, and
-  `devices.writes.maxPerSecond` limits each device endpoint, so such a
-  loop writes at that rate and shows in the metrics and the status.
+* At compile time, the mappings of one AIMC must not form a cycle that
+  contains a write plan. The nodes are AAS elements and AID property
+  definitions, and each mapping links each of its sources to each of its
+  sinks, whatever the transformation does with them. A Modbus or OPC UA
+  property that is a source and a sink is one node, so a mapping that
+  reads and writes the same register is a cycle. All plans of an AIMC are
+  compiled together and run on one replica, so the check does not depend
+  on other AIMCs.
+* At run time, DataLink never writes a value to a device that it derived
+  from its own writes to the AAS: the AAS writer, which keeps the last
+  value written to each sink, can also look it up by element. If a write
+  plan reads a value that equals the last value this replica wrote to
+  that element, the change came from DataLink. The plan writes nothing to
+  the device and is `failing` with an error that names the element and
+  the plan that wrote it. This covers loops through the AAS across AIMCs
+  that run on the same replica.
+* Other loops are not detected: across AIMCs on different replicas,
+  through devices across AIMCs, between the two HTTP or MQTT property
+  definitions of one datapoint, and through the physics of the plant. The
+  device writer skips a value that equals the last one written to the
+  sink, and `devices.writes.maxPerSecond` limits each device endpoint, so
+  such a loop writes at that rate and shows in the metrics and the
+  status.
 
 DataLink's own AAS writes to a submodel that also holds sources of a write
 plan cause an event and a read, but no write, since the source did not
@@ -248,7 +266,12 @@ Double and String. Other data types fail the write. Good is written.
 `Bad_NotWritable`, `Bad_UserAccessDenied`, `Bad_TypeMismatch`,
 `Bad_OutOfRange` and `Bad_WriteNotSupported` are refused; a timeout or a
 lost session is a failure. Whether the server lets DataLink write is up to
-the node's UserAccessLevel, which browsing already shows.
+the node's UserAccessLevel, which browsing already shows. Writes over a
+channel without security (no `uav_channelsec`, or `None`) are allowed,
+since many devices offer nothing else, but anyone on the network path can
+change such a write. DataLink logs a warning when such a write plan
+starts, and Studio warns in the mapping editor when a sink is a property
+of such an interface.
 
 MQTT: the payload is encoded as for HTTP. The topic is the form's `href`
 as for subscriptions, and a topic with `+` or `#` gives an invalid mapping.
@@ -292,20 +315,42 @@ The device writer works like the AAS writer of
 * A refused write is not retried. It is sent again only when the value
   changes, since a device refuses most values for good (out of range,
   not writable). Unlike AAS writes, there is no resend after 30 seconds.
-* Sinks of one evaluation are written in no defined order. A sequence
-  such as "write the value, then set the trigger bit" can not be
-  expressed yet.
+* By default, the sinks of one evaluation are written in no defined
+  order, each on its own.
 * As for AAS writes, the writer checks the owner of the AIMC before each
   write, and a stopping plan's pending values are dropped. With the
-  baseline at start, a change is written by at most one replica.
+  silent evaluation at start, a change is written by at most one
+  replica.
+
+Some devices need writes in order, such as "write the setpoint, then set
+the trigger bit". A mapping asks for that with `orderRelevant` set to true
+on its Sinks list; the template sets it to false (IDTA 02027, Table 7),
+so this is part of the BaSyx extension. In such a mapping:
+
+* An evaluation that sends writes every sink it returns, in the order of
+  the list, also those whose value did not change, since the sequence is
+  one whole.
+* Each write waits for the one before it to be written (or sent, for MQTT
+  with QoS 0). If one is refused, fails or ends unknown, the rest of the
+  sequence is dropped and the plan is `failing`. A write that failed
+  before reaching the device is retried as above, and the sequence goes
+  on from it.
+* A newer evaluation waits until the running sequence ends, and replaces
+  an evaluation that waits.
+* Two sinks may point to the same property, so a pulse, such as setting
+  a bit and clearing it, is two sinks. A stateless transformation could
+  not produce it otherwise. In a mapping without order, two sinks that
+  point to the same property give an invalid mapping.
+* The rate limit applies to each write of the sequence.
 
 ## Who May Write
 
 Today, whoever can write an AIMC or AID decides which hosts DataLink
 connects to and which AAS elements it writes, within the allowlist and
 the credential bindings. Device writes add two groups: whoever edits an
-AIMC decides which device datapoints are written from which AAS elements,
-and whoever can change the value of a source element drives the device.
+AIMC decides which device datapoints are written from which AAS elements
+or devices, and whoever can change the value of a source element drives
+the device.
 The second group is usually larger, such as everyone who may edit an
 operational submodel in Studio. DataLink does not learn who changed a
 value; BaSyx Go's events do not carry the caller.
@@ -334,7 +379,9 @@ devices:
   can still change the register, node or topic behind a listed name;
   operators who need to prevent that restrict who may edit the AID.
 * `from` lists the submodels whose elements may be sources of writes to
-  this interface. It is required. With it, the operator names the
+  this interface. It is required. For a device source, that is the
+  submodel of its AID, so a device drives another only if the operator
+  names it. With it, the operator names the
   submodels whose write access in the AAS server they control, such as
   with BaSyx Go's ABAC rules, and an AIMC author can not wire a submodel
   that everyone may edit to a device.
@@ -349,7 +396,8 @@ plans.
 
 The admin API does not write to devices. `POST /dry-run` of a write plan
 takes the values of its AAS sources in the request body, since it does not
-read AAS sources with DataLink's identity, evaluates the mapping, and
+read AAS sources with DataLink's identity, reads its device sources once
+as dry runs do today, evaluates the mapping, and
 returns for each device sink the request it would send: method and URL,
 Modbus function, address and registers, OPC UA node and data type, or MQTT
 topic, QoS and retain, with the payload. It sends nothing and needs the
@@ -381,10 +429,12 @@ Metrics and traces:
 * The `write` span gets the attribute `target` (`aas` or `device`) and,
   for a device, the endpoint and the result.
 
-Each device write is logged at info level with the plan, SinkId, endpoint,
-target, result and the ID of the event that triggered it, so that the log
-is a record of what DataLink sent to which device. The value is logged at
-debug level only, as other payloads.
+Each device write is logged at info level as a record of what DataLink
+sent to which device: the plan, SinkId, endpoint, target, the value, the
+result, and the ID of the event or the source that caused it. Unlike other
+payloads, the value is logged above debug level; it is cut to 1 KiB, as
+error text is. A log is no tamper-proof audit trail by itself, so an
+installation that needs one ships these records to a store that is.
 
 Status in the AAS: the person who changes a setpoint in Studio does not
 see whether the device took it. Studio can show the status from
@@ -396,9 +446,12 @@ open question of #1.
 
 * Plan tests with submodels from files: each binding's writing and
   non-writing forms, the type and `const` rules, nested properties,
-  `actions`, mixed sinks, device sources in write plans, a missing or
+  `actions`, mixed sinks, two sinks of one property with and without
+  `orderRelevant`, device-to-device mappings, a missing or
   non-matching `devices.writes.allow` entry (`origin`, `properties`,
-  `from`), `events.source: none`, and the loop rule within one AIMC.
+  `from`), `events.source: none` with and without AAS sources, and the
+  cycle check within one AIMC, including a mapping that reads and writes
+  one register.
   The PM-200 demo in `testdata/` gets a setpoints submodel and a write
   mapping, mirrored in Studio's fixture.
 * Encoding tests: for every `modv_type`, byte and word order, encoding
@@ -406,8 +459,9 @@ open question of #1.
   UA conversions to each data type with their ranges; `min_max` and
   `enum`.
 * Runner and writer tests with fake endpoints and a fake clock: an event
-  causes one read and at most one more after it, unchanged values cause
-  no write, the start sets a baseline without a write, coalescing, the
+  causes one read and at most one more after it, unchanged values and
+  unchanged polls cause no write, first values evaluate silently, ordered
+  sequences with a refusal in the middle, coalescing, the
   rate limit, retries of idempotent writes, no retry of POST after an
   unclear failure, no retry of a refused write, the ownership check, and
   the runtime loop guard with two AIMCs.
@@ -433,25 +487,31 @@ open question of #1.
 2. Triggering and the device writer, with the status and metrics, behind
    the configuration of step 1.
 3. HTTP and MQTT writes.
-4. Dry runs of write plans, and Studio: device sinks in the AIMC editor,
-   the status in the AIMC view, and the Node-RED export, which today
-   writes only to the AAS.
-5. Actions, once an AID version defines them.
+4. Device sources in write plans, and ordered sinks.
+5. Dry runs of write plans, and Studio: device sinks in the AIMC editor,
+   the order of sinks, the warning for OPC UA without security, the
+   status in the AIMC view, and the Node-RED export, which today writes
+   only to the AAS.
+6. Actions, once an AID version defines them.
+
+## Decisions
+
+The maintainer settled the questions of the first draft on 2026-12-16:
+
+* Writing to assets is a BaSyx extension. The gaps in AID and AIMC are
+  not brought to the IDTA working groups for now.
+* A write plan sends nothing when it starts.
+* A mapping may read one device and write another.
+* OPC UA writes over a channel without security are allowed, with a
+  warning in DataLink's log and in Studio.
+* The log records the value of each device write.
+* Sinks can be written in order.
 
 ## Open Questions
 
-* The standards call writing to assets upcoming. Do we build it on
-  DataLink's narrow reading of AIMC 2.0 and AID 1.2, and do we bring the
-  gaps (`op`, `readOnly` and `writeOnly`, the OPC UA operation, actions)
-  to the IDTA working groups of AID and AIMC?
-* Edge or level: should a write plan send the AAS's current values when
-  it starts, so that a device converges after a failover, at the risk of
-  repeating a command? This design sends nothing at the start.
-* Device sources in write plans: should a mapping read one device and
-  write another, past the AAS?
-* Should OPC UA writes over a channel without security (`None`) be
-  allowed, or need `Sign` or `SignAndEncrypt`?
-* Should the log record the value of each device write, for an audit
-  trail, rather than only at debug level?
-* Is the order of sinks in one evaluation needed, such as for a value
-  followed by a trigger bit?
+* Ordered writes use `orderRelevant` of the Sinks list, which the
+  template sets to false. A tool that checks AIMC instances against IDTA
+  02027 may flag it. A qualifier on the Sinks list leaves the template's
+  attributes alone but adds an element the template does not have. Which
+  one do we take?
+* Writing a status to the AAS stays the open question of #1.
