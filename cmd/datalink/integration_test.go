@@ -531,11 +531,11 @@ const (
 	hydra        idp = "Ory Hydra"
 )
 
-// stack is what basyx started.
 // aasNetworks are further Docker networks for BaSyx Go's AAS environment,
 // joined at its start.
 var aasNetworks []string
 
+// stack is what basyx started.
 type stack struct {
 	url      string
 	aas      *testcontainers.DockerContainer // BaSyx Go's AAS environment
