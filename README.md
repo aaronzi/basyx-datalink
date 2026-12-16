@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 <div align="center">
   <img src="docs/assets/readme/basyx-logo.svg" alt="" width="112">
   <h1>BaSyx DataLink</h1>
-  <p><strong>Connects assets to Asset Administration Shells, configured only through the standard AID and AIMC submodels.</strong></p>
+  <p><strong>Connects assets to Asset Administration Shells, with mappings defined only in the standard AID and AIMC submodels.</strong></p>
 
   <p>
     <img alt="AID 1.2" src="https://img.shields.io/badge/AID-1.2-blue">
@@ -38,7 +38,7 @@ DataLink succeeds the archived
 [BaSyx DataBridge](https://github.com/eclipse-basyx/basyx-databridge). It has
 no configuration of mappings and no UI of its own: the asset interfaces app
 of [BaSyx Studio](https://github.com/eclipse-basyx/basyx-studio) creates and
-edits the two submodels, and DataLink picks up each change within seconds.
+edits the two submodels, and DataLink picks up each change.
 
 > [!WARNING]
 > DataLink is at an early stage (version 0.x). Expect breaking changes between
@@ -46,7 +46,10 @@ edits the two submodels, and DataLink picks up each change within seconds.
 > DataLink is in milestone 4 of the [design](docs/design.md#milestones): a
 > Helm chart and an entry in the BaSyx starter kit come next.
 
-<img alt="The mapping editor of BaSyx Studio's asset interfaces app: three voltage readings of a power meter over HTTP flow into a Lua transformation, which writes the average voltage and its imbalance to two Properties" src="docs/assets/readme/mapping-editor.webp">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/mapping-editor-dark.webp">
+  <img alt="BaSyx Studio with the mapping editor of its asset interfaces app: three voltage readings of a power meter over HTTP flow through Combine, Calculate, Scale and Round blocks into the average voltage and the voltage imbalance, two Properties with their live values" src="docs/assets/readme/mapping-editor-light.webp">
+</picture>
 
 ## Features
 
@@ -59,9 +62,10 @@ edits the two submodels, and DataLink picks up each change within seconds.
   and AAS elements as sources. OPC UA channels can be signed and encrypted.
 - **Lua transformations.** Each mapping can compute its targets from its
   sources in a Lua 5.1 sandbox with a time limit and bounded stacks.
-- **Changes within seconds.** DataLink follows BaSyx Go's event feed or the
-  MQTT, AMQP or Kafka broker it publishes to, and restarts only the mappings
-  that a change affects.
+- **Changes within seconds.** With `events.source` set, DataLink follows
+  BaSyx Go's event feed or the MQTT, AMQP or Kafka broker it publishes to;
+  without it, changes wait for the next resync. DataLink restarts only the
+  mappings that a change affects.
 - **Secure by default.** Devices are reached only through an allowlist, with
   credentials bound to an AID security scheme and an origin. DataLink
   authenticates to the AAS servers with OIDC client credentials or a client
@@ -101,7 +105,8 @@ curl -H "Authorization: Bearer pm200-demo-admin-token" http://localhost:18081/ma
 ```
 
 The nodes of the simulator's OPC UA server, as Studio browses them. Without
-a `node`, DataLink lists the Objects folder:
+a `node`, DataLink lists the Objects folder, which has the simulator's folder
+`ns=2;i=85`. This lists that folder:
 
 ```bash
 curl -H "Authorization: Bearer pm200-demo-admin-token" -d '{"base": "opc.tcp://pm-200.local:4840", "node": "ns=2;i=85", "browsePath": "/Objects/urn&:datalink&:opcuasim"}' http://localhost:18081/browse
@@ -125,7 +130,7 @@ docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml
 ```
 
 The [configuration](docs/design.md#configuration) section of the design
-shows every setting in an example file. Environment variables with the
+describes the settings with an example file. Environment variables with the
 prefix `DATALINK_` override scalar settings, such as
 `DATALINK_POLLING_DEFAULT` for `polling.default`.
 
@@ -151,7 +156,7 @@ go test -tags integration ./cmd/...   # needs Docker
 golangci-lint run
 ```
 
-[CONTRIBUTING.md](CONTRIBUTING.md) lists all checks that CI runs.
+[CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run before a pull request.
 
 | Folder | Contents |
 | --- | --- |
