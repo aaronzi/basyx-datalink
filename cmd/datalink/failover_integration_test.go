@@ -40,19 +40,21 @@ func TestFailover(t *testing.T) {
 	docker(t, "network", "connect", "kind", st.aas.GetContainerID())
 	ip := docker(t, "inspect", "-f", `{{(index .NetworkSettings.Networks "kind").IPAddress}}`, st.aas.GetContainerID())
 
-	const aimcs = 6
+	// Enough that each replica owns some: the hash is over random pod names.
+	const aimcs = 20
 	failover := "urn:datalink:test:failover"
 	postJSON(t, st.url, failoverSubmodel(failover, aimcs))
 	for i := range aimcs {
 		postJSON(t, st.url, failoverAIMC(t, fmt.Sprintf("%s:aimc:%d", failover, i), failover, i))
 	}
-	set := func(value string) {
+	set := func(t *testing.T, value string) {
+		t.Helper()
 		for i := range aimcs {
 			patchValue(t, st.url, failover, fmt.Sprintf("Input%d", i), value)
 		}
 	}
 	// arrived waits until every output has the value.
-	arrived := func(value string, within time.Duration) {
+	arrived := func(t *testing.T, value string, within time.Duration) {
 		t.Helper()
 		deadline := time.Now().Add(within)
 		for {
@@ -80,28 +82,43 @@ func TestFailover(t *testing.T) {
 	kubectl(t, strings.NewReader(fmt.Sprintf(failoverManifests, ns, ip, image)), "apply", "-f", "-")
 	kubectl(t, nil, "-n", ns, "rollout", "status", "deployment/datalink", "--timeout=3m")
 
-	set("a")
-	arrived("a", time.Minute)
-	owners := func() map[string][]string {
+	set(t, "a")
+	arrived(t, "a", time.Minute)
+	// owners gives the AIMC plans each replica runs now, from its log.
+	owners := func(t *testing.T) map[string][]string {
+		t.Helper()
 		found := map[string][]string{}
 		for _, pod := range strings.Fields(kubectl(t, nil, "-n", ns, "get", "pods", "-l", "app=datalink", "-o", "jsonpath={.items[*].metadata.name}")) {
+			running := map[string]bool{}
 			for _, line := range strings.Split(kubectl(t, nil, "-n", ns, "logs", pod), "\n") {
-				if strings.Contains(line, `"msg":"plan started"`) && strings.Contains(line, failover+":aimc:") {
-					found[pod] = append(found[pod], line)
+				var entry struct{ Msg, Plan string }
+				if json.Unmarshal([]byte(line), &entry) != nil || !strings.HasPrefix(entry.Plan, failover+":aimc:") {
+					continue
 				}
+				switch entry.Msg {
+				case "plan started":
+					running[entry.Plan] = true
+				case "plan stopped":
+					delete(running, entry.Plan)
+				}
+			}
+			for plan := range running {
+				found[pod] = append(found[pod], plan)
 			}
 		}
 		return found
 	}
-	if running := owners(); len(running) != 2 {
+	if running := owners(t); len(running) != 2 {
 		t.Fatalf("the AIMCs run on %d replicas, want both", len(running))
 	}
-	leases := func() []string {
+	leases := func(t *testing.T) []string {
+		t.Helper()
 		return strings.Fields(kubectl(t, nil, "-n", ns, "get", "leases", "-l", "basyx.eclipse.org/datalink=datalink", "-o", "jsonpath={.items[*].metadata.name}"))
 	}
 
-	victim := func() string {
-		for pod := range owners() {
+	victim := func(t *testing.T) string {
+		t.Helper()
+		for pod := range owners(t) {
 			return pod
 		}
 		t.Fatal("no replica runs an AIMC")
@@ -109,15 +126,15 @@ func TestFailover(t *testing.T) {
 	}
 
 	t.Run("a stopped replica's AIMCs move within 20 s", func(t *testing.T) {
-		pod := victim()
+		pod := victim(t)
 		// The ReplicaSet removes the pod with the lowest cost, and starts none.
 		kubectl(t, nil, "-n", ns, "annotate", "pod", pod, "controller.kubernetes.io/pod-deletion-cost=-1000")
 		start := time.Now()
 		kubectl(t, nil, "-n", ns, "scale", "deployment/datalink", "--replicas=1")
-		set("b")
-		arrived("b", 20*time.Second)
+		set(t, "b")
+		arrived(t, "b", 20*time.Second)
 		t.Logf("all values arrived %s after the stop", time.Since(start).Round(time.Second))
-		if slices.Contains(leases(), "datalink."+pod) {
+		if slices.Contains(leases(t), "datalink."+pod) {
 			t.Errorf("the stopped replica %s left its Lease", pod)
 		}
 	})
@@ -126,15 +143,15 @@ func TestFailover(t *testing.T) {
 		kubectl(t, nil, "-n", ns, "scale", "deployment/datalink", "--replicas=2")
 		kubectl(t, nil, "-n", ns, "rollout", "status", "deployment/datalink", "--timeout=2m")
 		deadline := time.Now().Add(time.Minute)
-		for len(owners()) < 2 { // the new replica takes AIMCs 15 s after it joined
+		for len(owners(t)) < 2 { // the new replica takes AIMCs 15 s after it joined
 			if time.Now().After(deadline) {
 				t.Fatal("the new replica took no AIMCs")
 			}
 			time.Sleep(time.Second)
 		}
-		set("c")
-		arrived("c", time.Minute)
-		pod := victim()
+		set(t, "c")
+		arrived(t, "c", time.Minute)
+		pod := victim(t)
 		// SIGSTOP on the node: the replica neither renews nor deletes its
 		// Lease, as after a crash or a hang, and the pod stays, so no
 		// replacement joins.
@@ -143,11 +160,11 @@ func TestFailover(t *testing.T) {
 		pid := docker(t, "exec", node, "crictl", "inspect", "-o", "go-template", "--template", "{{.info.pid}}", container)
 		start := time.Now()
 		docker(t, "exec", node, "kill", "-STOP", pid)
-		set("d")
-		arrived("d", 45*time.Second)
+		set(t, "d")
+		arrived(t, "d", 45*time.Second)
 		t.Logf("all values arrived %s after the freeze", time.Since(start).Round(time.Second))
 		deadline = time.Now().Add(time.Minute)
-		for slices.Contains(leases(), "datalink."+pod) {
+		for slices.Contains(leases(t), "datalink."+pod) {
 			if time.Now().After(deadline) {
 				t.Fatalf("the expired Lease of %s is still there", pod)
 			}
