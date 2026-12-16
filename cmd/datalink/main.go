@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -130,7 +131,22 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close() // after the runners stop
+	var replicas members.Set = members.Single("datalink")
+	if cfg.Replicas.Lease == "kubernetes" {
+		lease, err := kubernetesLease(cfg.Replicas.Group, log)
+		if err != nil {
+			return err
+		}
+		// Not cancelled by the signal: its Lease goes only after the plans stop.
+		lctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		done := make(chan struct{})
+		go func() { lease.Run(lctx); close(done) }()
+		// After the plans stop, so that the others take them only then.
+		defer func() { stop(); <-done }()
+		replicas = lease
+	}
 	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
+	w.Owns = owned(replicas)
 	go w.Run(ctx)
 	supervisor := runtime.NewSupervisor(pool, w, log)
 	if cfg.Metrics.Listen != "" {
@@ -228,14 +244,14 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	}
 	loop := &reconfig.Loop{
 		Load:     loader{aas, options},
-		Members:  members.Single("datalink"),
+		Members:  replicas,
 		Apply:    supervisor.Apply,
 		Resync:   cfg.Events.Resync,
 		Debounce: 500 * time.Millisecond,
 		Log:      log,
 	}
 	if cfg.Admin.Listen != "" {
-		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Tester: dryrun.Tester{AAS: aas, Sources: pool, Options: options}, Plans: supervisor.Status, Ready: loop.Ready, Reload: missed, Log: log})
+		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Tester: dryrun.Tester{AAS: aas, Sources: pool, Options: options}, Plans: supervisor.Status, Ready: ready(loop.Ready, replicas), Reload: missed, Log: log})
 		if err != nil {
 			return err
 		}
@@ -361,6 +377,49 @@ func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) 
 		_ = srv.Shutdown(ctx)
 		_ = callback.Unregister()
 	}, nil
+}
+
+// owned tells whether this replica owns a plan's AIMC as the replicas are
+// now, without waiting for the plans that moved to stop.
+func owned(replicas members.Set) func(planID string) bool {
+	return func(planID string) bool {
+		aimc := planID
+		if i := strings.LastIndexByte(planID, '#'); i >= 0 {
+			aimc = planID[:i]
+		}
+		return members.Owner(replicas.Live(), aimc) == replicas.Self()
+	}
+}
+
+// ready is readyz: a discovery applied, and this replica live, so that a
+// rolling update stops an old pod only once a new one runs its share.
+func ready(applied func() bool, replicas members.Set) func() bool {
+	return func() bool { return applied() && slices.Contains(replicas.Live(), replicas.Self()) }
+}
+
+// kubernetesLease is the membership of the pod by a Lease in its namespace,
+// with its service account.
+func kubernetesLease(group string, log *slog.Logger) (*members.Lease, error) {
+	const account = "/var/run/secrets/kubernetes.io/serviceaccount/"
+	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
+	if host == "" || port == "" {
+		return nil, errors.New("replicas.lease kubernetes needs to run in a Kubernetes pod")
+	}
+	namespace, err := os.ReadFile(account + "namespace")
+	if err != nil {
+		return nil, fmt.Errorf("replicas.lease: %w", err)
+	}
+	roots, err := certificates("replicas.lease", account+"ca.crt")
+	if err != nil {
+		return nil, err
+	}
+	name, err := os.Hostname() // the pod's name
+	if err != nil {
+		return nil, fmt.Errorf("replicas.lease: %w", err)
+	}
+	return &members.Lease{API: "https://" + net.JoinHostPort(host, port), Namespace: strings.TrimSpace(string(namespace)),
+		Group: group, Name: name, TokenFile: account + "token", Log: log,
+		Client: &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}}, nil
 }
 
 // loader reads the plans from the repository or through the registries.

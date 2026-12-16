@@ -8,6 +8,21 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Replicas can share the AIMCs: with `replicas.lease: kubernetes`, each
+  replica holds a Kubernetes Lease in its namespace and runs the AIMCs it
+  owns by a rendezvous hash over the live replicas of `replicas.group`.
+  When a replica stops, the others take its AIMCs within 7.5 seconds;
+  when it crashes, within about 30. Each installation in a namespace needs
+  its own group. A new pod's share waits 15 to 20
+  seconds, until the others have stopped it. The service account needs
+  list, create, patch and delete on Leases. `readyz` is ready only while
+  the replica counts itself live, so it is not while it can not renew its
+  Lease. Every replica needs all events, so `events.source: amqp` and a
+  set `events.mqtt.clientId` are refused with it. `aas.writes.maxPerSecond`
+  and device connections count per replica, and `POST /reload` acts on
+  the replica that answers. The default, `none`, runs every AIMC on one
+  replica.
+
 * Secrets can come from a KV version 2 engine of HashiCorp Vault or
   OpenBao: `{ vault: { path, key } }` wherever `env` or `file` is allowed,
   with `vault.address` and a token or a Kubernetes login. DataLink reads a

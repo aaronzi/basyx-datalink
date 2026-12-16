@@ -253,6 +253,10 @@ admin:
     rolesClaim: realm_access.roles   # Keycloak's realm roles, the default
   # token: { file: /run/secrets/datalink-admin-token }   # instead of oidc, every role
 
+replicas:           # replicas that share the AIMCs (see Scaling)
+  lease: kubernetes # none (one replica, the default) or kubernetes
+  group: datalink   # the replicas that share the AIMCs, the default; one per installation in a namespace
+
 metrics:
   listen: :9090     # GET /metrics for Prometheus, without a token; "" (the default) turns it off
 traces:
@@ -1108,8 +1112,13 @@ DataLink can not do more than its identity allows, whatever an AIMC says.
 DataLink replicas are stateless and run the same configuration. Milestone 4
 spreads the plans over them:
 
-* Each replica registers itself with a lease (a Kubernetes Lease, or a
-  Postgres advisory lock for installations without Kubernetes) and renews it.
+* Each replica registers itself with a lease and renews it. With
+  `replicas.lease: kubernetes`, that is a Kubernetes Lease in the pod's
+  namespace, named `<replicas.group>.<pod>`, with the group as the
+  label `basyx.eclipse.org/datalink`. Each installation in a namespace
+  needs its own group: with a shared one, its replicas would leave some of
+  their AIMCs to the other installation's, which never run them. A Postgres
+  advisory lock for installations without Kubernetes may follow.
 * The live replicas are the members of a rendezvous hash. The unit of
   ownership is the AIMC submodel: all plans of one AIMC run on the same
   replica. Its ID is stable, unlike the positional plan IDs, and one owner
@@ -1120,11 +1129,43 @@ spreads the plans over them:
 * When a lease expires, the remaining replicas recompute the hash and start
   the AIMCs they now own. With a lease duration of 15 s and a renewal every
   5 s, a killed replica's mappings move within the 30 s of #1.
+* A replica counts another as live while it sees the other's Lease change
+  within 15 s, by its own clock, so that the clocks of the nodes do not
+  matter. It dates a change by the end of the sync whose list showed it, and a
+  Lease seen for the first time by then too, not by its renewTime, and
+  judges the others as of its last good sync. A
+  replica counts itself as live only while its renewals land; it renews
+  only after a good list, and a renewal whose answer came late counts once
+  its next list shows it. Each sync's requests end within 2.5 s, so it steps down at
+  most 12.5 s after its last renewal, before the others count it as gone.
+  A new replica, and one whose renewals were 15 s apart, takes AIMCs only
+  after 15 s: the others see its Lease within 7.5 s, and one cut off from
+  the API server steps down by then. Its AIMCs do not run for that time,
+  so a rolling update pauses each new pod's share for 15 to 20 s. A new pod
+  is ready only once it counts itself, so the update stops the next old pod
+  only then. A replica that
+  stops deletes its Lease after its plans stopped, so the others take them
+  at their next sync, within 7.5 s, and the replicas delete expired Leases, such as those of
+  crashed pods.
+* The pod's service account needs the verbs list, create, patch and delete
+  on `leases` of `coordination.k8s.io` in its namespace.
 * Each replica lists all AIMCs and follows all events, but compiles and
   runs only the AIMCs it owns, and drops events for the others. When the
   replicas change, it stops the AIMCs it no longer owns at once, even
   while the AAS can not be reached, and runs a full discovery, cancelling
-  one that is running.
+  one that is running. Its writer checks the owner of each value before
+  sending it and holds back values of AIMCs that moved, even while plans
+  still wait for devices to unsubscribe; a stopping plan's values are
+  dropped. So every replica must get all events: `feed`, `kafka`, or
+  `mqtt` without a `clientId`. With `amqp` the replicas would
+  share the queue's messages, and with one `clientId` take over each
+  other's session, so both are refused.
+* Limits and calls stay per replica: `aas.writes.maxPerSecond` holds for
+  each, so three replicas may write three times as fast, and AIMCs on
+  different replicas open their own connections to one device, which a
+  device that takes one connection refuses. `POST /reload` and
+  `GET /mappings` act on the replica that answers; to reach all, call
+  each pod, such as through a headless Service.
 
 The single-replica case is the same code with one member.
 
@@ -1202,9 +1243,9 @@ and the numbers of sources and sinks. A plan that is being stopped, such
 as one replaced by a changed mapping, is listed in its last state until it
 has stopped. `GET /mappings/{id}` gives one; the ID is base64url-encoded, with or
 without padding, as AAS Part 2 encodes identifiers, since an AIMC ID may have
-slashes that proxies decode. `POST /reload` starts a full discovery and
-returns 202 without waiting for it; it does not read the configuration
-again, which needs a restart.
+slashes that proxies decode. `POST /reload` starts a full discovery on the
+replica that answers and returns 202 without waiting for it; it does not
+read the configuration again, which needs a restart.
 
 `POST /browse` takes either a model reference to an interface of a stored
 AID (`interface`) or a `base`. With a reference, DataLink reads the AID
@@ -1347,8 +1388,9 @@ Studio's ADR 0055 keeps live device access out of Studio.
   `datalink` unless they set one. By default every evaluation is traced,
   and a collector that is down loses spans, not evaluations: the batches
   are sent apart from them and dropped when the queue is full.
-* `readyz` is ready once a discovery has been applied, fully or in part;
-  until then, also while discoveries fail, it is not. `healthz` reports
+* `readyz` is ready once a discovery has been applied, fully or in part,
+  and the replica counts itself live (see Scaling); until then, also while
+  discoveries fail or it has stepped down, it is not. `healthz` reports
   the process alive.
 
 ## Packages
@@ -1406,14 +1448,13 @@ Foundation in the change that first uses it.
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
 | Admin tokens | `github.com/coreos/go-oidc/v3` | Apache-2.0 | 3 |
-| Leases | `k8s.io/client-go` | Apache-2.0 | 4 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
 | Metrics endpoint | `github.com/prometheus/client_golang` | Apache-2.0 | 4 |
 | Tests | `github.com/testcontainers/testcontainers-go` | MIT | 2 |
 
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
-brokers, and go-oidc the one it verifies tokens with. HTTP, and Vault's
-API, use `net/http`. Modbus TCP needs only the four read
+brokers, and go-oidc the one it verifies tokens with. HTTP, Vault's API
+and the Kubernetes Leases use `net/http`. Modbus TCP needs only the four read
 functions, a few lines of framing, so DataLink implements them rather than
 adding a library, and dials through the allowlist like HTTP and MQTT.
 

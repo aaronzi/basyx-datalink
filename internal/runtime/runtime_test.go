@@ -42,7 +42,7 @@ type fakeSources struct {
 	deliver       func(any, error)
 	stopped       bool
 	unsubscribe   chan struct{} // if set, stopping a subscription waits for it
-	unsubscribing bool          // a stop waits for unsubscribe
+	unsubscribing int           // stops waiting for unsubscribe
 }
 
 func (f *fakeSources) Poll(src plan.Source, deliver func(any, error)) func() {
@@ -78,7 +78,7 @@ func (f *fakeSources) Subscribe(_ context.Context, _ plan.Source, deliver func(a
 	return func() {
 		if wait != nil {
 			f.mu.Lock()
-			f.unsubscribing = true
+			f.unsubscribing++
 			f.mu.Unlock()
 			<-wait
 		}
@@ -552,7 +552,7 @@ func TestStatusWhileStopping(t *testing.T) {
 	waitFor(t, "stopping", func() bool {
 		sources.mu.Lock()
 		defer sources.mu.Unlock()
-		return sources.unsubscribing
+		return sources.unsubscribing == 1
 	})
 	st := make(chan []Status, 1)
 	go func() { st <- s.Status() }()
@@ -574,6 +574,40 @@ func TestStatusWhileStopping(t *testing.T) {
 	if st := s.Status(); len(st) != 0 {
 		t.Errorf("status after stopping: %+v", st)
 	}
+}
+
+// TestPlansStopTogether: every stopping plan is cancelled and forgotten
+// before Apply waits for any, so one that is slow to unsubscribe holds up
+// no other.
+func TestPlansStopTogether(t *testing.T) {
+	sources, sinks := &fakeSources{unsubscribe: make(chan struct{})}, newSinks()
+	s := NewSupervisor(sources, sinks, quiet)
+	var plans []plan.Plan
+	for _, fp := range []string{"a", "b"} {
+		plans = append(plans, plan.Plan{ID: "aimc#" + fp, Fingerprint: fp, Script: compile(t, `function aimc_main(s) return { out = s.x } end`),
+			Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "out"}}})
+	}
+	s.Apply(context.Background(), plans)
+	waitFor(t, "subscriptions", func() bool {
+		sources.mu.Lock()
+		defer sources.mu.Unlock()
+		return sources.subscribes == 2
+	})
+	done := make(chan struct{})
+	go func() { s.Apply(context.Background(), nil); close(done) }()
+	waitFor(t, "both stopping", func() bool {
+		sources.mu.Lock()
+		defer sources.mu.Unlock()
+		return sources.unsubscribing == 2
+	})
+	sinks.mu.Lock()
+	forgotten := slices.Sorted(slices.Values(sinks.forgotten))
+	sinks.mu.Unlock()
+	if !slices.Equal(forgotten, []string{"a", "b"}) {
+		t.Errorf("forgotten while stopping: %v", forgotten)
+	}
+	close(sources.unsubscribe)
+	<-done
 }
 
 // TestTelemetry: a plan counts what its sources delivered, its evaluations and

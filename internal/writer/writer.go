@@ -47,6 +47,9 @@ type Writer struct {
 	backoff  time.Duration // the first delay after a failure; doubles up to 30s
 	log      *slog.Logger
 	patch    func(ctx context.Context, sink plan.Sink, p types.IProperty) error
+	// Owns tells whether this replica still owns a plan, by its ID; values
+	// of others are held back, even while their plans stop. All if nil.
+	Owns func(planID string) bool
 
 	mu       sync.Mutex
 	pending  map[key]*item
@@ -59,6 +62,8 @@ type Writer struct {
 	failed   map[key]failure   // since the last success, for the status
 	refused  map[key]time.Time // when the server refused the last value
 	retry    time.Duration     // after which a refused value is sent again
+	recheck  time.Duration     // after which held-back values are checked again
+	waiting  bool              // a recheck is due
 	wake     chan struct{}
 }
 
@@ -87,6 +92,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 		failed:   map[key]failure{},
 		refused:  map[key]time.Time{},
 		retry:    30 * time.Second,
+		recheck:  time.Second,
 		wake:     make(chan struct{}, 1),
 	}
 	w.patch = func(ctx context.Context, sink plan.Sink, p types.IProperty) error {
@@ -98,6 +104,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 // Write queues the values of the plan's sinks, keyed by SinkId, replacing
 // values still pending for them. If a value does not fit its sink, it queues
 // none and returns an error, so an evaluation is written whole or not at all.
+// With ctx done, as for a stopping plan, it queues nothing.
 func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any) error {
 	span := trace.SpanContextFromContext(ctx)
 	var items []*item
@@ -119,6 +126,11 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Under the lock: a plan is cancelled before it is forgotten, so nothing
+	// it writes after Forget stays queued.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, it := range items {
 		k := key{p.Fingerprint, it.sink.ID}
 		_, pending := w.pending[k]
@@ -216,11 +228,17 @@ func (w *Writer) next() (key, *item) {
 	now := time.Now()
 	var found key
 	var next *item
+	skipped := false
 	kept := w.order[:0]
 	for _, k := range w.order {
 		it, ok := w.pending[k]
 		switch {
 		case !ok: // forgotten
+		case next == nil && !now.Before(w.held[k]) && w.Owns != nil && !w.Owns(it.planID):
+			// Another replica owns it now. Kept in case it comes back
+			// before the plan stops, which forgets it.
+			skipped = true
+			kept = append(kept, k)
 		case next == nil && !now.Before(w.held[k]):
 			found, next = k, it
 			delete(w.pending, k)
@@ -232,6 +250,15 @@ func (w *Writer) next() (key, *item) {
 		}
 	}
 	w.order = kept
+	if skipped && next == nil && !w.waiting {
+		w.waiting = true
+		time.AfterFunc(w.recheck, func() {
+			w.mu.Lock()
+			w.waiting = false
+			w.mu.Unlock()
+			w.signal()
+		})
+	}
 	return found, next
 }
 

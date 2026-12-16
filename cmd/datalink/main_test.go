@@ -38,6 +38,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/members"
 	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -578,5 +579,43 @@ func TestTracerProvider(t *testing.T) {
 	}
 	if service != "datalink" || rs.ScopeSpans[0].Spans[0].Name != "evaluate" {
 		t.Errorf("service %q, spans %v", service, rs.ScopeSpans)
+	}
+}
+
+func TestKubernetesLeaseOutsideAPod(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	if _, err := kubernetesLease("datalink", slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil || !strings.Contains(err.Error(), "Kubernetes pod") {
+		t.Errorf("got %v", err)
+	}
+}
+
+type notLive struct{ members.Set }
+
+func (notLive) Live() []string { return []string{"other"} }
+
+type twoLive struct{ members.Set }
+
+func (twoLive) Live() []string { return []string{"datalink", "other"} }
+
+// TestOwned: a plan belongs to its AIMC, the ID before its last #.
+func TestOwned(t *testing.T) {
+	single := members.Single("datalink")
+	if !owned(single)("urn:a#0") || owned(notLive{single})("urn:a#0") {
+		t.Error("owned does not follow the live replicas")
+	}
+	two := owned(twoLive{single})
+	for _, aimc := range []string{"urn:a", "urn:b", "urn:c", "urn:d", "https://x/aimc#frag", "urn:e", "urn:f", "urn:g"} {
+		want := members.Owner([]string{"datalink", "other"}, aimc) == "datalink"
+		if two(aimc+"#3") != want {
+			t.Errorf("plan of %s: owned %v", aimc, !want)
+		}
+	}
+}
+
+func TestReady(t *testing.T) {
+	yes, no := func() bool { return true }, func() bool { return false }
+	single := members.Single("datalink")
+	if !ready(yes, single)() || ready(no, single)() || ready(yes, notLive{single})() {
+		t.Error("ready needs an applied discovery and this replica live")
 	}
 }

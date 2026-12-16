@@ -35,7 +35,7 @@ paths:
   /readyz:
     get:
       summary: Readiness probe
-      description: Ready once a discovery was applied, fully or in part.
+      description: Ready once a discovery was applied, fully or in part, and the replica counts itself live among its replicas.
       operationId: readyz
       security: []
       responses:
@@ -104,9 +104,9 @@ paths:
     post:
       summary: Run a full discovery
       description: >-
-        Starts a full discovery of the AIMCs and returns without waiting for
-        it. The configuration is not read again. Needs the role
-        datalink-operator.
+        Starts a full discovery of the AIMCs on the replica that answers and
+        returns without waiting for it. The configuration is not read again.
+        Needs the role datalink-operator.
       operationId: reload
       responses:
         '202':

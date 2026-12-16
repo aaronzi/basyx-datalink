@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,7 @@ func newWriter(r *recorder) *Writer {
 	w := New(aasclient.Repository{}, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w.patch = r.patch
 	w.backoff = 10 * time.Millisecond
+	w.recheck = 10 * time.Millisecond
 	return w
 }
 
@@ -188,6 +190,64 @@ func TestForgetDuringWrite(t *testing.T) {
 	time.Sleep(3 * w.backoff)
 	if got := r.got(); len(got) != 1 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// TestCancelledWrite: a stopping plan's context is cancelled before it is
+// forgotten, so what it writes then is not queued.
+func TestCancelledWrite(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	run(t, w)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	one := *p
+	one.Sinks = []plan.Sink{sink}
+	if err := w.Write(ctx, &one, map[string]any{sink.ID: 1.0}); err == nil {
+		t.Error("a cancelled write was accepted")
+	}
+	_ = write(w, &plan.Plan{ID: "urn:aimc#1", Fingerprint: "other"}, other, 2.0)
+	eventually(t, r, "urn:other=2")
+}
+
+// TestOwnedPlansOnly: values of a plan that another replica owns now are
+// not sent, even those queued before it moved, but are if it comes back.
+func TestOwnedPlansOnly(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	var moved atomic.Bool
+	w.Owns = func(id string) bool { return id != p.ID || !moved.Load() }
+	_ = write(w, p, sink, 1.0) // queued while owned
+	moved.Store(true)
+	run(t, w)
+	mine := &plan.Plan{ID: "urn:aimc2#0", Fingerprint: "other"}
+	_ = write(w, mine, other, 2.0)
+	eventually(t, r, "urn:other=2")
+	_ = write(w, p, sink, 3.0) // after it moved
+	_ = write(w, mine, other, 4.0)
+	eventually(t, r, "urn:other=2", "urn:other=4")
+	moved.Store(false) // back before its plan stopped
+	eventually(t, r, "urn:other=2", "urn:other=4", "3")
+}
+
+// TestOneRecheck: held-back values are checked once per recheck, however
+// often their plan writes.
+func TestOneRecheck(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	w.recheck = 20 * time.Millisecond
+	var checks atomic.Int64
+	w.Owns = func(string) bool { checks.Add(1); return false }
+	run(t, w)
+	for v := range 50 {
+		_ = write(w, p, sink, float64(v))
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	checks.Store(0)
+	time.Sleep(200 * time.Millisecond)
+	if n := checks.Load(); n > 15 {
+		t.Errorf("%d checks in 200ms", n)
 	}
 }
 
