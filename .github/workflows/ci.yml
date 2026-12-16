@@ -61,6 +61,34 @@ jobs:
       - name: Run integration tests
         run: go test -tags integration ./cmd/...
 
+  failover:
+    name: Failover test
+    runs-on: ubuntu-latest
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Create a kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+
+      - name: Load the image of DataLink into the cluster
+        run: |
+          docker build -t datalink:test .
+          kind load docker-image datalink:test --name chart-testing
+
+      # Two replicas in the cluster, BaSyx Go beside it with testcontainers.
+      - name: Run the failover test
+        env:
+          DATALINK_IMAGE: datalink:test
+        run: go test -tags integration,kubernetes -run TestFailover -v ./cmd/datalink/
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

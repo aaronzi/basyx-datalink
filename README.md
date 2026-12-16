@@ -153,6 +153,8 @@ You need Go 1.26 or later. Docker is needed only for the integration tests.
 ```bash
 go test -race ./...
 go test -tags integration ./cmd/...   # needs Docker
+# needs a kind cluster and the image; see cmd/datalink/failover_integration_test.go
+DATALINK_IMAGE=datalink:test go test -tags integration,kubernetes -run TestFailover ./cmd/datalink/
 golangci-lint run
 ```
 

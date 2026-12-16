@@ -497,6 +497,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st.aas = c
 	if proxy == nil {
 		st.url = endpoint
 		return st
@@ -529,6 +530,7 @@ const (
 // stack is what basyx started.
 type stack struct {
 	url      string
+	aas      *testcontainers.DockerContainer // BaSyx Go's AAS environment
 	events   string                          // the events section of DataLink's configuration, without resync
 	broker   *testcontainers.DockerContainer // the AMQP or Kafka broker
 	idp      string                          // Keycloak's address on the host

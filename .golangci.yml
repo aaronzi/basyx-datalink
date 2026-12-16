@@ -9,7 +9,7 @@ version: "2"
 
 run:
   # Lint the integration tests too.
-  build-tags: [integration]
+  build-tags: [integration, kubernetes]
 
 linters:
   # The standard linters (errcheck, govet, ineffassign, staticcheck and

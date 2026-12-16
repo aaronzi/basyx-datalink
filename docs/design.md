@@ -1508,6 +1508,12 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   client certificate alone and checks that it is bound to the certificate.
   The MQTT clients are tested against
   `internal/mqtttest`, a minimal broker in the test.
+* A failover test runs two replicas in a kind cluster, with BaSyx Go beside
+  it, and AIMCs that copy AAS sources to sinks. A replica that is stopped
+  hands its AIMCs over within 20 s; one frozen with `SIGSTOP`, as after a
+  crash or a hang, within 45 s, and the others delete its expired Lease.
+  It has the build tags `integration` and `kubernetes` and runs in its own
+  CI job.
 * CI runs `gofmt`, `go vet`, golangci-lint, `go test -race`, govulncheck
   and the REUSE check. The Go checks come with the first code, since `go vet` and
   `go test` fail on a module without packages.
