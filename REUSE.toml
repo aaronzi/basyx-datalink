@@ -20,8 +20,8 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
 SPDX-License-Identifier = "MIT"
 
-# The README's images: the BaSyx logo from BaSyx Studio (app/assets) and a
-# screenshot of Studio's asset interfaces app.
+# The README's images: the BaSyx logo from BaSyx Studio (app/assets) and
+# screenshots of Studio with its asset interfaces app, light and dark.
 [[annotations]]
 path = "docs/assets/readme/**"
 precedence = "aggregate"
