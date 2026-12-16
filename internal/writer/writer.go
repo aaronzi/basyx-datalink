@@ -48,8 +48,7 @@ type Writer struct {
 	log      *slog.Logger
 	patch    func(ctx context.Context, sink plan.Sink, p types.IProperty) error
 	// Owns tells whether this replica still owns a plan, by its ID; values
-	// of others are dropped before they are sent, even while their plans
-	// stop. All if nil.
+	// of others are held back, even while their plans stop. All if nil.
 	Owns func(planID string) bool
 
 	mu       sync.Mutex
@@ -226,17 +225,20 @@ func (w *Writer) next() (key, *item) {
 	now := time.Now()
 	var found key
 	var next *item
+	skipped := false
 	kept := w.order[:0]
 	for _, k := range w.order {
 		it, ok := w.pending[k]
 		switch {
 		case !ok: // forgotten
+		case next == nil && !now.Before(w.held[k]) && w.Owns != nil && !w.Owns(it.planID):
+			// Another replica owns it now. Kept in case it comes back
+			// before the plan stops, which forgets it.
+			skipped = true
+			kept = append(kept, k)
 		case next == nil && !now.Before(w.held[k]):
-			delete(w.pending, k)
-			if w.Owns != nil && !w.Owns(it.planID) {
-				continue // another replica owns it now
-			}
 			found, next = k, it
+			delete(w.pending, k)
 			// Until the write returns, the AAS may hold either value, so
 			// any new value is queued, even one equal to the last written.
 			delete(w.last, k)
@@ -245,6 +247,9 @@ func (w *Writer) next() (key, *item) {
 		}
 	}
 	w.order = kept
+	if skipped && next == nil {
+		time.AfterFunc(time.Second, w.signal)
+	}
 	return found, next
 }
 

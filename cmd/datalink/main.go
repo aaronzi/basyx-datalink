@@ -379,8 +379,6 @@ func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) 
 	}, nil
 }
 
-// ready is readyz: a discovery applied, and this replica live, so that a
-// rolling update stops an old pod only once a new one runs its share.
 // owned tells whether this replica owns a plan's AIMC as the replicas are
 // now, without waiting for the plans that moved to stop.
 func owned(replicas members.Set) func(planID string) bool {
@@ -393,6 +391,8 @@ func owned(replicas members.Set) func(planID string) bool {
 	}
 }
 
+// ready is readyz: a discovery applied, and this replica live, so that a
+// rolling update stops an old pod only once a new one runs its share.
 func ready(applied func() bool, replicas members.Set) func() bool {
 	return func() bool { return applied() && slices.Contains(replicas.Live(), replicas.Self()) }
 }

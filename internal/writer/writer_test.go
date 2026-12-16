@@ -210,7 +210,7 @@ func TestCancelledWrite(t *testing.T) {
 }
 
 // TestOwnedPlansOnly: values of a plan that another replica owns now are
-// not sent, even those queued before it moved.
+// not sent, even those queued before it moved, but are if it comes back.
 func TestOwnedPlansOnly(t *testing.T) {
 	r := &recorder{}
 	w := newWriter(r)
@@ -225,6 +225,8 @@ func TestOwnedPlansOnly(t *testing.T) {
 	_ = write(w, p, sink, 3.0) // after it moved
 	_ = write(w, mine, other, 4.0)
 	eventually(t, r, "urn:other=2", "urn:other=4")
+	moved.Store(false) // back before its plan stopped
+	eventually(t, r, "urn:other=2", "urn:other=4", "3")
 }
 
 func run(t *testing.T, w *Writer) {
