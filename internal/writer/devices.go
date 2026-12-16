@@ -153,8 +153,8 @@ func (w *Devices) state(p *plan.Plan) *devicePlan {
 	return s
 }
 
-// canonical gives a value's form for comparing it with the last one.
-func canonical(v any) string {
+// Canonical gives a value's form for comparing it with the last one.
+func Canonical(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Sprint(v)
@@ -170,7 +170,7 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 	s := w.state(p)
 	for id, v := range values {
 		if st := s.sinks[id]; st != nil {
-			st.last = canonical(v)
+			st.last = Canonical(v)
 		}
 	}
 }
@@ -197,7 +197,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 		}
 		st := s.sinks[sink.ID]
 		st.status.Last = &Timed{v, now}
-		if !p.Ordered && st.last == canonical(v) && st.status.Pending == nil {
+		if !p.Ordered && st.last == Canonical(v) && st.status.Pending == nil {
 			continue
 		}
 		st.status.Pending = &Timed{v, now}
@@ -255,18 +255,19 @@ func (w *Devices) run(key string, q *queue, j *job) {
 }
 
 // process writes the job's sinks in order. A write that is refused, or
-// whose outcome is unknown, ends it.
+// whose outcome is unknown, ends it, and the rest are not written.
 func (w *Devices) process(q *queue, j *job) {
-	for _, sink := range j.writes {
+	for i, sink := range j.writes {
 		if j.state.ctx.Err() != nil {
 			return
 		}
 		if w.Owns != nil && !w.Owns(j.plan.ID) {
 			w.log.Debug("another replica owns the plan now; device writes dropped", "plan", j.plan.ID)
-			w.setPending(j, sink, false)
+			w.dropPending(j, j.writes[i:])
 			return
 		}
 		if !w.write(q, j, sink) {
+			w.dropPending(j, j.writes[i+1:])
 			return
 		}
 	}
@@ -368,11 +369,16 @@ func (w *Devices) sendSpan(ctx context.Context, j *job, sink plan.Sink, req *end
 	return out
 }
 
-func (w *Devices) setPending(j *job, sink plan.Sink, keep bool) {
+// dropPending clears the pending values of sinks that the job will not
+// write, unless a newer job put another value there.
+func (w *Devices) dropPending(j *job, sinks []plan.Sink) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if st := j.state.sinks[sink.ID]; st != nil && !keep {
-		st.status.Pending = nil
+	for _, sink := range sinks {
+		if st := j.state.sinks[sink.ID]; st != nil && st.status.Pending != nil &&
+			Canonical(st.status.Pending.Value) == Canonical(j.values[sink.ID]) {
+			st.status.Pending = nil
+		}
 	}
 }
 
@@ -392,7 +398,7 @@ func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value an
 	}
 	// A record of what DataLink sent to which device, with the value.
 	w.log.Info("device write", "plan", j.plan.ID, "sink", sink.ID, "endpoint", origin, "target", target.Target,
-		"node", target.Node, "topic", target.Topic, "value", short(canonical(value)), "result", out.Result,
+		"node", target.Node, "topic", target.Topic, "value", short(Canonical(value)), "result", out.Result,
 		"answer", out.Answer, "error", errText, "cause", j.cause)
 
 	w.mu.Lock()
@@ -404,18 +410,18 @@ func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value an
 	st.status.Result, st.status.ResultAt, st.status.Answer, st.status.Error = out.Result, now, out.Answer, errText
 	switch out.Result {
 	case endpoint.Written, endpoint.Sent:
-		st.last, st.failing, st.written = canonical(value), time.Time{}, &Timed{value, now}
+		st.last, st.failing, st.written = Canonical(value), time.Time{}, &Timed{value, now}
 	case endpoint.Refused:
 		// Sent again only for another value: most refusals are for good.
-		st.last = canonical(value)
+		st.last = Canonical(value)
 	default:
 		st.last = ""
 	}
 	if out.Result != endpoint.Written && out.Result != endpoint.Sent && st.failing.IsZero() {
 		st.failing = now
 	}
-	if out.Result != endpoint.Failed || j.state.ctx.Err() != nil {
-		if p := st.status.Pending; p != nil && canonical(p.Value) == canonical(value) {
+	if out.Result != endpoint.Failed {
+		if p := st.status.Pending; p != nil && Canonical(p.Value) == Canonical(value) {
 			st.status.Pending = nil
 		}
 	}
@@ -437,10 +443,8 @@ func (w *Devices) MarkLoop(p *plan.Plan, err error) {
 	s := w.state(p)
 	now := time.Now()
 	for _, st := range s.sinks {
+		// The runner keeps the plan failing until a value is no loop.
 		st.status.Result, st.status.ResultAt, st.status.Error, st.status.Answer = Loop, now, short(err.Error()), ""
-		if st.failing.IsZero() {
-			st.failing = now
-		}
 	}
 }
 
@@ -488,7 +492,7 @@ func (w *Devices) Written(p *plan.Plan, sink string) (string, time.Time, bool) {
 	if written == nil {
 		return "", time.Time{}, false
 	}
-	return canonical(written.Value), written.At, true
+	return Canonical(written.Value), written.At, true
 }
 
 // Status gives the state of the plan's device sinks, by SinkId.

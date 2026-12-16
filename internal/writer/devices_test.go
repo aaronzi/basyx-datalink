@@ -175,7 +175,7 @@ func TestDevicesOrdered(t *testing.T) {
 	// All are written in order, unchanged ones too; a refusal ends the sequence.
 	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 2.0, "c": 3.0})
 	settle(t, f, "http://device.local/a=1", "http://device.local/b=2")
-	if st := w.Status(p)["c"]; st.Result != "" {
+	if st := w.Status(p)["c"]; st.Result != "" || st.Pending != nil {
 		t.Errorf("c: %+v", st)
 	}
 }
@@ -250,7 +250,9 @@ func TestDevicesLoop(t *testing.T) {
 	if st := w.Status(p)["a"]; st.Result != Loop {
 		t.Fatalf("%+v", st)
 	}
-	if sink, _, err := w.Failure(p); sink != "a" || err == nil {
-		t.Errorf("failure %s %v", sink, err)
+	// The runner keeps the plan failing while values are loops; the writer
+	// does not, or a sink whose value does not change would stay failing.
+	if sink, _, _ := w.Failure(p); sink != "" {
+		t.Errorf("failure %s", sink)
 	}
 }

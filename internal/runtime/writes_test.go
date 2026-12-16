@@ -6,6 +6,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -113,4 +114,67 @@ func TestWritePlanFollowsEvents(t *testing.T) {
 	if len(devices.forgotten) != 1 {
 		t.Errorf("forgotten %v", devices.forgotten)
 	}
+}
+
+func TestWritePlanStartReads(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm"},
+		Sources: []plan.Source{{ID: "out", Submodel: "sm", Path: "Setpoint"}},
+		Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
+	}
+	set := func(f *fakeSources, v float64, err error) {
+		f.mu.Lock()
+		f.value, f.err = v, err
+		f.mu.Unlock()
+	}
+
+	t.Run("a failed read at the start is tried again", func(t *testing.T) {
+		sources := &fakeSources{err: errors.New("AAS server down")}
+		devices := &fakeDevices{fakeSinks: newSinks()}
+		s := NewSupervisor(sources, newSinks(), quiet)
+		s.Devices = devices
+		defer s.StopAll()
+		s.Apply(context.Background(), []plan.Plan{p})
+		waitFor(t, "the first read", func() bool { return sources.readCount() == 1 })
+		set(sources, 5, nil)
+		waitFor(t, "priming after the retry", func() bool { primed, _, _ := devices.counts(); return primed == 1 })
+		set(sources, 6, nil)
+		s.Trigger("sm", "e1")
+		waitFor(t, "the write", func() bool { return devices.get("out") == 6.0 })
+	})
+
+	t.Run("a value after an empty one is a change", func(t *testing.T) {
+		sources := &fakeEmpty{fakeSources: &fakeSources{}}
+		devices := &fakeDevices{fakeSinks: newSinks()}
+		s := NewSupervisor(sources, newSinks(), quiet)
+		s.Devices = devices
+		defer s.StopAll()
+		s.Apply(context.Background(), []plan.Plan{p})
+		waitFor(t, "the first read", func() bool { return sources.readCount() == 1 })
+		sources.mu.Lock()
+		sources.full = true
+		sources.mu.Unlock()
+		set(sources.fakeSources, 5, nil)
+		s.Trigger("sm", "e1")
+		waitFor(t, "the write", func() bool { return devices.get("out") == 5.0 })
+		if primed, _, _ := devices.counts(); primed != 0 {
+			t.Errorf("primed %d times", primed)
+		}
+	})
+}
+
+// fakeEmpty reads no value until full.
+type fakeEmpty struct {
+	*fakeSources
+	full bool
+}
+
+func (f *fakeEmpty) Read(ctx context.Context, src plan.Source) (any, error) {
+	v, err := f.fakeSources.Read(ctx, src)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.full {
+		return nil, nil
+	}
+	return v, err
 }

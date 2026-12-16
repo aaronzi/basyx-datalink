@@ -133,6 +133,7 @@ type Runner struct {
 	wrote   func(submodel, path string, value any) (planID string, ok bool)
 	dirty   map[string]string
 	reading bool
+	retry   time.Duration // before the next read of a submodel whose read failed
 }
 
 // Status is the state of a plan, for the admin API.
@@ -253,6 +254,7 @@ func (r *Runner) readAAS(ctx context.Context) {
 			return
 		}
 		r.mu.Unlock()
+		failed := map[string]string{}
 		for _, src := range r.plan.Sources {
 			cause, ok := dirty[src.Submodel]
 			if src.Device != nil || !ok {
@@ -264,8 +266,28 @@ func (r *Runner) readAAS(ctx context.Context) {
 			if ctx.Err() != nil {
 				continue
 			}
+			if err != nil {
+				failed[src.Submodel] = cause
+			}
 			r.send(update{source: src.ID, value: v, err: err, cause: cause})
 		}
+		// A failed read is tried again, from 1s doubling up to 30s, so
+		// that a change is not left until the next event.
+		r.mu.Lock()
+		if len(failed) == 0 {
+			r.retry = 0
+		} else {
+			r.retry = min(30*time.Second, max(time.Second, 2*r.retry))
+			wait := r.retry
+			time.AfterFunc(wait, func() {
+				for sm, cause := range failed {
+					if ctx.Err() == nil {
+						r.trigger(ctx, sm, cause)
+					}
+				}
+			})
+		}
+		r.mu.Unlock()
 	}
 }
 
@@ -350,15 +372,21 @@ func (r *Runner) run(ctx context.Context) {
 		var causes []string
 		r.mu.Lock()
 		for _, u := range r.latest {
-			if writes && u.err == nil && u.value != nil {
+			// A read without a value counts as seen: the value that comes
+			// next is a change.
+			if writes && u.err == nil {
 				old, had := values[u.source]
 				switch {
 				case !seen[u.source]:
-					first = append(first, u.source)
-				case !had || canonical(old) != canonical(u.value):
+					if u.value != nil {
+						first = append(first, u.source)
+					}
+				case u.value != nil && (!had || writer.Canonical(old) != writer.Canonical(u.value)):
 					changed = append(changed, u.source)
 				}
 				seen[u.source] = true
+			}
+			if writes && u.err == nil && u.value != nil {
 				if err := r.loopCheck(u); err != nil {
 					loop = err
 				}
@@ -557,15 +585,6 @@ func (r *Runner) prime(ctx context.Context, values map[string]any) error {
 	}
 	r.devices.Prime(&r.plan, writes)
 	return nil
-}
-
-// canonical gives a value's form for comparing it with the last one.
-func canonical(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Sprint(v)
-	}
-	return string(b)
 }
 
 // transformError is an error of the transformation, such as an error it
