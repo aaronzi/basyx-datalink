@@ -8,7 +8,7 @@ require (
 	github.com/eclipse-aascw/aas-client3.2-golang v1.0.0-rc.2
 	github.com/eclipse-aascw/aas-core3.2-golang v1.0.0-rc.1
 	github.com/eclipse/paho.golang v0.24.0
-	github.com/go-jose/go-jose/v4 v4.1.8
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/gopcua/opcua v0.9.4
 	github.com/moby/moby/api v1.56.1
 	github.com/prometheus/client_golang v1.25.0
