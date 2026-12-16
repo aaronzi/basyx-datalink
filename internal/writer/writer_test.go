@@ -191,6 +191,23 @@ func TestForgetDuringWrite(t *testing.T) {
 	}
 }
 
+// TestCancelledWrite: a stopping plan's context is cancelled before it is
+// forgotten, so what it writes then is not queued.
+func TestCancelledWrite(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	run(t, w)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	one := *p
+	one.Sinks = []plan.Sink{sink}
+	if err := w.Write(ctx, &one, map[string]any{sink.ID: 1.0}); err == nil {
+		t.Error("a cancelled write was accepted")
+	}
+	_ = write(w, &plan.Plan{ID: "urn:aimc#1", Fingerprint: "other"}, other, 2.0)
+	eventually(t, r, "urn:other=2")
+}
+
 func run(t *testing.T, w *Writer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

@@ -179,11 +179,11 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 	return r
 }
 
-// Stop stops the runner and waits for it.
+// Stop stops the runner and waits for it. The supervisor makes the sinks
+// forget the plan.
 func (r *Runner) Stop() {
 	r.cancel()
 	<-r.done
-	r.sinks.Forget(&r.plan)
 }
 
 // send keeps the newest update per source and wakes the runner.
@@ -518,11 +518,13 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 	// Stopping waits for the sources to unsubscribe, which can take
 	// seconds per device, so the status stays readable meanwhile, with
 	// the stopping plans in their last state. Plans stop before their
-	// successors start. All are cancelled first, so none keeps running
-	// while another unsubscribes, such as after another replica took them.
+	// successors start. All are cancelled and their queued writes dropped
+	// first, so none keeps writing while another unsubscribes, such as
+	// after another replica took them.
 	s.mu.Unlock()
 	for _, r := range stop {
 		r.cancel()
+		s.sinks.Forget(&r.plan)
 	}
 	for _, r := range stop {
 		r.Stop()

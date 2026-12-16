@@ -98,6 +98,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 // Write queues the values of the plan's sinks, keyed by SinkId, replacing
 // values still pending for them. If a value does not fit its sink, it queues
 // none and returns an error, so an evaluation is written whole or not at all.
+// With ctx done, as for a stopping plan, it queues nothing.
 func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any) error {
 	span := trace.SpanContextFromContext(ctx)
 	var items []*item
@@ -119,6 +120,11 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// Under the lock: a plan is cancelled before it is forgotten, so nothing
+	// it writes after Forget stays queued.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for _, it := range items {
 		k := key{p.Fingerprint, it.sink.ID}
 		_, pending := w.pending[k]

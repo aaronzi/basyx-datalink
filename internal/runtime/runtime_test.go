@@ -576,11 +576,12 @@ func TestStatusWhileStopping(t *testing.T) {
 	}
 }
 
-// TestPlansStopTogether: every stopping plan is cancelled before Apply
-// waits for any, so one that is slow to unsubscribe holds up no other.
+// TestPlansStopTogether: every stopping plan is cancelled and forgotten
+// before Apply waits for any, so one that is slow to unsubscribe holds up
+// no other.
 func TestPlansStopTogether(t *testing.T) {
-	sources := &fakeSources{unsubscribe: make(chan struct{})}
-	s := NewSupervisor(sources, newSinks(), quiet)
+	sources, sinks := &fakeSources{unsubscribe: make(chan struct{})}, newSinks()
+	s := NewSupervisor(sources, sinks, quiet)
 	var plans []plan.Plan
 	for _, fp := range []string{"a", "b"} {
 		plans = append(plans, plan.Plan{ID: "aimc#" + fp, Fingerprint: fp, Script: compile(t, `function aimc_main(s) return { out = s.x } end`),
@@ -599,6 +600,12 @@ func TestPlansStopTogether(t *testing.T) {
 		defer sources.mu.Unlock()
 		return sources.unsubscribing == 2
 	})
+	sinks.mu.Lock()
+	forgotten := slices.Sorted(slices.Values(sinks.forgotten))
+	sinks.mu.Unlock()
+	if !slices.Equal(forgotten, []string{"a", "b"}) {
+		t.Errorf("forgotten while stopping: %v", forgotten)
+	}
 	close(sources.unsubscribe)
 	<-done
 }
