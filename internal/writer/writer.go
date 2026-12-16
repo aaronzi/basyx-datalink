@@ -62,6 +62,8 @@ type Writer struct {
 	failed   map[key]failure   // since the last success, for the status
 	refused  map[key]time.Time // when the server refused the last value
 	retry    time.Duration     // after which a refused value is sent again
+	recheck  time.Duration     // after which held-back values are checked again
+	waiting  bool              // a recheck is due
 	wake     chan struct{}
 }
 
@@ -90,6 +92,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 		failed:   map[key]failure{},
 		refused:  map[key]time.Time{},
 		retry:    30 * time.Second,
+		recheck:  time.Second,
 		wake:     make(chan struct{}, 1),
 	}
 	w.patch = func(ctx context.Context, sink plan.Sink, p types.IProperty) error {
@@ -247,8 +250,14 @@ func (w *Writer) next() (key, *item) {
 		}
 	}
 	w.order = kept
-	if skipped && next == nil {
-		time.AfterFunc(time.Second, w.signal)
+	if skipped && next == nil && !w.waiting {
+		w.waiting = true
+		time.AfterFunc(w.recheck, func() {
+			w.mu.Lock()
+			w.waiting = false
+			w.mu.Unlock()
+			w.signal()
+		})
 	}
 	return found, next
 }

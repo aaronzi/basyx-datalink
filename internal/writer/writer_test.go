@@ -69,6 +69,7 @@ func newWriter(r *recorder) *Writer {
 	w := New(aasclient.Repository{}, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w.patch = r.patch
 	w.backoff = 10 * time.Millisecond
+	w.recheck = 10 * time.Millisecond
 	return w
 }
 
@@ -227,6 +228,27 @@ func TestOwnedPlansOnly(t *testing.T) {
 	eventually(t, r, "urn:other=2", "urn:other=4")
 	moved.Store(false) // back before its plan stopped
 	eventually(t, r, "urn:other=2", "urn:other=4", "3")
+}
+
+// TestOneRecheck: held-back values are checked once per recheck, however
+// often their plan writes.
+func TestOneRecheck(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	w.recheck = 20 * time.Millisecond
+	var checks atomic.Int64
+	w.Owns = func(string) bool { checks.Add(1); return false }
+	run(t, w)
+	for v := range 50 {
+		_ = write(w, p, sink, float64(v))
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	checks.Store(0)
+	time.Sleep(200 * time.Millisecond)
+	if n := checks.Load(); n > 15 {
+		t.Errorf("%d checks in 200ms", n)
+	}
 }
 
 func run(t *testing.T, w *Writer) {
