@@ -66,7 +66,8 @@ Goals after the MVP:
 * Writing from the AAS back to the asset: AAS to HTTP, MQTT and the other
   bindings, with AID properties and actions as sinks. #1 lists this as a
   non-goal. It needs its own design for which values may be written, by
-  whom, and how a write that the device refuses is reported.
+  whom, and how a write that the device refuses is reported. That design
+  is proposed in [Writing to Assets](writing-to-assets.md).
 
 Non-goals (in line with #1):
 
