@@ -10,7 +10,7 @@ require (
 	github.com/eclipse/paho.golang v0.24.0
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/gopcua/opcua v0.9.4
-	github.com/moby/moby/api v1.56.1
+	github.com/moby/moby/api v1.57.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/twmb/franz-go v1.22.4
