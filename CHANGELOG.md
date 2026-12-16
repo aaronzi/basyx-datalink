@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-16)
 
 * Replicas can share the AIMCs: with `replicas.lease: kubernetes`, each
   replica holds a Kubernetes Lease in its namespace and runs the AIMCs it

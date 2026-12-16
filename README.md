@@ -23,7 +23,7 @@ and edits graphically. DataLink has no UI of its own.
 
 ## Status
 
-DataLink is in milestone 3 of the [design](docs/design.md). It finds the
+DataLink is in milestone 4 of the [design](docs/design.md). It finds the
 AIMC submodels in one submodel repository or through the AAS and submodel
 registries, runs mappings with HTTP, MQTT,
 Modbus TCP and OPC UA device sources, AAS sources and Lua transformations,
