@@ -65,9 +65,10 @@ Goals after the MVP:
 
 * Writing from the AAS back to the asset: AAS to HTTP, MQTT and the other
   bindings, with AID properties and actions as sinks. #1 lists this as a
-  non-goal. It needs its own design for which values may be written, by
-  whom, and how a write that the device refuses is reported. That design
-  is proposed in [Writing to Assets](writing-to-assets.md).
+  non-goal. [Writing to Assets](writing-to-assets.md) is its design: which
+  values may be written, by whom, and how a write that the device refuses
+  is reported. Property sinks are implemented; actions wait for an AID
+  version that defines them.
 
 Non-goals (in line with #1):
 
@@ -191,6 +192,16 @@ credentials:
     username: { env: PM200_USER }
     password: { file: /run/secrets/pm200-password }   # such as a mounted Kubernetes secret
     # password: { vault: { path: datalink/pm-200, key: password } }   # from vault below
+
+devices:
+  writes:           # off until allow names an AID interface; see writing-to-assets.md
+    maxPerSecond: 10   # per device endpoint
+    allow:
+      - aid: urn:example:sm:pm-200:aid
+        interface: InterfaceModbus
+        origin: modbus+tcp://pm-200.plant.example.com:502
+        properties: [setpoint]                    # all of the interface if left out
+        from: [urn:example:sm:pm-200:setpoints]   # submodels that may drive them
 
 vault:               # for secrets with a vault reference
   address: https://vault.example.com:8200

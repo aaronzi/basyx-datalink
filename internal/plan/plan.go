@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // Package plan compiles the mapping configurations of an AIMC submodel into
-// plans: every reference resolved, the device sources read from their AID,
-// the transformation compiled, and a fingerprint over all of it.
+// plans: every reference resolved, the device sources and sinks read from
+// their AID, the transformation compiled, and a fingerprint over all of it.
 package plan
 
 import (
@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/jsonization"
@@ -23,6 +24,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
+	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
 // Options are DataLink's settings that a plan depends on.
@@ -30,6 +32,22 @@ type Options struct {
 	DefaultPolling time.Duration
 	MinimumPolling time.Duration
 	Lua            luasandbox.Limits
+	// Writes allow writes to AID interfaces (devices.writes.allow); without
+	// an entry, a mapping can not write to the interface.
+	Writes []WriteAllow
+	// Events tells whether an event source is configured, which the AAS
+	// sources of a mapping that writes to devices need.
+	Events bool
+}
+
+// WriteAllow allows writes to the properties of one AID interface at one
+// origin, from the elements of the submodels in From.
+type WriteAllow struct {
+	AID        string   `yaml:"aid"`
+	Interface  string   `yaml:"interface"`
+	Origin     string   `yaml:"origin"`
+	Properties []string `yaml:"properties"` // by idShort; all of the interface if empty
+	From       []string `yaml:"from"`       // the submodels whose elements may be sources
 }
 
 // Plan is one compiled mapping configuration.
@@ -50,6 +68,17 @@ type Plan struct {
 	// most often DataLink's own write. A change in place, such as a deleted
 	// or renamed element or a new value type, waits for the resync.
 	Uses []string
+	// Follows are the submodels of the AAS sources of a plan that writes to
+	// devices, whose update events make the plan read those sources.
+	Follows []string
+	// Ordered writes the device sinks of an evaluation in their order.
+	Ordered bool
+}
+
+// Writes tells whether the plan writes to devices. A plan's sinks are all
+// device sinks or all AAS sinks.
+func (p *Plan) Writes() bool {
+	return len(p.Sinks) > 0 && p.Sinks[0].Device != nil
 }
 
 // Source is a resolved source.
@@ -60,15 +89,18 @@ type Source struct {
 	Path     string
 	Interval time.Duration // 0 for a pushed source
 	Sampling time.Duration // how often the server samples a pushed OPC UA source
+	Node     string        // the submodel ID and path of the element, for the loop check
 }
 
-// Sink is a resolved sink, a Property.
+// Sink is a resolved sink: a Property of a submodel, or an AID property
+// definition, a device sink.
 type Sink struct {
 	ID        string
-	Submodel  string
+	Submodel  string // of the element, or of the AID for a device sink
 	Path      string
 	IDShort   string
-	ValueType types.DataTypeDefXSD
+	ValueType types.DataTypeDefXSD // of an AAS sink
+	Device    *aid.Property        // nil for an AAS sink
 }
 
 // Getter reads a submodel by its ID.
@@ -83,18 +115,70 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 		return nil, err
 	}
 	plans := make([]Plan, 0, len(mappings))
-	seen := map[string]int{}
+	var inputs [][]any
 	for _, m := range mappings {
-		p, inputs := compile(submodel.ID(), m, get, options)
-		p.Fingerprint = fingerprint(submodel.ID(), inputs)
+		p, in := compile(submodel.ID(), m, get, options)
+		plans, inputs = append(plans, p), append(inputs, in)
+	}
+	checkCycles(plans)
+	seen := map[string]int{}
+	for i := range plans {
+		p := &plans[i]
+		p.Fingerprint = fingerprint(submodel.ID(), append(inputs[i], p.Findings))
 		// Two identical mappings in one AIMC are two plans.
 		seen[p.Fingerprint]++
 		if n := seen[p.Fingerprint]; n > 1 {
 			p.Fingerprint = fmt.Sprintf("%s-%d", p.Fingerprint, n)
 		}
-		plans = append(plans, p)
 	}
 	return plans, nil
+}
+
+// checkCycles makes a plan that writes to devices invalid if it is part of
+// a cycle of the AIMC's mappings: each links each of its sources to each of
+// its sinks, by element. All plans of an AIMC run on one replica, so the
+// check needs no other AIMC.
+func checkCycles(plans []Plan) {
+	next := map[string][]string{}
+	for _, p := range plans {
+		for _, src := range p.Sources {
+			for _, sink := range p.Sinks {
+				next[src.Node] = append(next[src.Node], sink.Submodel+"/"+sink.Path)
+			}
+		}
+	}
+	reaches := func(from, to string) bool {
+		seen, todo := map[string]bool{from: true}, []string{from}
+		for len(todo) > 0 {
+			n := todo[len(todo)-1]
+			todo = todo[:len(todo)-1]
+			if n == to {
+				return true
+			}
+			for _, m := range next[n] {
+				if !seen[m] {
+					seen[m] = true
+					todo = append(todo, m)
+				}
+			}
+		}
+		return false
+	}
+	for i := range plans {
+		p := &plans[i]
+		if !p.Writes() {
+			continue
+		}
+	edges:
+		for _, src := range p.Sources {
+			for _, sink := range p.Sinks {
+				if reaches(sink.Submodel+"/"+sink.Path, src.Node) {
+					p.Findings = append(p.Findings, fmt.Sprintf("sink %q leads back to source %q through the mappings of the AIMC, a loop", sink.ID, src.ID))
+					break edges
+				}
+			}
+		}
+	}
 }
 
 func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, []any) {
@@ -145,6 +229,27 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 			reads(target.SubmodelID)
 			continue
 		}
+		device, isDevice, err := aid.SinkAt(sm, target)
+		switch {
+		case err != nil:
+			fail("sink %q: %v", s.ID, err)
+			reads(target.SubmodelID)
+			continue
+		case isDevice:
+			reads(target.SubmodelID)
+			if err := checkDeviceSink(device); err != nil {
+				fail("sink %q: %v", s.ID, err)
+				continue
+			}
+			inputs = append(inputs, device.Binding, jsonable(device.Endpoint), jsonable(device.Definition))
+			p.Sinks = append(p.Sinks, Sink{ID: s.ID, Submodel: target.SubmodelID, Path: target.Path(),
+				IDShort: aasutil.IDShort(device.Definition), Device: device})
+			continue
+		case aid.InActions(sm, target):
+			fail("sink %q: AID 1.2 defines no actions, so an action can not be a sink yet", s.ID)
+			reads(target.SubmodelID)
+			continue
+		}
 		element, _, err := target.Resolve(sm)
 		if err != nil {
 			fail("sink %q: %v", s.ID, err)
@@ -166,6 +271,19 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		})
 	}
 
+	devices := 0
+	for _, s := range p.Sinks {
+		if s.Device != nil {
+			devices++
+		}
+	}
+	switch {
+	case devices > 0 && devices < len(p.Sinks):
+		fail("the sinks of a mapping are all AID properties or all AAS elements; one that writes to both is two mappings")
+	case devices > 0:
+		checkWrites(&p, m, options, fail)
+	}
+
 	if m.Lua != "" {
 		script, err := luasandbox.Compile(m.Lua, options.Lua)
 		if err != nil {
@@ -174,6 +292,107 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		p.Script = script
 	}
 	return p, inputs
+}
+
+// checkDeviceSink checks what a device sink can be.
+func checkDeviceSink(d *aid.Property) error {
+	if err := checkSecurity(d); err != nil {
+		return err
+	}
+	switch {
+	case len(d.Keys) > 0:
+		return errors.New("only a top-level property can be written")
+	case d.Type != "boolean" && d.Type != "integer" && d.Type != "number" && d.Type != "string":
+		return fmt.Errorf("a property of type %q can not be written; it must be boolean, integer, number or string", d.Type)
+	case d.Const != "":
+		return errors.New("a property with const can not be written")
+	case d.Binding != aid.BindingHTTP && d.Binding != aid.BindingMQTT && d.Binding != aid.BindingModbus && d.Binding != aid.BindingOPCUA:
+		return fmt.Errorf("the %s binding is not supported yet", d.Binding)
+	}
+	return nil
+}
+
+// checkWrites checks a plan that writes to devices against the operator's
+// allowance and the event source.
+func checkWrites(p *Plan, m aimc.Mapping, options Options, fail func(string, ...any)) {
+	p.Ordered = m.Ordered
+	for _, sink := range p.Sinks {
+		d := sink.Device
+		var allow *WriteAllow
+		for i, a := range options.Writes {
+			if a.AID == d.AIDSubmodelID && a.Interface == d.Interface {
+				allow = &options.Writes[i]
+				if WriteOrigin(a.Origin) == DeviceOrigin(d) {
+					break
+				}
+			}
+		}
+		switch {
+		case allow == nil:
+			fail("sink %q: devices.writes.allow does not allow writes to interface %s of AID %s", sink.ID, d.Interface, d.AIDSubmodelID)
+			continue
+		case WriteOrigin(allow.Origin) != DeviceOrigin(d):
+			fail("sink %q: devices.writes.allow allows writes to interface %s at %s, not at %s", sink.ID, d.Interface, allow.Origin, DeviceOrigin(d))
+			continue
+		case len(allow.Properties) > 0 && !slices.Contains(allow.Properties, sink.IDShort):
+			fail("sink %q: devices.writes.allow does not list property %s of interface %s", sink.ID, sink.IDShort, d.Interface)
+			continue
+		}
+		for _, src := range p.Sources {
+			sm := src.Submodel
+			if src.Device != nil {
+				sm = src.Device.AIDSubmodelID
+			}
+			if !slices.Contains(allow.From, sm) {
+				fail("source %q: devices.writes.allow does not list submodel %s in from for interface %s", src.ID, sm, d.Interface)
+			}
+		}
+	}
+	for _, src := range p.Sources {
+		if src.Device == nil {
+			if !options.Events {
+				fail("source %q: an AAS source of a mapping that writes to devices follows events, and events.source is none", src.ID)
+				break
+			}
+			if !slices.Contains(p.Follows, src.Submodel) {
+				p.Follows = append(p.Follows, src.Submodel)
+			}
+		}
+	}
+	if !p.Ordered {
+		for i, a := range p.Sinks {
+			for _, b := range p.Sinks[i+1:] {
+				if a.Submodel == b.Submodel && a.Path == b.Path {
+					fail("sinks %q and %q write the same property, which needs orderRelevant on the Sinks list", a.ID, b.ID)
+				}
+			}
+		}
+	}
+}
+
+// DeviceOrigin gives the origin a device sink writes to.
+func DeviceOrigin(d *aid.Property) string {
+	switch {
+	case d.Modbus != nil:
+		return WriteOrigin("modbus+tcp://" + d.Modbus.Host)
+	case d.OPCUA != nil:
+		return WriteOrigin(d.OPCUA.Endpoint)
+	case d.Binding == aid.BindingMQTT:
+		return WriteOrigin(d.Base)
+	}
+	return WriteOrigin(d.Href)
+}
+
+// WriteOrigin gives the origin of devices.writes.allow: tcp:// is MQTT and
+// modbus:// Modbus TCP, as in AIDs.
+func WriteOrigin(raw string) string {
+	o := secrets.Origin(raw)
+	for from, to := range map[string]string{"tcp://": "mqtt://", "modbus://": "modbus+tcp://"} {
+		if rest, ok := strings.CutPrefix(o, from); ok {
+			return to + rest
+		}
+	}
+	return o
 }
 
 // CompileOne compiles a mapping configuration that is not stored, such as
@@ -226,7 +445,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 	}
 	interval = max(interval, options.MinimumPolling)
 
-	src := Source{ID: id}
+	src := Source{ID: id, Node: target.SubmodelID + "/" + target.Path()}
 	switch {
 	case !isDevice:
 		if _, _, err := target.Resolve(sm); err != nil {

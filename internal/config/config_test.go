@@ -396,3 +396,44 @@ credentials:
 		t.Errorf("defaults %q %+v", c.Vault.Mount, k)
 	}
 }
+
+func TestDeviceWrites(t *testing.T) {
+	load := func(yaml string) (*Config, error) {
+		path := filepath.Join(t.TempDir(), "datalink.yaml")
+		if err := os.WriteFile(path, []byte("aas:\n  submodelRepository: http://repo\n"+yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	c, err := load("")
+	if err != nil || c.Devices.Writes.MaxPerSecond != 10 || len(c.Devices.Writes.Allow) != 0 {
+		t.Fatalf("defaults: %+v %v", c.Devices, err)
+	}
+	c, err = load(`devices:
+  writes:
+    maxPerSecond: 2
+    allow:
+      - aid: urn:aid
+        interface: InterfaceMQTT
+        origin: tcp://broker.local:1883
+        properties: [setpoint]
+        from: [urn:operational]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Devices.Writes.Allow; c.Devices.Writes.MaxPerSecond != 2 || len(a) != 1 || a[0].Interface != "InterfaceMQTT" || a[0].Properties[0] != "setpoint" || a[0].From[0] != "urn:operational" {
+		t.Fatalf("%+v", c.Devices)
+	}
+	for _, bad := range []string{
+		"devices:\n  writes:\n    maxPerSecond: 0\n",
+		"devices:\n  writes:\n    allow:\n      - aid: urn:aid\n        interface: I\n        origin: http://h\n",
+		"devices:\n  writes:\n    allow:\n      - aid: urn:aid\n        interface: I\n        origin: http://h/path\n        from: [x]\n",
+		"devices:\n  writes:\n    allow:\n      - aid: urn:aid\n        interface: I\n        origin: ftp://h\n        from: [x]\n",
+		"devices:\n  writes:\n    allow:\n      - aid: urn:aid\n        interface: I\n        origin: http://u:p@h\n        from: [x]\n",
+	} {
+		if _, err := load(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

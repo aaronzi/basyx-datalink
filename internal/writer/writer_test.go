@@ -469,3 +469,25 @@ func TestLexical(t *testing.T) {
 		}
 	}
 }
+
+func TestWroteTo(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	_ = write(w, p, sink, 3.0)
+	eventually(t, r, "3")
+	for _, v := range []any{3.0, "3"} {
+		if id, ok := w.WroteTo("urn:sm", "Power.Total", v); !ok || id != "urn:aimc#0" {
+			t.Errorf("%v: %s %v", v, id, ok)
+		}
+	}
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 4.0); ok {
+		t.Error("4 was not written")
+	}
+	w.Forget(p)
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); ok {
+		t.Error("kept after Forget")
+	}
+}

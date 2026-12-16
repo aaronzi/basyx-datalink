@@ -4,7 +4,8 @@
 
 // Package aid reads the property definitions of an Asset Interfaces
 // Description (IDTA 02017) 1.2: the binding, the endpoint, the form and the
-// security of a property that a mapping uses as a source.
+// security of a property that a mapping uses as a source or, as a BaSyx
+// extension, as a sink.
 package aid
 
 import (
@@ -61,12 +62,19 @@ type Property struct {
 	Method      string // htv_methodName, for HTTP
 	ContentType string // of the form, else of the endpoint
 	QoS         byte   // mqv_qos, for MQTT
+	Retain      bool   // mqv_retain, for MQTT writes
 	Modbus      *Modbus
 	OPCUA       *OPCUA
 
 	Type       string   // the JSON schema type: number, integer, boolean, string, object, array
 	Observable bool     // the top-level property's observable, which OPC UA subscribes to
 	Keys       []string // keys of a nested property inside the value of its top-level property
+
+	// Const, Min, Max and Enum restrict the values of a property that is
+	// written: const, min_max and enum, as lexical values; "" if not set.
+	Const    string
+	Min, Max string
+	Enum     []string
 
 	// Security gives the names of the security schemes that apply, the
 	// form's if it names any, else the endpoint's, with their scheme (nosec,
@@ -82,10 +90,33 @@ type Property struct {
 	Definition types.ISubmodelElement
 }
 
-// PropertyAt reads the property definition the target points to. It gives
-// ok false if the target is not an AID property definition, and an error if
-// it is one but can not be used.
+// PropertyAt reads the property definition the target points to, to be
+// read. It gives ok false if the target is not an AID property definition,
+// and an error if it is one but can not be read.
 func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, ok bool, err error) {
+	return propertyAt(submodel, target, false)
+}
+
+// SinkAt reads the property definition the target points to, to be
+// written: its form must write. It gives ok false if the target is not an
+// AID property definition, and an error if it is one but can not be
+// written.
+func SinkAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, ok bool, err error) {
+	return propertyAt(submodel, target, true)
+}
+
+// InActions tells whether the target is inside the actions of an AID
+// interface, which AID 1.2 does not define.
+func InActions(submodel types.ISubmodel, target aasutil.Target) bool {
+	if !IsAID(submodel) {
+		return false
+	}
+	_, ancestors, err := target.Resolve(submodel)
+	return err == nil && len(ancestors) >= 3 && aasutil.SemanticID(ancestors[0]) == interfaceID &&
+		isNamed(ancestors[1], interactionID, "InteractionMetadata") && aasutil.IDShort(ancestors[2]) == "actions"
+}
+
+func propertyAt(submodel types.ISubmodel, target aasutil.Target, write bool) (p *Property, ok bool, err error) {
 	if !IsAID(submodel) {
 		return nil, false, nil
 	}
@@ -146,6 +177,9 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		Type:          aasutil.PropertyValue(aasutil.Children(element), "", "type"),
 		Observable:    xsTrue(aasutil.PropertyValue(topChildren, "", "observable")),
 		Keys:          keys,
+		Retain:        xsTrue(aasutil.PropertyValue(form, "", "mqv_retain")),
+		Const:         aasutil.PropertyValue(aasutil.Children(element), "", "const"),
+		Enum:          enumOf(aasutil.Child(aasutil.Children(element), "", "enum")),
 		Endpoint:      endpoint,
 		Definition:    top,
 	}
@@ -154,6 +188,9 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 	}
 	if p.ContentType == "" {
 		p.ContentType = aasutil.PropertyValue(em, "", "contentType")
+	}
+	if r, ok := aasutil.Child(aasutil.Children(element), "", "min_max").(types.IRange); ok {
+		p.Min, p.Max = deref(r.Min()), deref(r.Max())
 	}
 	if p.Method == "" {
 		p.Method = "GET"
@@ -173,11 +210,11 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 		if len(aasutil.Children(aasutil.Child(form, "", "htv_headers"))) > 0 {
 			return nil, true, fmt.Errorf("htv_headers is not supported yet")
 		}
-		err = p.resolveHTTP()
+		err = p.resolveHTTP(write)
 	case BindingMQTT:
-		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"))
+		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"), write)
 	case BindingModbus:
-		err = p.resolveModbus(em, form)
+		err = p.resolveModbus(em, form, write)
 	case BindingOPCUA:
 		err = p.resolveOPCUA()
 	}
@@ -188,11 +225,14 @@ func PropertyAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, o
 }
 
 // resolveHTTP resolves the href against the base. The href must stay at the
-// base's origin, since the endpoint's credential is bound to that origin, and
-// reading a property is a GET.
-func (p *Property) resolveHTTP() error {
-	if p.Method != "GET" {
+// base's origin, since the endpoint's credential is bound to that origin.
+// Reading a property is a GET, writing it a PUT, POST or PATCH.
+func (p *Property) resolveHTTP(write bool) error {
+	switch {
+	case !write && p.Method != "GET":
 		return fmt.Errorf("htv_methodName %s: a property is read with GET", p.Method)
+	case write && p.Method != "PUT" && p.Method != "POST" && p.Method != "PATCH":
+		return fmt.Errorf("htv_methodName %s: a property is written with PUT, POST or PATCH", p.Method)
 	}
 	if p.Href == "" { // it would resolve to the base itself
 		return fmt.Errorf("the form has no href")
@@ -215,9 +255,12 @@ func (p *Property) resolveHTTP() error {
 
 // resolveMQTT reads the topic from the href. An absolute href must name the
 // base's broker. Wildcards are refused: values are delivered by exact topic.
-func (p *Property) resolveMQTT(controlPacket string) error {
-	if controlPacket != "" && controlPacket != "subscribe" {
+func (p *Property) resolveMQTT(controlPacket string, write bool) error {
+	switch {
+	case !write && controlPacket != "" && controlPacket != "subscribe":
 		return fmt.Errorf("mqv_controlPacket %s: a property is read with subscribe", controlPacket)
+	case write && controlPacket != "publish":
+		return fmt.Errorf("mqv_controlPacket %q: a property is written with publish", controlPacket)
 	}
 	topic, err := MQTTTopic(p.Base, p.Href)
 	if err != nil {
@@ -360,6 +403,24 @@ func InterfaceAt(submodel types.ISubmodel, target aasutil.Target) (p *Property, 
 		return nil, true, fmt.Errorf("interfaces with the %s binding can not be browsed", p.Binding)
 	}
 	return p, true, nil
+}
+
+// enumOf gives the values of an enum, a list or collection of Properties.
+func enumOf(e types.ISubmodelElement) []string {
+	var values []string
+	for _, c := range aasutil.Children(e) {
+		if p, ok := c.(types.IProperty); ok && p.Value() != nil {
+			values = append(values, *p.Value())
+		}
+	}
+	return values
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func isNamed(e types.ISubmodelElement, semanticID, idShort string) bool {

@@ -6,8 +6,11 @@ SPDX-License-Identifier: MIT
 
 # Writing to Assets
 
-Status: proposal, with the decisions of the maintainer (see
-[Decisions](#decisions)). Nothing here is implemented.
+Status: implemented, except actions (step 6 of the
+[order of work](#order-of-work)), with the decisions of the maintainer
+(see [Decisions](#decisions)). The integration tests cover Modbus writes
+with the feed; the other bindings are tested against the simulators, and
+the failover test has no write plan yet.
 
 DataLink 0.1.0 maps in one direction: from the asset, or from the AAS, to
 an AAS element. The compiler refuses a sink that is not a Property in a
@@ -452,8 +455,8 @@ open question of #1.
   `from`), `events.source: none` with and without AAS sources, and the
   cycle check within one AIMC, including a mapping that reads and writes
   one register.
-  The PM-200 demo in `testdata/` gets a setpoints submodel and a write
-  mapping, mirrored in Studio's fixture.
+  The tests turn mappings of the PM-200 demo in `testdata/` into write
+  mappings.
 * Encoding tests: for every `modv_type`, byte and word order, encoding
   and then decoding with the existing decoder gives the value back; OPC
   UA conversions to each data type with their ranges; `min_max` and
@@ -505,13 +508,10 @@ The maintainer settled the questions of the first draft on 2026-12-16:
 * OPC UA writes over a channel without security are allowed, with a
   warning in DataLink's log and in Studio.
 * The log records the value of each device write.
-* Sinks can be written in order.
+* Sinks can be written in order, with `orderRelevant` of the Sinks list
+  (2026-12-17). A tool that checks AIMC instances against IDTA 02027 may
+  flag it, since the template sets it to false.
 
 ## Open Questions
 
-* Ordered writes use `orderRelevant` of the Sinks list, which the
-  template sets to false. A tool that checks AIMC instances against IDTA
-  02027 may flag it. A qualifier on the Sinks list leaves the template's
-  attributes alone but adds an element the template does not have. Which
-  one do we take?
 * Writing a status to the AAS stays the open question of #1.

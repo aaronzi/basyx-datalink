@@ -10,14 +10,16 @@ import (
 	"crypto/x509"
 	"net"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/eclipse/paho.golang/packets"
 )
 
-// Broker serves one client at a time: it accepts every subscription except
-// to the refused topic, and publishes what the test sends.
+// Broker serves one client at a time: it accepts every subscription and
+// publication except to the refused topic, records the publications, and
+// publishes what the test sends.
 type Broker struct {
 	Addr       string      // host:port
 	Subscribed chan string // each subscribed topic, if there is room
@@ -30,6 +32,21 @@ type Broker struct {
 	qos        map[string]byte
 	password   string // if set, CONNECTs with another one are refused
 	username   string // likewise
+	published  []Message
+}
+
+// Message is a publication of the client.
+type Message struct {
+	Topic, Payload, ContentType string
+	QoS                         byte
+	Retain                      bool
+}
+
+// Published gives the publications the broker took, in order.
+func (b *Broker) Published() []Message {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.published)
 }
 
 // New starts a broker until the test ends.
@@ -197,6 +214,33 @@ func (b *Broker) serve(conn net.Conn) {
 			ack := packets.NewControlPacket(packets.UNSUBACK)
 			ack.Content.(*packets.Unsuback).PacketID = p.PacketID
 			ack.Content.(*packets.Unsuback).Reasons = make([]byte, len(p.Topics))
+			b.write(ack)
+		case *packets.Publish:
+			b.mu.Lock()
+			reason := byte(0)
+			if p.Topic == b.refused {
+				reason = 0x87 // not authorized
+			} else {
+				m := Message{Topic: p.Topic, Payload: string(p.Payload), QoS: p.QoS, Retain: p.Retain}
+				if p.Properties != nil {
+					m.ContentType = p.Properties.ContentType
+				}
+				b.published = append(b.published, m)
+			}
+			b.mu.Unlock()
+			switch p.QoS {
+			case 1:
+				ack := packets.NewControlPacket(packets.PUBACK)
+				ack.Content.(*packets.Puback).PacketID, ack.Content.(*packets.Puback).ReasonCode = p.PacketID, reason
+				b.write(ack)
+			case 2:
+				ack := packets.NewControlPacket(packets.PUBREC)
+				ack.Content.(*packets.Pubrec).PacketID, ack.Content.(*packets.Pubrec).ReasonCode = p.PacketID, reason
+				b.write(ack)
+			}
+		case *packets.Pubrel:
+			ack := packets.NewControlPacket(packets.PUBCOMP)
+			ack.Content.(*packets.Pubcomp).PacketID = p.PacketID
 			b.write(ack)
 		case *packets.Pingreq:
 			b.write(packets.NewControlPacket(packets.PINGRESP))

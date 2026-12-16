@@ -5,6 +5,8 @@
 // Package runtime runs plans: one runner per plan that reads its sources,
 // evaluates the mapping whenever a value arrives, with the sources that have
 // a fresh value, and hands the results to the writer; and a supervisor that starts and stops runners by fingerprint.
+// A plan that writes to devices reads its AAS sources on events, evaluates
+// only when a source changed, and takes the first values silently.
 package runtime
 
 import (
@@ -28,6 +30,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
+	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
 )
 
 // Sources reads the sources of plans (the endpoint pool).
@@ -35,6 +38,20 @@ type Sources interface {
 	// Poll reads the source every src.Interval until stop is called.
 	Poll(src plan.Source, deliver func(any, error)) (stop func())
 	Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error)
+	// Read reads a source once: the AAS sources of plans that write to
+	// devices, on events.
+	Read(ctx context.Context, src plan.Source) (any, error)
+}
+
+// Devices writes the results of plans that write to devices (the device
+// writer).
+type Devices interface {
+	Sinks
+	// Prime takes the values as written without sending them.
+	Prime(p *plan.Plan, values map[string]any)
+	// MarkLoop marks the plan's sinks as fed by DataLink's own AAS writes.
+	MarkLoop(p *plan.Plan, err error)
+	Status(p *plan.Plan) map[string]writer.DeviceStatus
 }
 
 // Sinks writes the results of plans (the writer).
@@ -87,6 +104,7 @@ type update struct {
 	value  any
 	err    error
 	at     time.Time
+	cause  string // the event that caused the read of an AAS source
 }
 
 // Runner runs one plan.
@@ -95,6 +113,7 @@ type Runner struct {
 	sources Sources
 	sinks   Sinks
 	log     *slog.Logger
+	ctx     context.Context
 	cancel  context.CancelFunc
 	done    chan struct{}
 
@@ -106,6 +125,14 @@ type Runner struct {
 	status Status
 
 	endpoints map[string]source // by SourceId
+
+	// For a plan that writes to devices: the device writer, the AAS
+	// writer's loop check, and the submodels whose AAS sources wait for a
+	// read, with the event that asked for it.
+	devices Devices
+	wrote   func(submodel, path string, value any) (planID string, ok bool)
+	dirty   map[string]string
+	reading bool
 }
 
 // Status is the state of a plan, for the admin API.
@@ -124,6 +151,8 @@ type Status struct {
 	// written to each sink, by SinkId.
 	SourceValues map[string]Value `json:"sourceValues,omitempty"`
 	SinkValues   map[string]Value `json:"sinkValues,omitempty"`
+	// DeviceSinks is the state of each device sink, by SinkId.
+	DeviceSinks map[string]writer.DeviceStatus `json:"deviceSinks,omitempty"`
 }
 
 // Value is a value and when it arrived or was written.
@@ -152,10 +181,20 @@ func (r *Runner) Status() Status {
 
 // Start starts a runner for the plan.
 func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, log *slog.Logger) *Runner {
+	return start(parent, p, sources, sinks, nil, nil, log)
+}
+
+func start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, devices Devices,
+	wrote func(string, string, any) (string, bool), log *slog.Logger) *Runner {
 	ctx, cancel := context.WithCancel(parent)
+	if p.Writes() {
+		sinks = devices
+	}
 	r := &Runner{
+		devices: devices, wrote: wrote, dirty: map[string]string{},
 		plan: p, sources: sources, sinks: sinks,
 		log:       log.With("plan", p.ID),
+		ctx:       ctx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
 		latest:    map[string]update{},
@@ -175,8 +214,59 @@ func Start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, lo
 			failed:   metric.WithAttributeSet(attribute.NewSet(e, attribute.String("result", "error"))),
 		}
 	}
+	for _, sink := range p.Sinks {
+		if o := sink.Device; o != nil && o.OPCUA != nil && o.OPCUA.Policy == "" {
+			r.log.Warn("this plan writes over an OPC UA channel without security; anyone on the network path can change the writes",
+				"sink", sink.ID, "endpoint", o.OPCUA.Endpoint)
+		}
+	}
 	go r.run(ctx)
+	if p.Writes() {
+		// The values at the start, which are taken silently.
+		for _, sm := range p.Follows {
+			r.trigger(ctx, sm, "start")
+		}
+	}
 	return r
+}
+
+// trigger reads the plan's AAS sources in the submodel, after the read
+// running now if there is one.
+func (r *Runner) trigger(ctx context.Context, submodel, cause string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.dirty[submodel] = cause
+	if !r.reading {
+		r.reading = true
+		go r.readAAS(ctx)
+	}
+}
+
+func (r *Runner) readAAS(ctx context.Context) {
+	for {
+		r.mu.Lock()
+		dirty := r.dirty
+		r.dirty = map[string]string{}
+		if len(dirty) == 0 || ctx.Err() != nil {
+			r.reading = false
+			r.mu.Unlock()
+			return
+		}
+		r.mu.Unlock()
+		for _, src := range r.plan.Sources {
+			cause, ok := dirty[src.Submodel]
+			if src.Device != nil || !ok {
+				continue
+			}
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			v, err := r.sources.Read(rctx, src)
+			cancel()
+			if ctx.Err() != nil {
+				continue
+			}
+			r.send(update{source: src.ID, value: v, err: err, cause: cause})
+		}
+	}
 }
 
 // Stop stops the runner and waits for it. The supervisor makes the sinks
@@ -209,10 +299,13 @@ func (r *Runner) run(ctx context.Context) {
 	defer close(r.done)
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	writes := r.plan.Writes()
 	for _, src := range r.plan.Sources {
-		if src.Interval > 0 {
+		switch {
+		case writes && src.Device == nil: // read on events
+		case src.Interval > 0:
 			wg.Go(func() { r.poll(ctx, src) })
-		} else {
+		default:
 			wg.Go(func() { r.subscribe(ctx, src) })
 		}
 	}
@@ -243,6 +336,7 @@ func (r *Runner) run(ctx context.Context) {
 		r.mu.Unlock()
 	}
 	reads := map[string]update{} // since the evaluation before, for its span
+	seen := map[string]bool{}    // sources that delivered a value since the start
 	for {
 		select {
 		case <-ctx.Done():
@@ -251,13 +345,51 @@ func (r *Runner) run(ctx context.Context) {
 		case <-r.wake:
 		}
 		// Values that arrived meanwhile fold into one evaluation.
+		var changed, first []string
+		var loop error
+		var causes []string
 		r.mu.Lock()
 		for _, u := range r.latest {
+			if writes && u.err == nil && u.value != nil {
+				old, had := values[u.source]
+				switch {
+				case !seen[u.source]:
+					first = append(first, u.source)
+				case !had || canonical(old) != canonical(u.value):
+					changed = append(changed, u.source)
+				}
+				seen[u.source] = true
+				if err := r.loopCheck(u); err != nil {
+					loop = err
+				}
+				if u.cause != "" && u.cause != "start" {
+					causes = append(causes, "event "+u.cause)
+				} else if u.cause == "" {
+					causes = append(causes, "source "+u.source)
+				}
+			}
 			apply(u, values, stale, r.status.SourceValues)
 			reads[u.source] = u
 		}
 		r.latest = map[string]update{}
 		r.mu.Unlock()
+		silent := false
+		if writes {
+			switch {
+			case loop != nil:
+				r.devices.MarkLoop(&r.plan, loop)
+				setState("failing", "error", short(loop))
+				continue
+			case len(changed) == 0 && len(first) == 0:
+				// Nothing new, such as an event for another element.
+				if !degraded(stale, setState) && state != "failing" {
+					setState("running")
+				}
+				continue
+			case len(changed) == 0:
+				silent = true
+			}
+		}
 		// Sources without a value yet, or failing ones, are left out, so the
 		// other outputs of the mapping are still written.
 		fresh := maps.Clone(values)
@@ -272,7 +404,15 @@ func (r *Runner) run(ctx context.Context) {
 			evalCtx, span = tracer.Start(ctx, "evaluate", trace.WithAttributes(attribute.String("datalink.plan", r.plan.ID)))
 			r.readEvents(span, reads)
 			clear(reads)
-			err = r.evaluate(evalCtx, fresh)
+			switch {
+			case silent:
+				err = r.prime(evalCtx, fresh)
+			case writes:
+				slices.Sort(causes)
+				err = r.evaluate(writer.WithCause(evalCtx, strings.Join(slices.Compact(causes), ", ")), fresh)
+			default:
+				err = r.evaluate(evalCtx, fresh)
+			}
 		}
 		took, outcome, result := time.Since(start).Seconds(), resultOK, "ok"
 		var scriptErr *luasandbox.ScriptError
@@ -389,6 +529,45 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 	stop()
 }
 
+// loopCheck tells whether the value of an AAS source is the one DataLink
+// last wrote to the element, so it came from DataLink and not from a
+// change.
+func (r *Runner) loopCheck(u update) error {
+	if r.wrote == nil {
+		return nil
+	}
+	for _, src := range r.plan.Sources {
+		if src.ID != u.source || src.Device != nil {
+			continue
+		}
+		if planID, ok := r.wrote(src.Submodel, src.Path, u.value); ok {
+			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s, a loop; nothing is written to the device",
+				src.ID, src.Submodel, src.Path, planID)
+		}
+	}
+	return nil
+}
+
+// prime evaluates silently: the results become the last written values of
+// the device sinks, and nothing is sent.
+func (r *Runner) prime(ctx context.Context, values map[string]any) error {
+	writes, err := Evaluate(ctx, &r.plan, values)
+	if err != nil {
+		return &transformError{err}
+	}
+	r.devices.Prime(&r.plan, writes)
+	return nil
+}
+
+// canonical gives a value's form for comparing it with the last one.
+func canonical(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
+}
+
 // transformError is an error of the transformation, such as an error it
 // raised, its time limit, a result that is no table, or a result that does
 // not fit its sink's type.
@@ -402,6 +581,9 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
 		return &transformError{err}
+	}
+	if r.plan.Writes() {
+		return r.sinks.Write(ctx, &r.plan, writes)
 	}
 	if r.plan.Script != nil {
 		// The writer refuses only values that do not fit their sink, which
@@ -451,6 +633,10 @@ type Supervisor struct {
 	sources Sources
 	sinks   Sinks
 	log     *slog.Logger
+	// Devices writes the plans that write to devices, and WroteTo is the
+	// AAS writer's loop check. Set them before Apply.
+	Devices Devices
+	WroteTo func(submodel, path string, value any) (planID string, ok bool)
 
 	mu      sync.Mutex         // for the status while Apply runs
 	runners map[string]*Runner // by fingerprint
@@ -469,8 +655,13 @@ func (s *Supervisor) Status() []Status {
 	out := slices.Collect(maps.Values(s.invalid))
 	for _, r := range s.runners {
 		st := r.Status()
+		sinks := s.sinks
+		if r.plan.Writes() {
+			sinks = s.Devices
+			st.DeviceSinks = s.Devices.Status(&r.plan)
+		}
 		for _, sink := range r.plan.Sinks {
-			if v, at, ok := s.sinks.Written(&r.plan, sink.ID); ok {
+			if v, at, ok := sinks.Written(&r.plan, sink.ID); ok {
 				if st.SinkValues == nil {
 					st.SinkValues = map[string]Value{}
 				}
@@ -479,7 +670,7 @@ func (s *Supervisor) Status() []Status {
 		}
 		// Writes fail apart from the evaluation, in the writer.
 		if st.State == "running" || st.State == "degraded" {
-			if sink, since, err := s.sinks.Failure(&r.plan); sink != "" {
+			if sink, since, err := sinks.Failure(&r.plan); sink != "" {
 				st.State, st.Since, st.Error, st.Source, st.Sink = "failing", since, short(err), "", sink
 			}
 		}
@@ -524,7 +715,11 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 	s.mu.Unlock()
 	for _, r := range stop {
 		r.cancel()
-		s.sinks.Forget(&r.plan)
+		if r.plan.Writes() {
+			s.Devices.Forget(&r.plan)
+		} else {
+			s.sinks.Forget(&r.plan)
+		}
 	}
 	for _, r := range stop {
 		r.Stop()
@@ -535,7 +730,19 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 	}
 	for fp, p := range want {
 		if _, ok := s.runners[fp]; !ok {
-			s.runners[fp] = Start(ctx, p, s.sources, s.sinks, s.log)
+			s.runners[fp] = start(ctx, p, s.sources, s.sinks, s.Devices, s.WroteTo, s.log)
+		}
+	}
+}
+
+// Trigger makes the plans that write to devices and follow the submodel
+// read their AAS sources in it, after an update event.
+func (s *Supervisor) Trigger(submodel, eventID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.runners {
+		if slices.Contains(r.plan.Follows, submodel) {
+			r.trigger(r.ctx, submodel, eventID)
 		}
 	}
 }

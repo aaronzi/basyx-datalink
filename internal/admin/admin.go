@@ -55,7 +55,7 @@ type Browser interface {
 type Tester interface {
 	Read(ctx context.Context, ref types.IReference) (any, error)
 	Interface(ctx context.Context, ref types.IReference) (*aid.Property, error)
-	DryRun(ctx context.Context, mapping types.ISubmodelElement) dryrun.Result
+	DryRun(ctx context.Context, mapping types.ISubmodelElement, values map[string]any) dryrun.Result
 }
 
 // API is what the admin API serves.
@@ -335,7 +335,8 @@ func read(tester Tester, running chan struct{}, log *slog.Logger) http.Handler {
 func dryRun(tester Tester, running chan struct{}) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Mapping any `json:"mapping"` // a MappingConfiguration in the AAS JSON format
+			Mapping any            `json:"mapping"` // a MappingConfiguration in the AAS JSON format
+			Values  map[string]any `json:"values"`  // of the AAS sources, by SourceId
 		}
 		// The transformation is in the body, base64-encoded.
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
@@ -353,7 +354,7 @@ func dryRun(tester Tester, running chan struct{}) http.Handler {
 		defer func() { <-running }()
 		ctx, cancel := context.WithTimeout(r.Context(), deviceTimeout)
 		defer cancel()
-		result := tester.DryRun(ctx, mapping)
+		result := tester.DryRun(ctx, mapping, req.Values)
 		if len(result.Findings) > 0 {
 			reply(w, http.StatusUnprocessableEntity, result)
 			return

@@ -1,0 +1,256 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package writer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+// fakeDevice answers writes with the outcomes queued per target, written
+// once they run out.
+type fakeDevice struct {
+	mu       sync.Mutex
+	sent     []string // target=value
+	outcomes map[string][]endpoint.Outcome
+	block    chan struct{} // if set, each Send waits for it
+	started  chan struct{} // if set, gets each Send as it starts
+}
+
+func (f *fakeDevice) Prepare(_ context.Context, d *aid.Property, v any) (*endpoint.Request, error) {
+	if v == "unfit" {
+		return nil, errors.New("does not fit")
+	}
+	r := endpoint.TargetOf(d)
+	r.Payload = fmt.Sprint(v)
+	return r, nil
+}
+
+func (f *fakeDevice) Send(_ context.Context, d *aid.Property, r *endpoint.Request) endpoint.Outcome {
+	if f.started != nil {
+		f.started <- struct{}{}
+	}
+	if f.block != nil {
+		<-f.block
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sent = append(f.sent, d.Href+"="+r.Payload)
+	if q := f.outcomes[d.Href]; len(q) > 0 {
+		f.outcomes[d.Href] = q[1:]
+		return q[0]
+	}
+	return endpoint.Outcome{Result: endpoint.Written, Reached: true}
+}
+
+func (f *fakeDevice) got() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sent)
+}
+
+func newDevices(f *fakeDevice) *Devices {
+	w := NewDevices(f, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w.backoff = time.Millisecond
+	return w
+}
+
+func writePlan(ordered bool, sinks ...string) *plan.Plan {
+	p := &plan.Plan{ID: "aimc#0", Fingerprint: "fp", Ordered: ordered}
+	for _, s := range sinks {
+		p.Sinks = append(p.Sinks, plan.Sink{ID: s, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + s, Method: "PUT"}})
+	}
+	return p
+}
+
+// settle waits until the device got want, and checks that it got no more.
+func settle(t *testing.T, f *fakeDevice, want ...string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.got()) < len(want) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := f.got(); !slices.Equal(got, want) {
+		t.Fatalf("sent %q, want %q", got, want)
+	}
+}
+
+func TestDevicesSkipUnchanged(t *testing.T) {
+	f := &fakeDevice{}
+	w := newDevices(f)
+	p := writePlan(false, "a", "b")
+	w.Prime(p, map[string]any{"a": 1.0, "b": 2.0})
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 3.0})
+	settle(t, f, "http://device.local/b=3")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 3.0})
+	settle(t, f, "http://device.local/b=3")
+	st := w.Status(p)
+	if st["b"].Result != endpoint.Written || st["b"].Pending != nil || st["a"].Last == nil || st["a"].Result != "" {
+		t.Fatalf("%+v", st)
+	}
+	if v, _, ok := w.Written(p, "b"); !ok || v != "3" {
+		t.Errorf("written %v %v", v, ok)
+	}
+}
+
+func TestDevicesRetries(t *testing.T) {
+	failed := endpoint.Outcome{Result: endpoint.Failed, Err: errors.New("down")}
+	f := &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/a": {failed, failed}}}
+	w := newDevices(f)
+	p := writePlan(false, "a")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	settle(t, f, "http://device.local/a=1", "http://device.local/a=1", "http://device.local/a=1")
+	if sink, _, _ := w.Failure(p); sink != "" {
+		t.Errorf("failing %s after a write went through", sink)
+	}
+}
+
+func TestDevicesRefusedIsNotRetried(t *testing.T) {
+	f := &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/a": {{Result: endpoint.Refused, Answer: "400 Bad Request", Reached: true}}}}
+	w := newDevices(f)
+	p := writePlan(false, "a")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	settle(t, f, "http://device.local/a=1")
+	if st := w.Status(p)["a"]; st.Result != endpoint.Refused || st.Answer != "400 Bad Request" {
+		t.Fatalf("%+v", st)
+	}
+	if sink, _, err := w.Failure(p); sink != "a" || err == nil {
+		t.Errorf("failure %s %v", sink, err)
+	}
+	// The same value is not sent again; another one is.
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	_ = w.Write(context.Background(), p, map[string]any{"a": 2.0})
+	settle(t, f, "http://device.local/a=1", "http://device.local/a=2")
+	// A value DataLink can not write is refused without sending.
+	_ = w.Write(context.Background(), p, map[string]any{"a": "unfit"})
+	settle(t, f, "http://device.local/a=1", "http://device.local/a=2")
+	if st := w.Status(p)["a"]; st.Result != endpoint.Refused || st.Error != "does not fit" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestDevicesPostIsNotRepeated(t *testing.T) {
+	unclear := endpoint.Outcome{Result: endpoint.Failed, Err: errors.New("timeout"), Reached: true}
+	f := &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/a": {unclear}, "http://device.local/b": {unclear}}}
+	w := newDevices(f)
+	p := writePlan(false, "a", "b")
+	p.Sinks[0].Device.Method = "POST"
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 1.0})
+	// PUT is sent again; POST may have gone through, so its outcome is
+	// unknown. The sinks are written each on its own, in any order.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.got()) < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	got := f.got()
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"http://device.local/a=1", "http://device.local/b=1", "http://device.local/b=1"}) {
+		t.Fatalf("sent %q", got)
+	}
+	if st := w.Status(p)["a"]; st.Result != Unknown {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestDevicesOrdered(t *testing.T) {
+	f := &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/b": {{Result: endpoint.Refused, Reached: true}}}}
+	w := newDevices(f)
+	p := writePlan(true, "a", "b", "c")
+	w.Prime(p, map[string]any{"a": 1.0, "b": 2.0, "c": 3.0})
+	// All are written in order, unchanged ones too; a refusal ends the sequence.
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 2.0, "c": 3.0})
+	settle(t, f, "http://device.local/a=1", "http://device.local/b=2")
+	if st := w.Status(p)["c"]; st.Result != "" {
+		t.Errorf("c: %+v", st)
+	}
+}
+
+func TestDevicesNewestWaits(t *testing.T) {
+	f := &fakeDevice{block: make(chan struct{}), started: make(chan struct{}, 10)}
+	w := newDevices(f)
+	p := writePlan(false, "a")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	<-f.started
+	for _, v := range []float64{2, 3, 4} {
+		_ = w.Write(context.Background(), p, map[string]any{"a": v})
+	}
+	close(f.block)
+	settle(t, f, "http://device.local/a=1", "http://device.local/a=4")
+}
+
+func TestDevicesRateLimit(t *testing.T) {
+	f := &fakeDevice{}
+	w := NewDevices(f, 20, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	p := writePlan(false, "a", "b", "c")
+	// Three sinks of one endpoint: 50 ms apart.
+	start := time.Now()
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 1.0, "c": 1.0})
+	// Sinks without order are written each on its own, in any order.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.got()) < 3 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := f.got(); len(got) != 3 {
+		t.Fatalf("sent %q", got)
+	}
+	if d := time.Since(start); d < 100*time.Millisecond {
+		t.Errorf("three writes in %v", d)
+	}
+}
+
+func TestDevicesOwnerAndForget(t *testing.T) {
+	f := &fakeDevice{}
+	w := newDevices(f)
+	w.Owns = func(string) bool { return false }
+	p := writePlan(false, "a")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	settle(t, f)
+	if st := w.Status(p)["a"]; st.Pending != nil {
+		t.Errorf("pending %+v", st.Pending)
+	}
+
+	failed := endpoint.Outcome{Result: endpoint.Failed, Err: errors.New("down")}
+	f = &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/a": slices.Repeat([]endpoint.Outcome{failed}, 1000)}}
+	w = newDevices(f)
+	w.backoff = 50 * time.Millisecond
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	settle(t, f, "http://device.local/a=1")
+	w.Forget(p)
+	time.Sleep(200 * time.Millisecond)
+	if n := len(f.got()); n != 1 {
+		t.Errorf("%d writes after Forget", n)
+	}
+	// A stopping plan queues nothing.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := w.Write(ctx, p, map[string]any{"a": 2.0}); err == nil {
+		t.Error("queued with ctx done")
+	}
+}
+
+func TestDevicesLoop(t *testing.T) {
+	w := newDevices(&fakeDevice{})
+	p := writePlan(false, "a")
+	w.MarkLoop(p, errors.New(`source "x" got DataLink's own write`))
+	if st := w.Status(p)["a"]; st.Result != Loop {
+		t.Fatalf("%+v", st)
+	}
+	if sink, _, err := w.Failure(p); sink != "a" || err == nil {
+		t.Errorf("failure %s %v", sink, err)
+	}
+}

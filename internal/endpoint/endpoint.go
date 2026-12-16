@@ -71,6 +71,10 @@ type Pool struct {
 	breakers map[string]*breaker      // of failing HTTP and OPC UA endpoints
 	polls    map[string]*pollGroup    // by request and interval
 	opcua    map[string]*opcuaSession // by aid.OPCUA.Key
+	// publishers are the MQTT connections for writes, apart from those of
+	// the subscriptions, which close once no plan subscribes.
+	publishers map[string]*publisher
+	dataTypes  sync.Map // the OPC UA data types of written nodes, by session key and node
 
 	// OPCUASecurity is for OPC UA channels with a security policy. Set it
 	// before the pool is used.
@@ -113,6 +117,8 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas aasclient.Submodels
 		breakers: map[string]*breaker{},
 		polls:    map[string]*pollGroup{},
 		opcua:    map[string]*opcuaSession{},
+
+		publishers: map[string]*publisher{},
 	}
 }
 

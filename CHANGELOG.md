@@ -6,6 +6,26 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## Unreleased
+
+* DataLink writes to assets. A mapping whose sinks are AID property
+  definitions writes its results to the device: HTTP PUT, POST or PATCH,
+  MQTT publish, Modbus functions 05, 06, 15 and 16, and the OPC UA Write
+  service. Writes are off until `devices.writes.allow` names the AID
+  interface, the device's origin, and the submodels that may drive it; see
+  [Writing to Assets](docs/writing-to-assets.md). AAS sources of such
+  mappings follow update events, so they need `events.source`. A write
+  plan writes only changes: the values at its start are taken without
+  sending them. `devices.writes.maxPerSecond` (10) limits each device
+  endpoint. Ordered sinks (`orderRelevant` on the Sinks list) are written
+  in order, and a refusal ends the sequence.
+* `GET /mappings` lists the state of each device sink (`deviceSinks`), and
+  `POST /dry-run` takes the values of AAS sources (`values`) and gives the
+  request each device sink would send, without sending it. The admin API
+  is 0.7.0.
+* The metric `datalink_device_writes_total{endpoint,result}` counts device
+  writes, and each one is logged at info level with its value.
+
 ## 0.1.0 (2026-12-16)
 
 The first release. DataLink runs the mappings of AIMC 2.0 submodels and

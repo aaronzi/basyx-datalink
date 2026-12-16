@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package plan_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+const (
+	aidID         = "urn:studio:test:sm:asset-interfaces:aid"
+	operationalID = "urn:studio:test:sm:asset-interfaces:operational-data"
+)
+
+var mqttAllow = plan.WriteAllow{AID: aidID, Interface: "InterfaceMQTT", Origin: "tcp://broker.local:1883", From: []string{operationalID}}
+
+// reverse makes the mapping at index write from its sinks to its sources:
+// for the MQTT mapping, from the AAS to the device. With keep, the original
+// mapping stays and the reversed one is added after the others.
+func reverse(env map[string]any, index int, keep bool) map[string]any {
+	m := mapping(env, index).(map[string]any)
+	if keep {
+		var c map[string]any
+		b, _ := json.Marshal(m)
+		_ = json.Unmarshal(b, &c)
+		list := dig(env, "submodels", 1, "submodelElements", 0).(map[string]any)
+		list["value"] = append(list["value"].([]any), c)
+		m = c
+	}
+	sources := dig(m, "value", "Sources", "value").([]any)
+	sinks := dig(m, "value", "Sinks", "value").([]any)
+	for i := range sources {
+		src := dig(sources[i], "value", "Source").(map[string]any)
+		sink := dig(sinks[i], "value", "Sink").(map[string]any)
+		src["value"], sink["value"] = sink["value"], src["value"]
+	}
+	return m
+}
+
+func publish(env map[string]any) {
+	for _, p := range []string{"power_total", "energy_total"} {
+		set(forms(env, "InterfaceMQTT", p), "mqv_controlPacket", "publish")
+	}
+}
+
+func compileWrites(t *testing.T, options plan.Options, change func(env map[string]any)) []plan.Plan {
+	t.Helper()
+	sm, get := demo(t, func(s string) string {
+		var env map[string]any
+		if err := json.Unmarshal([]byte(s), &env); err != nil {
+			t.Fatal(err)
+		}
+		change(env)
+		b, _ := json.Marshal(env)
+		return string(b)
+	})
+	plans, err := plan.Compile(sm, get, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plans
+}
+
+func writeOptions(allow ...plan.WriteAllow) plan.Options {
+	o := options
+	o.Writes, o.Events = allow, true
+	return o
+}
+
+func TestWritePlan(t *testing.T) {
+	plans := compileWrites(t, writeOptions(mqttAllow), func(env map[string]any) {
+		reverse(env, 0, false)
+		publish(env)
+	})
+	p := plans[0]
+	if len(p.Findings) != 0 {
+		t.Fatal(p.Findings)
+	}
+	if !p.Writes() || p.Ordered || len(p.Follows) != 1 || p.Follows[0] != operationalID {
+		t.Fatalf("%+v", p)
+	}
+	d := p.Sinks[0].Device
+	if d.Binding != aid.BindingMQTT || d.Href != "pm200/000417/power" || p.Sinks[0].IDShort != "power_total" {
+		t.Fatalf("sink: %+v", d)
+	}
+	// Default ports are left out, as in secrets.
+	if got := plan.DeviceOrigin(d); got != "mqtt://broker.local" {
+		t.Errorf("origin %s", got)
+	}
+	// The other plans still read.
+	if plans[1].Writes() || len(plans[1].Follows) != 0 {
+		t.Errorf("HTTP plan: %+v", plans[1])
+	}
+}
+
+func TestWriteFindings(t *testing.T) {
+	cases := []struct {
+		name    string
+		options plan.Options
+		change  func(env map[string]any)
+		want    string
+	}{
+		{"no allow entry", writeOptions(), func(env map[string]any) {
+			reverse(env, 0, false)
+			publish(env)
+		}, "does not allow writes to interface InterfaceMQTT"},
+		{"other origin", writeOptions(plan.WriteAllow{AID: aidID, Interface: "InterfaceMQTT", Origin: "mqtt://other.local:1883", From: []string{operationalID}}), func(env map[string]any) {
+			reverse(env, 0, false)
+			publish(env)
+		}, "not at mqtt://broker.local"},
+		{"property not listed", writeOptions(plan.WriteAllow{AID: aidID, Interface: "InterfaceMQTT", Origin: "mqtt://broker.local", Properties: []string{"power_total"}, From: []string{operationalID}}), func(env map[string]any) {
+			reverse(env, 0, false)
+			publish(env)
+		}, "does not list property energy_total"},
+		{"source submodel not in from", writeOptions(plan.WriteAllow{AID: aidID, Interface: "InterfaceMQTT", Origin: "mqtt://broker.local:1883", From: []string{"urn:other"}}), func(env map[string]any) {
+			reverse(env, 0, false)
+			publish(env)
+		}, "does not list submodel " + operationalID},
+		{"no events", plan.Options{DefaultPolling: options.DefaultPolling, MinimumPolling: options.MinimumPolling, Lua: options.Lua, Writes: []plan.WriteAllow{mqttAllow}}, func(env map[string]any) {
+			reverse(env, 0, false)
+			publish(env)
+		}, "events.source is none"},
+		{"form subscribes", writeOptions(mqttAllow), func(env map[string]any) {
+			reverse(env, 0, false)
+		}, "publish"},
+		{"mixed sinks", writeOptions(mqttAllow), func(env map[string]any) {
+			m := reverse(env, 0, false)
+			publish(env)
+			// The second sink writes to the AAS again.
+			sink := dig(m, "value", "Sinks", "value", 1, "value", "Sink").(map[string]any)
+			sink["value"] = dig(mapping(env, 1), "value", "Sinks", "value", 0, "value", "Sink", "value")
+		}, "all AID properties or all AAS elements"},
+		// OPC UA reads and writes one property; the reversed temperature
+		// mapping writes back what the other one reads.
+		{"loop through the AIMC", writeOptions(plan.WriteAllow{AID: aidID, Interface: "InterfaceOPCUA", Origin: "opc.tcp://pm-200.local:4840", From: []string{operationalID}}), func(env map[string]any) {
+			reverse(env, 3, true)
+		}, "a loop"},
+		{"same property twice", writeOptions(mqttAllow), func(env map[string]any) {
+			m := reverse(env, 0, false)
+			publish(env)
+			sinks := dig(m, "value", "Sinks", "value").([]any)
+			dig(sinks[1], "value", "Sink").(map[string]any)["value"] = dig(sinks[0], "value", "Sink", "value")
+		}, "needs orderRelevant"},
+		{"read-only Modbus function", writeOptions(), func(env map[string]any) {
+			m := mapping(env, 0).(map[string]any)
+			sink := dig(m, "value", "Sinks", "value", 0, "value", "Sink").(map[string]any)
+			sink["value"] = dig(mapping(env, 2), "value", "Sources", "value", 0, "value", "Source", "value")
+		}, "readHoldingRegisters"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			plans := compileWrites(t, c.options, c.change)
+			p := plans[0]
+			if c.name == "loop through the AIMC" {
+				p = plans[len(plans)-1]
+			}
+			if !strings.Contains(strings.Join(p.Findings, "\n"), c.want) {
+				t.Errorf("findings %q, want %q", p.Findings, c.want)
+			}
+		})
+	}
+}
+
+func TestOrderedSinks(t *testing.T) {
+	plans := compileWrites(t, writeOptions(mqttAllow), func(env map[string]any) {
+		m := reverse(env, 0, false)
+		publish(env)
+		sinks := dig(m, "value", "Sinks").(map[string]any)
+		sinks["orderRelevant"] = true
+		list := sinks["value"].([]any)
+		dig(list[1], "value", "Sink").(map[string]any)["value"] = dig(list[0], "value", "Sink", "value")
+	})
+	if p := plans[0]; len(p.Findings) != 0 || !p.Ordered {
+		t.Fatalf("findings %v, ordered %v", p.Findings, p.Ordered)
+	}
+}
+
+func TestDeviceSinkForms(t *testing.T) {
+	cases := []struct {
+		name   string
+		itf    string
+		prop   string
+		change func(env map[string]any)
+		want   string // a finding, or empty
+		check  func(t *testing.T, d *aid.Property)
+	}{
+		{"HTTP GET", "InterfaceHTTP", "voltage_l1", nil, "PUT, POST or PATCH", nil},
+		{"HTTP PUT", "InterfaceHTTP", "voltage_l1", func(env map[string]any) {
+			set(forms(env, "InterfaceHTTP", "voltage_l1"), "htv_methodName", "PUT")
+		}, "", func(t *testing.T, d *aid.Property) {
+			if d.Method != "PUT" {
+				t.Errorf("method %s", d.Method)
+			}
+		}},
+		{"Modbus entity", "InterfaceMODBUS", "current_l1", func(env map[string]any) {
+			f := forms(env, "InterfaceMODBUS", "current_l1")
+			set(f, "modv_function", "")
+			set(f, "modv_entity", "HoldingRegister")
+		}, "", func(t *testing.T, d *aid.Property) {
+			if d.Modbus.Function != aid.WriteMultipleRegisters || d.Modbus.Quantity != 2 {
+				t.Errorf("%+v", d.Modbus)
+			}
+		}},
+		{"Modbus single register", "InterfaceMODBUS", "current_l1", func(env map[string]any) {
+			f := forms(env, "InterfaceMODBUS", "current_l1")
+			set(f, "modv_function", "writeSingleHoldingRegister")
+			set(f, "modv_type", "xsd:integer")
+			set(f, "href", "3000?quantity=1")
+		}, "", func(t *testing.T, d *aid.Property) {
+			if d.Modbus.Function != aid.WriteSingleRegister {
+				t.Errorf("%+v", d.Modbus)
+			}
+		}},
+		{"Modbus input register", "InterfaceMODBUS", "current_l1", func(env map[string]any) {
+			f := forms(env, "InterfaceMODBUS", "current_l1")
+			set(f, "modv_function", "")
+			set(f, "modv_entity", "InputRegister")
+		}, "InputRegister", nil},
+		{"OPC UA", "InterfaceOPCUA", "temperature", nil, "", func(t *testing.T, d *aid.Property) {
+			if d.OPCUA.NodeID != "ns=2;s=Device.Temperature" {
+				t.Errorf("%+v", d.OPCUA)
+			}
+		}},
+		{"const", "InterfaceOPCUA", "temperature", func(env map[string]any) {
+			set(dig(env, "submodels", 0, "submodelElements", "InterfaceOPCUA", "value", "InteractionMetadata", "value",
+				"properties", "value", "temperature"), "const", "20")
+		}, "const", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			origin := map[string]string{"InterfaceHTTP": "http://pm-200.local:8080", "InterfaceMODBUS": "modbus+tcp://pm-200.local:502",
+				"InterfaceOPCUA": "opc.tcp://pm-200.local:4840"}[c.itf]
+			plans := compileWrites(t, writeOptions(plan.WriteAllow{AID: aidID, Interface: c.itf, Origin: origin, From: []string{operationalID}}), func(env map[string]any) {
+				if c.change != nil {
+					c.change(env)
+				}
+				// The MQTT mapping now writes power_total of the operational data to the property.
+				m := reverse(env, 0, false)
+				for i, p := range []string{c.prop} {
+					sink := dig(m, "value", "Sinks", "value", i, "value", "Sink", "value").(map[string]any)
+					keys := sink["keys"].([]any)
+					keys[1].(map[string]any)["value"] = c.itf
+					keys[len(keys)-1].(map[string]any)["value"] = p
+				}
+				sinks := dig(m, "value", "Sinks").(map[string]any)
+				sinks["value"] = sinks["value"].([]any)[:1]
+				sources := dig(m, "value", "Sources").(map[string]any)
+				sources["value"] = sources["value"].([]any)[:1]
+			})
+			p := plans[0]
+			findings := strings.Join(p.Findings, "\n")
+			if c.want != "" {
+				if !strings.Contains(findings, c.want) {
+					t.Fatalf("findings %q, want %q", findings, c.want)
+				}
+				return
+			}
+			if findings != "" {
+				t.Fatal(findings)
+			}
+			c.check(t, p.Sinks[0].Device)
+		})
+	}
+}

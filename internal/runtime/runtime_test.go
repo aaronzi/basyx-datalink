@@ -45,6 +45,13 @@ type fakeSources struct {
 	unsubscribing int           // stops waiting for unsubscribe
 }
 
+func (f *fakeSources) Read(context.Context, plan.Source) (any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	return f.value, f.err
+}
+
 func (f *fakeSources) Poll(src plan.Source, deliver func(any, error)) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -708,6 +715,8 @@ type twoSources struct {
 }
 
 func (f *twoSources) Poll(plan.Source, func(any, error)) func() { return func() {} }
+
+func (f *twoSources) Read(context.Context, plan.Source) (any, error) { return nil, nil }
 
 func (f *twoSources) Subscribe(_ context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
 	f.mu.Lock()

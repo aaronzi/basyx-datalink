@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 // Package modbussim is a minimal Modbus TCP server for the tests and the
-// demo's simulator. It answers the four read functions from its tables, for
-// any unit, and an address it does not have with exception 2.
+// demo's simulator. It answers the four read functions from its tables and
+// the four write functions into them, for any unit, and an address it does
+// not have with exception 2.
 package modbussim
 
 import (
@@ -23,6 +24,7 @@ type Server struct {
 	holding  map[uint16]uint16
 	input    map[uint16]uint16
 	requests int
+	refuse   byte // the exception for writes, 0 for none
 }
 
 // New creates an empty server.
@@ -67,6 +69,29 @@ func (s *Server) SetDiscrete(address uint16, on bool) {
 func (s *Server) SetFloat(address uint16, f float32) {
 	bits := math.Float32bits(f)
 	s.SetHolding(address, uint16(bits>>16), uint16(bits))
+}
+
+// Holding gives a holding register and whether the server has it.
+func (s *Server) Holding(address uint16) (uint16, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.holding[address]
+	return r, ok
+}
+
+// Coil gives a coil and whether the server has it.
+func (s *Server) Coil(address uint16) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	on, ok := s.coils[address]
+	return on, ok
+}
+
+// RefuseWrites answers writes with the exception code; 0 takes them again.
+func (s *Server) RefuseWrites(code byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refuse = code
 }
 
 // Requests gives how many requests the server answered.
@@ -117,7 +142,13 @@ func (s *Server) answer(pdu []byte) []byte {
 	s.requests++
 	fn := pdu[0]
 	fail := func(code byte) []byte { return []byte{fn | 0x80, code} }
-	if len(pdu) != 5 || fn < 1 || fn > 4 {
+	switch {
+	case fn == 5 || fn == 6 || fn == 15 || fn == 16:
+		if s.refuse != 0 {
+			return fail(s.refuse)
+		}
+		return s.write(pdu, fail)
+	case len(pdu) != 5 || fn < 1 || fn > 4:
 		return fail(1)
 	}
 	address, quantity := binary.BigEndian.Uint16(pdu[1:]), binary.BigEndian.Uint16(pdu[3:])
@@ -148,4 +179,54 @@ func (s *Server) answer(pdu []byte) []byte {
 		binary.BigEndian.PutUint16(data[2*i:], r)
 	}
 	return append([]byte{fn, byte(len(data))}, data...)
+}
+
+// write applies a write request to the coils or holding registers the
+// server has. The caller holds s.mu.
+func (s *Server) write(pdu []byte, fail func(byte) []byte) []byte {
+	fn := pdu[0]
+	if len(pdu) < 5 {
+		return fail(3)
+	}
+	address := binary.BigEndian.Uint16(pdu[1:])
+	switch fn {
+	case 5:
+		v := binary.BigEndian.Uint16(pdu[3:])
+		if _, ok := s.coils[address]; !ok {
+			return fail(2)
+		}
+		if v != 0 && v != 0xFF00 {
+			return fail(3)
+		}
+		s.coils[address] = v == 0xFF00
+		return pdu
+	case 6:
+		if _, ok := s.holding[address]; !ok {
+			return fail(2)
+		}
+		s.holding[address] = binary.BigEndian.Uint16(pdu[3:])
+		return pdu
+	}
+	quantity := binary.BigEndian.Uint16(pdu[3:])
+	if len(pdu) < 6 || int(pdu[5]) != len(pdu)-6 || quantity == 0 {
+		return fail(3)
+	}
+	data := pdu[6:]
+	for i := range quantity {
+		if fn == 15 {
+			if _, ok := s.coils[address+i]; !ok || int(i/8) >= len(data) {
+				return fail(2)
+			}
+		} else if _, ok := s.holding[address+i]; !ok || int(2*i+1) >= len(data) {
+			return fail(2)
+		}
+	}
+	for i := range quantity {
+		if fn == 15 {
+			s.coils[address+i] = data[i/8]&(1<<(i%8)) != 0
+		} else {
+			s.holding[address+i] = binary.BigEndian.Uint16(data[2*i:])
+		}
+	}
+	return pdu[:5]
 }
