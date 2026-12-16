@@ -47,6 +47,10 @@ type Writer struct {
 	backoff  time.Duration // the first delay after a failure; doubles up to 30s
 	log      *slog.Logger
 	patch    func(ctx context.Context, sink plan.Sink, p types.IProperty) error
+	// Owns tells whether this replica still owns a plan, by its ID; values
+	// of others are dropped before they are sent, even while their plans
+	// stop. All if nil.
+	Owns func(planID string) bool
 
 	mu       sync.Mutex
 	pending  map[key]*item
@@ -228,8 +232,11 @@ func (w *Writer) next() (key, *item) {
 		switch {
 		case !ok: // forgotten
 		case next == nil && !now.Before(w.held[k]):
-			found, next = k, it
 			delete(w.pending, k)
+			if w.Owns != nil && !w.Owns(it.planID) {
+				continue // another replica owns it now
+			}
+			found, next = k, it
 			// Until the write returns, the AAS may hold either value, so
 			// any new value is queued, even one equal to the last written.
 			delete(w.last, k)

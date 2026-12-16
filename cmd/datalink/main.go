@@ -131,16 +131,6 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close() // after the runners stop
-	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
-	go w.Run(ctx)
-	supervisor := runtime.NewSupervisor(pool, w, log)
-	if cfg.Metrics.Listen != "" {
-		_, stopMetrics, err := serveMetrics(cfg.Metrics.Listen, supervisor.Status, log)
-		if err != nil {
-			return err
-		}
-		defer stopMetrics()
-	}
 	var replicas members.Set = members.Single("datalink")
 	if cfg.Replicas.Lease == "kubernetes" {
 		lease, err := kubernetesLease(cfg.Replicas.Group, log)
@@ -154,6 +144,17 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		// After the plans stop, so that the others take them only then.
 		defer func() { stop(); <-done }()
 		replicas = lease
+	}
+	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
+	w.Owns = owned(replicas)
+	go w.Run(ctx)
+	supervisor := runtime.NewSupervisor(pool, w, log)
+	if cfg.Metrics.Listen != "" {
+		_, stopMetrics, err := serveMetrics(cfg.Metrics.Listen, supervisor.Status, log)
+		if err != nil {
+			return err
+		}
+		defer stopMetrics()
 	}
 	defer supervisor.StopAll()
 
@@ -380,6 +381,18 @@ func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) 
 
 // ready is readyz: a discovery applied, and this replica live, so that a
 // rolling update stops an old pod only once a new one runs its share.
+// owned tells whether this replica owns a plan's AIMC as the replicas are
+// now, without waiting for the plans that moved to stop.
+func owned(replicas members.Set) func(planID string) bool {
+	return func(planID string) bool {
+		aimc := planID
+		if i := strings.LastIndexByte(planID, '#'); i >= 0 {
+			aimc = planID[:i]
+		}
+		return members.Owner(replicas.Live(), aimc) == replicas.Self()
+	}
+}
+
 func ready(applied func() bool, replicas members.Set) func() bool {
 	return func() bool { return applied() && slices.Contains(replicas.Live(), replicas.Self()) }
 }

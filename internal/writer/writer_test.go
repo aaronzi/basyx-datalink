@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,6 +207,24 @@ func TestCancelledWrite(t *testing.T) {
 	}
 	_ = write(w, &plan.Plan{ID: "urn:aimc#1", Fingerprint: "other"}, other, 2.0)
 	eventually(t, r, "urn:other=2")
+}
+
+// TestOwnedPlansOnly: values of a plan that another replica owns now are
+// not sent, even those queued before it moved.
+func TestOwnedPlansOnly(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	var moved atomic.Bool
+	w.Owns = func(id string) bool { return id != p.ID || !moved.Load() }
+	_ = write(w, p, sink, 1.0) // queued while owned
+	moved.Store(true)
+	run(t, w)
+	mine := &plan.Plan{ID: "urn:aimc2#0", Fingerprint: "other"}
+	_ = write(w, mine, other, 2.0)
+	eventually(t, r, "urn:other=2")
+	_ = write(w, p, sink, 3.0) // after it moved
+	_ = write(w, mine, other, 4.0)
+	eventually(t, r, "urn:other=2", "urn:other=4")
 }
 
 func run(t *testing.T, w *Writer) {

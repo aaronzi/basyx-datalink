@@ -593,6 +593,25 @@ type notLive struct{ members.Set }
 
 func (notLive) Live() []string { return []string{"other"} }
 
+type twoLive struct{ members.Set }
+
+func (twoLive) Live() []string { return []string{"datalink", "other"} }
+
+// TestOwned: a plan belongs to its AIMC, the ID before its last #.
+func TestOwned(t *testing.T) {
+	single := members.Single("datalink")
+	if !owned(single)("urn:a#0") || owned(notLive{single})("urn:a#0") {
+		t.Error("owned does not follow the live replicas")
+	}
+	two := owned(twoLive{single})
+	for _, aimc := range []string{"urn:a", "urn:b", "urn:c", "urn:d", "https://x/aimc#frag", "urn:e", "urn:f", "urn:g"} {
+		want := members.Owner([]string{"datalink", "other"}, aimc) == "datalink"
+		if two(aimc+"#3") != want {
+			t.Errorf("plan of %s: owned %v", aimc, !want)
+		}
+	}
+}
+
 func TestReady(t *testing.T) {
 	yes, no := func() bool { return true }, func() bool { return false }
 	single := members.Single("datalink")
