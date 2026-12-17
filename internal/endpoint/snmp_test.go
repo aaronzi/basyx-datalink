@@ -174,11 +174,16 @@ func TestWriteSNMP(t *testing.T) {
 
 	// Statuses that say the agent could not take the value now are failures,
 	// which the writer tries again.
-	for _, status := range []gosnmp.SNMPError{gosnmp.GenErr, gosnmp.TooBig, gosnmp.ResourceUnavailable, gosnmp.CommitFailed, gosnmp.UndoFailed} {
+	for _, status := range []gosnmp.SNMPError{gosnmp.GenErr, gosnmp.ResourceUnavailable, gosnmp.CommitFailed, gosnmp.UndoFailed} {
 		agent.FailSets(status)
 		if _, o := write(t, pool, set("1.3.6.1.4.1.1.1.0", "integer"), 2.0); o.Result != Failed || !o.Reached || !strings.Contains(o.Err.Error(), status.String()) {
 			t.Errorf("%v: %+v", status, o)
 		}
+	}
+	// tooBig does not change for the same value.
+	agent.FailSets(gosnmp.TooBig)
+	if _, o := write(t, pool, set("1.3.6.1.4.1.1.1.0", "integer"), 2.0); o.Result != Refused || o.Answer != "the agent answers TooBig" {
+		t.Errorf("tooBig: %+v", o)
 	}
 }
 
@@ -204,5 +209,56 @@ func TestWriteSNMPUnanswered(t *testing.T) {
 	elsewhere := NewPool(netguard.New(nil), nil, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if _, err := elsewhere.Prepare(context.Background(), snmpProperty(agent.Addr, "1.3.6.1.4.1.1.1.0", "integer", "2c", ""), 1.0); !NotSent(err) {
 		t.Errorf("outside the allowlist: %v", err)
+	}
+}
+
+// TestSNMPValue: what an agent can send that DataLink does not read
+// exactly is an error, and an Opaque float is its shortest decimal.
+func TestSNMPValue(t *testing.T) {
+	d := snmpProperty("h:161", "1.3.6.1.4.1.1.1.0", "number", "2c", "")
+	cases := []struct {
+		v    gosnmp.SnmpPDU
+		want any // or the error
+	}{
+		{gosnmp.SnmpPDU{Type: gosnmp.Counter64, Value: uint64(1<<53 - 1)}, float64(1<<53 - 1)},
+		{gosnmp.SnmpPDU{Type: gosnmp.Counter64, Value: uint64(1<<53 + 1)}, "outside the integers DataLink reads exactly"},
+		{gosnmp.SnmpPDU{Type: gosnmp.OpaqueFloat, Value: float32(0.1)}, 0.1},
+		{gosnmp.SnmpPDU{Type: gosnmp.IPAddress, Value: nil}, "no value"},
+	}
+	for _, c := range cases {
+		got, err := snmpValue(d, c.v)
+		if want, ok := c.want.(string); ok {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%v %v: got %v, %v", c.v.Type, c.v.Value, got, err)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%v %v: got %v, %v", c.v.Type, c.v.Value, got, err)
+		}
+	}
+}
+
+// TestSNMPBreakerPerCommunity: requests with a community the agent drops
+// open the breaker of that community only.
+func TestSNMPBreakerPerCommunity(t *testing.T) {
+	agent := snmpsim.New(t, "public", "private")
+	agent.Set("1.3.6.1.2.1.1.5.0", gosnmp.OctetString, []byte("switch-7"), false)
+	timeout := snmpTimeout
+	snmpTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { snmpTimeout = timeout })
+	t.Setenv("WRONG", "guess")
+	pool := snmpPool(t, agent.Addr)
+	pool.secrets[0].Key.Env = "WRONG"
+	wrong := plan.Source{ID: "s", Device: snmpProperty(agent.Addr, "1.3.6.1.2.1.1.5.0", "string", "2c", "psk_sc")}
+	for range breakerFailures + 1 {
+		_, _ = pool.Read(context.Background(), wrong)
+	}
+	if _, err := pool.Read(context.Background(), wrong); err == nil || !strings.Contains(err.Error(), "not tried again yet") {
+		t.Fatalf("the breaker of the wrong community is not open: %v", err)
+	}
+	public := plan.Source{ID: "s", Device: snmpProperty(agent.Addr, "1.3.6.1.2.1.1.5.0", "string", "2c", "")}
+	if got, err := pool.Read(context.Background(), public); err != nil || got != "switch-7" {
+		t.Errorf("public: %v, %v", got, err)
 	}
 }

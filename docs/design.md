@@ -590,8 +590,9 @@ binding, address and credential, and counts the plans that use them:
   error. A connection that no poll used for a minute is closed.
 * SNMP: none. Each request has a UDP socket of its own, which the
   allowlist checks like a connection, and waits 5 seconds for the answer
-  without resending. Failures open the endpoint's circuit breaker, as for
-  HTTP and OPC UA.
+  without resending. Failures open a circuit breaker, as for HTTP and OPC
+  UA, of the agent and community: an agent drops a request with a
+  community it does not know, which must not stop the requests of another.
 * OPC UA: one session per endpoint, security and login, with one
   subscription that carries the monitored items of all plans; a plan that
   subscribes to a node another plan already monitors reads its current
@@ -661,7 +662,8 @@ the one of the response or MQTT message, else JSON:
   `ByteString` to base64, localized texts to their text, and arrays to
   arrays. A value whose status is not good is an error.
 * SNMP: integer types (INTEGER, Counter32, Gauge32, TimeTicks, Unsigned32,
-  Counter64) become numbers, an OCTET STRING becomes text and must be
+  Counter64) become numbers, only up to 2^53 - 1, an Opaque float the
+  shortest decimal of the float32, an OCTET STRING becomes text and must be
   UTF-8, an IpAddress and an OID become text; text is then parsed by
   `type` as for `text/plain`. No object at the OID, or an error status of
   the agent, is an error.

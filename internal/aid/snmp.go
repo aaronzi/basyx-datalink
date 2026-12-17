@@ -7,6 +7,7 @@ package aid
 import (
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -97,7 +98,8 @@ func (p *Property) resolveSNMP(endpoint, form []types.ISubmodelElement, write bo
 
 // checkOID gives the OID without a leading dot if it is one that can be
 // encoded (X.690, 8.19): at least two numbers of 32 bits, separated by
-// dots, the first 0, 1 or 2, and the second below 40 if the first is 0 or 1.
+// dots, the first 0, 1 or 2, and the second below 40 if the first is 0 or 1,
+// else so small that 80 more fit in 32 bits; at most 128 numbers (RFC 2578).
 func checkOID(oid string) (string, error) {
 	oid = strings.TrimPrefix(oid, ".")
 	parts := strings.Split(oid, ".")
@@ -108,7 +110,7 @@ func checkOID(oid string) (string, error) {
 			return "", fmt.Errorf("href %q is not an OID, such as 1.3.6.1.2.1.1.5.0", oid)
 		}
 	}
-	if len(arcs) < 2 || arcs[0] > 2 || arcs[0] < 2 && arcs[1] >= 40 {
+	if len(arcs) < 2 || len(arcs) > 128 || arcs[0] > 2 || arcs[0] < 2 && arcs[1] >= 40 || arcs[1] > math.MaxUint32-80 {
 		return "", fmt.Errorf("href %q is not an OID, such as 1.3.6.1.2.1.1.5.0", oid)
 	}
 	return oid, nil

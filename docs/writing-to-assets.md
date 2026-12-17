@@ -299,7 +299,6 @@ of such an interface.
 
 MQTT: the payload is encoded as for HTTP. The topic is the form's `href`
 as for subscriptions, and a topic with `+` or `#` gives an invalid mapping.
-
 With QoS 1 or 2, the broker's acknowledgement counts as written; MQTT 5
 reason codes from 0x80, such as 0x87 (not authorized), are refused. With
 QoS 0, the default of `mqv_qos`, there is no acknowledgement and the write
@@ -317,8 +316,8 @@ counters, which SMIv2 makes read-only, are refused. No object at the OID is refu
 key bound to the form's or endpoint's `psk` scheme, as for reads; agents
 commonly let a separate community write, such as `private`, so the AID
 can give the writable objects a form `security` of their own. An error
-status of the agent, such as `notWritable`, `noAccess`, `wrongType` or
-`wrongValue`, is refused; `genErr`, `tooBig`, `resourceUnavailable`,
+status of the agent, such as `notWritable`, `noAccess`, `wrongType`,
+`wrongValue` or `tooBig`, is refused; `genErr`, `resourceUnavailable`,
 `commitFailed`, `undoFailed` and no answer within 5 seconds are failures.
 An agent drops a request with a community it does not know, so a wrong
 community shows as a failure without an answer, not as a refusal. SNMPv1

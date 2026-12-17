@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net"
 	"strconv"
 	"syscall"
@@ -71,7 +72,7 @@ func (p *Pool) snmpRequest(ctx context.Context, d *aid.Property, community strin
 	}
 	switch resp.Error {
 	case gosnmp.NoError:
-	case gosnmp.TooBig, gosnmp.GenErr, gosnmp.ResourceUnavailable, gosnmp.CommitFailed, gosnmp.UndoFailed:
+	case gosnmp.GenErr, gosnmp.ResourceUnavailable, gosnmp.CommitFailed, gosnmp.UndoFailed:
 		return gosnmp.SnmpPDU{}, answer{fmt.Errorf("the agent answers %v", resp.Error)}
 	default:
 		return gosnmp.SnmpPDU{}, answer{snmpRefusal{fmt.Errorf("the agent answers %v", resp.Error)}}
@@ -87,12 +88,19 @@ func (p *Pool) snmpRequest(ctx context.Context, d *aid.Property, community strin
 	return v, nil
 }
 
+// snmpBreaker keys the circuit breaker by agent and community: an agent
+// drops the requests of a wrong community without an answer, which must not
+// stop those of another.
+func snmpBreaker(d *aid.Property) string {
+	return "snmp " + d.SNMP.Host + "\x00" + d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + d.SNMP.Community
+}
+
 func (p *Pool) fetchSNMP(ctx context.Context, d *aid.Property) (gosnmp.SnmpPDU, error) {
 	community, err := p.community(d)
 	if err != nil {
 		return gosnmp.SnmpPDU{}, err
 	}
-	got, err := p.guarded(ctx, "snmp "+d.SNMP.Host, d.Href, func() (any, error) {
+	got, err := p.guarded(ctx, snmpBreaker(d), d.Href, func() (any, error) {
 		return p.snmpRequest(ctx, d, community, func(c *gosnmp.GoSNMP) (*gosnmp.SnmpPacket, error) {
 			return c.Get([]string{d.SNMP.OID})
 		})
@@ -110,11 +118,17 @@ func snmpValue(d *aid.Property, v gosnmp.SnmpPDU) (any, error) {
 	var x any
 	switch v.Type {
 	case gosnmp.Integer, gosnmp.Counter32, gosnmp.Gauge32, gosnmp.TimeTicks, gosnmp.Uinteger32, gosnmp.Counter64:
-		x, _ = gosnmp.ToBigInt(v.Value).Float64()
-	case gosnmp.OpaqueFloat:
-		x = float64(v.Value.(float32))
-	case gosnmp.OpaqueDouble:
-		x = v.Value.(float64)
+		n := gosnmp.ToBigInt(v.Value)
+		// Beyond 2^53 a float64 rounds integers, as Modbus and OPC UA refuse too.
+		if n.CmpAbs(big.NewInt(1<<53-1)) > 0 {
+			return nil, fmt.Errorf("%s: %v is outside the integers DataLink reads exactly", d.Href, n)
+		}
+		x, _ = n.Float64()
+	case gosnmp.OpaqueFloat, gosnmp.OpaqueDouble:
+		var err error
+		if x, err = plainValue(v.Value); err != nil {
+			return nil, fmt.Errorf("%s: %w", d.Href, err)
+		}
 	case gosnmp.OctetString:
 		b, _ := v.Value.([]byte)
 		if !utf8.Valid(b) {
@@ -122,7 +136,11 @@ func snmpValue(d *aid.Property, v gosnmp.SnmpPDU) (any, error) {
 		}
 		x = string(b)
 	case gosnmp.IPAddress, gosnmp.ObjectIdentifier:
-		x = fmt.Sprint(v.Value)
+		s, ok := v.Value.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s: no value", d.Href)
+		}
+		x = s
 	default:
 		return nil, fmt.Errorf("%s: a value of type %v can not be read", d.Href, v.Type)
 	}
@@ -189,7 +207,7 @@ func (p *Pool) sendSNMP(ctx context.Context, d *aid.Property, r *Request) Outcom
 		return failed(err, false)
 	}
 	reached := false
-	_, err = p.guarded(ctx, "snmp "+d.SNMP.Host, d.Href, func() (any, error) {
+	_, err = p.guarded(ctx, snmpBreaker(d), d.Href, func() (any, error) {
 		return p.snmpRequest(ctx, d, community, func(c *gosnmp.GoSNMP) (*gosnmp.SnmpPacket, error) {
 			reached = true
 			return c.Set([]gosnmp.SnmpPDU{*r.snmp})
