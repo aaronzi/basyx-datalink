@@ -382,6 +382,10 @@ func (r *Runner) run(ctx context.Context) {
 		var changed, first []string
 		var loop error
 		var causes []string
+		var before map[string]any // the values before this batch, for priming
+		if writes {
+			before = maps.Clone(values)
+		}
 		r.mu.Lock()
 		for _, u := range r.latest {
 			// A value from DataLink's own write is left out of the values,
@@ -434,6 +438,19 @@ func (r *Runner) run(ctx context.Context) {
 				continue
 			case len(changed) == 0:
 				silent = true
+			case len(first) > 0:
+				// First values that come with a change are taken silently
+				// first, so that only the change is written.
+				primed := before
+				for _, id := range first {
+					primed[id] = values[id]
+				}
+				for id := range stale {
+					delete(primed, id)
+				}
+				if err := r.prime(ctx, primed); err != nil {
+					r.log.Debug("priming the first values failed", "error", short(err))
+				}
 			}
 		}
 		// Sources without a value yet, or failing ones, are left out, so the

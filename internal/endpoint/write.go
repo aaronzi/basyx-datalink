@@ -491,18 +491,22 @@ func (p *Pool) opcuaRequest(ctx context.Context, d *aid.Property, r *Request, v 
 			}
 			return resp.Results[0], nil
 		})
-		if err != nil {
-			err = fmt.Errorf("%s: reading the data type: %w", d.Href, err)
-			var code ua.StatusCode
-			if !errors.As(err, &code) || unreachable(err) {
-				err = notSent{err}
-			}
-			return err
+		// Only codes that will not change refuse the write; others, such
+		// as Bad_TooManySessions, leave it to be tried again.
+		var code ua.StatusCode
+		if err == nil {
+			code = got.(*ua.DataValue).Status
+		}
+		switch {
+		case err == nil && code == ua.StatusOK:
+		case (err == nil || errors.As(err, &code)) && (refusal(code) || code == ua.StatusBadNodeIDUnknown):
+			return fmt.Errorf("%s: reading the data type: %w", d.Href, code)
+		case err != nil:
+			return notSent{fmt.Errorf("%s: reading the data type: %w", d.Href, err)}
+		default:
+			return notSent{fmt.Errorf("%s: reading the data type: %w", d.Href, code)}
 		}
 		dv := got.(*ua.DataValue)
-		if dv.Status != ua.StatusOK {
-			return fmt.Errorf("%s: reading the data type: %w", d.Href, dv.Status)
-		}
 		id, _ := dv.Value.Value().(*ua.NodeID)
 		if id == nil || id.Namespace() != 0 || opcuaDataTypes[id.IntID()] == "" {
 			return fmt.Errorf("%s: a node of data type %v can not be written", d.Href, dv.Value.Value())

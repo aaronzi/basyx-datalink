@@ -309,3 +309,21 @@ func TestDevicesOrderedPendingOfNewer(t *testing.T) {
 		t.Errorf("b=true waits behind a=2, but its pending value is gone")
 	}
 }
+
+// A sink whose retry a newer sequence cuts short has no pending value left.
+func TestDevicesOrderedRetryCutShort(t *testing.T) {
+	failed := endpoint.Outcome{Result: endpoint.Failed, Err: errors.New("down")}
+	f := &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/a": {failed}}, started: make(chan struct{}, 10)}
+	w := newDevices(f)
+	w.backoff = time.Second
+	p := writePlan(true, "a", "b")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": true})
+	<-f.started // a=1 fails, waits for the retry
+	time.Sleep(20 * time.Millisecond)
+	// The newer evaluation returns only b.
+	_ = w.Write(context.Background(), p, map[string]any{"b": false})
+	settle(t, f, "http://device.local/a=1", "http://device.local/b=false")
+	if st := w.Status(p)["a"]; st.Pending != nil {
+		t.Errorf("a shows pending %v, but nothing will write it", st.Pending.Value)
+	}
+}

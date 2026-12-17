@@ -273,7 +273,8 @@ func (w *Devices) process(q *queue, j *job) {
 			return
 		}
 		if !w.write(q, j, sink) {
-			w.dropPending(j, j.writes[i+1:])
+			// Also the sink itself, whose retry a newer job may have cut short.
+			w.dropPending(j, j.writes[i:])
 			return
 		}
 	}
