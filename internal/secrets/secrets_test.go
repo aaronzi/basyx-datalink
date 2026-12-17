@@ -43,6 +43,9 @@ func TestKey(t *testing.T) {
 	if _, err := store.Key("urn:aid", "InterfaceSNMP", "basic_sc", "snmp://switch.local/1.3"); err == nil {
 		t.Error("a binding without a key gave one")
 	}
+	if _, _, err := store.Basic("urn:aid", "InterfaceSNMP", "psk_sc", "snmp://switch.local/1.3"); err == nil {
+		t.Error("a binding with a key gave an empty user name and password")
+	}
 }
 
 func TestDefaultPorts(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"net"
 	"strconv"
 	"syscall"
@@ -111,7 +110,7 @@ func snmpValue(d *aid.Property, v gosnmp.SnmpPDU) (any, error) {
 	var x any
 	switch v.Type {
 	case gosnmp.Integer, gosnmp.Counter32, gosnmp.Gauge32, gosnmp.TimeTicks, gosnmp.Uinteger32, gosnmp.Counter64:
-		x, _ = new(big.Float).SetInt(gosnmp.ToBigInt(v.Value)).Float64()
+		x, _ = gosnmp.ToBigInt(v.Value).Float64()
 	case gosnmp.OpaqueFloat:
 		x = float64(v.Value.(float32))
 	case gosnmp.OpaqueDouble:
@@ -169,9 +168,7 @@ func snmpConvert(t gosnmp.Asn1BER, v any) (any, error) {
 	misfit := fmt.Errorf("%s does not fit an object of type %v", describe(v), t)
 	switch t {
 	case gosnmp.OctetString:
-		if s, ok := v.(string); ok {
-			return s, nil
-		}
+		return lexical(v), nil // as text/plain, the inverse of reading text
 	case gosnmp.Integer:
 		if f, ok := v.(float64); ok && f == math.Trunc(f) && f >= math.MinInt32 && f <= math.MaxInt32 {
 			return int(f), nil

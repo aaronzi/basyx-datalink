@@ -136,6 +136,10 @@ func TestWriteSNMP(t *testing.T) {
 	if _, o := write(t, pool, set("1.3.6.1.4.1.1.2.0", "string"), "eco"); o.Result != Written || string(agent.Value("1.3.6.1.4.1.1.2.0").([]byte)) != "eco" {
 		t.Errorf("string: %+v, %v", o, agent.Value("1.3.6.1.4.1.1.2.0"))
 	}
+	// A number in an OCTET STRING is its lexical form, which a read parses back.
+	if r, o := write(t, pool, set("1.3.6.1.4.1.1.2.0", "number"), 21.5); o.Result != Written || r.Payload != "21.5" || string(agent.Value("1.3.6.1.4.1.1.2.0").([]byte)) != "21.5" {
+		t.Errorf("number in a string: %+v, %+v", r, o)
+	}
 	if r, o := write(t, pool, set("1.3.6.1.4.1.1.3.0", "integer"), 4e9); o.Result != Written || r.DataType != "Gauge32" || fmt.Sprint(agent.Value("1.3.6.1.4.1.1.3.0")) != "4000000000" {
 		t.Errorf("gauge: %+v, %+v, %v", r, o, agent.Value("1.3.6.1.4.1.1.3.0"))
 	}
@@ -166,6 +170,15 @@ func TestWriteSNMP(t *testing.T) {
 	public := snmpProperty(agent.Addr, "1.3.6.1.4.1.1.1.0", "integer", "1", "")
 	if _, o := write(t, pool, public, 1.0); o.Result != Refused || o.Answer != "the agent answers NoSuchName" {
 		t.Errorf("read community, SNMPv1: %+v", o)
+	}
+
+	// Statuses that say the agent could not take the value now are failures,
+	// which the writer tries again.
+	for _, status := range []gosnmp.SNMPError{gosnmp.GenErr, gosnmp.TooBig, gosnmp.ResourceUnavailable, gosnmp.CommitFailed, gosnmp.UndoFailed} {
+		agent.FailSets(status)
+		if _, o := write(t, pool, set("1.3.6.1.4.1.1.1.0", "integer"), 2.0); o.Result != Failed || !o.Reached || !strings.Contains(o.Err.Error(), status.String()) {
+			t.Errorf("%v: %+v", status, o)
+		}
 	}
 }
 

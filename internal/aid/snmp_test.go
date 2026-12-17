@@ -36,6 +36,10 @@ func TestResolveSNMP(t *testing.T) {
 		{"other port", "snmp://h", "snmp://h:162/1.3.6.1.2.1.1.5.0", nosec, "", "", false, "leaves the endpoint's base", ""},
 		{"not an OID", "snmp://h", "sysName.0", nosec, "", "", false, "is not an OID", ""},
 		{"one number", "snmp://h", "1", nosec, "", "", false, "is not an OID", ""},
+		{"first arc above 2", "snmp://h", "4.1", nosec, "", "", false, "is not an OID", ""},
+		{"second arc of 1 above 39", "snmp://h", "1.50.3", nosec, "", "", false, "is not an OID", ""},
+		{"second arc of 2 above 39", "snmp://h", "2.999.1", nosec, "", "", false, "snmp://h:161/2.999.1", ""},
+		{"signed", "snmp://h", "+1.3.6", nosec, "", "", false, "is not an OID", ""},
 		{"empty", "snmp://h", "", nosec, "", "", false, "is not an OID", ""},
 		{"SNMPv3", "snmp://h", "1.3.6.1.2.1.1.5.0", nosec, "SNMPv3", "", false, "SNMPv1 or SNMPv2c", ""},
 		{"other scheme", "http://h", "1.3.6.1.2.1.1.5.0", nosec, "", "", false, "scheme http is not supported", ""},
@@ -66,5 +70,15 @@ func TestResolveSNMP(t *testing.T) {
 	p := &Property{Base: "snmp://h", Href: "1.3.6.1.2.1.1.3.0", Security: nosec}
 	if err := p.resolveSNMP(nil, nil, false); err != nil || p.SNMP.Version != "2c" {
 		t.Errorf("without protocolVersion: %+v, %v", p.SNMP, err)
+	}
+	// The form's snmpv_version comes before the endpoint's protocolVersion.
+	p = &Property{Base: "snmp://h", Href: "1.3.6.1.2.1.1.3.0", Security: nosec}
+	endpoint := []types.ISubmodelElement{term("protocolVersion", "SNMPv2c")}
+	if err := p.resolveSNMP(endpoint, []types.ISubmodelElement{term("snmpv_version", "snmpv:SNMPv1")}, false); err != nil || p.SNMP.Version != "1" {
+		t.Errorf("snmpv_version: %+v, %v", p.SNMP, err)
+	}
+	p = &Property{Base: "snmp://h", Href: "1.3.6.1.2.1.1.3.0", Security: nosec}
+	if err := p.resolveSNMP(endpoint, []types.ISubmodelElement{term("snmpv_version", "SNMPv3")}, false); err == nil || !strings.Contains(err.Error(), "snmpv_version") {
+		t.Errorf("snmpv_version SNMPv3: %v", err)
 	}
 }

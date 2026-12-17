@@ -93,6 +93,9 @@ func (s Store) Basic(aid, itf, scheme, base string) (username, password string, 
 	if err != nil {
 		return "", "", err
 	}
+	if b.Key.Set() {
+		return "", "", fmt.Errorf("the credential for %s %s has a key, not a user name and password", itf, scheme)
+	}
 	if username, err = b.Username.Read(); err != nil {
 		return "", "", err
 	}

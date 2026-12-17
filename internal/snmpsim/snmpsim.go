@@ -28,6 +28,7 @@ type Agent struct {
 	objects  map[string]gosnmp.SnmpPDU
 	writable map[string]bool
 	requests int
+	status   gosnmp.SNMPError // the answer to each SET, if not NoError
 }
 
 // New starts an agent with the communities until the test ends.
@@ -59,6 +60,14 @@ func (a *Agent) Value(oid string) any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.objects[strings.TrimPrefix(oid, ".")].Value
+}
+
+// FailSets makes the agent answer each SET with the error status, such as
+// GenErr; NoError sets again.
+func (a *Agent) FailSets(status gosnmp.SNMPError) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.status = status
 }
 
 // Requests gives how many requests the agent answered.
@@ -114,6 +123,8 @@ func (a *Agent) answer(req *gosnmp.SnmpPacket) *gosnmp.SnmpPacket {
 			resp.Variables = append(resp.Variables, gosnmp.SnmpPDU{Name: oid, Type: gosnmp.NoSuchObject})
 		case req.PDUType != gosnmp.SetRequest:
 			return fail(i, gosnmp.GenErr, gosnmp.GenErr)
+		case a.status != gosnmp.NoError:
+			return fail(i, a.status, a.status)
 		case req.Community != a.write:
 			return fail(i, gosnmp.NoAccess, gosnmp.NoSuchName)
 		case !ok:

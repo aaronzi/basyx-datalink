@@ -459,8 +459,10 @@ connects with security policy None and an anonymous session.
 An SNMP interface (AID 1.2, section 2.24.7) has an `snmp` `base` with
 the agent's host and port, 161 by default. The `href` is the OID, such as
 `1.3.6.1.2.1.1.5.0`, with or without a leading dot or `/`, or
-`snmp://host:port/OID` at the base's agent. `protocolVersion` of
-`EndpointMetadata` is `SNMPv1` or `SNMPv2c`, the default; SNMPv3 gives an
+`snmp://host:port/OID` at the base's agent; an OID that BER can not encode,
+such as one whose first number is above 2, gives an invalid mapping. The
+form's `snmpv_version` of the WoT SNMP binding, else `protocolVersion` of
+`EndpointMetadata`, is `SNMPv1` or `SNMPv2c`, the default; SNMPv3 gives an
 invalid mapping. The optional `snmpv_pduType` of the form, from the WoT
 SNMP binding in appendix E, must be `GetRequestPDU` for a source and
 `SetRequestPDU` for a sink; without it a form does both. A property of type

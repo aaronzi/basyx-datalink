@@ -300,12 +300,20 @@ of such an interface.
 MQTT: the payload is encoded as for HTTP. The topic is the form's `href`
 as for subscriptions, and a topic with `+` or `#` gives an invalid mapping.
 
+With QoS 1 or 2, the broker's acknowledgement counts as written; MQTT 5
+reason codes from 0x80, such as 0x87 (not authorized), are refused. With
+QoS 0, the default of `mqv_qos`, there is no acknowledgement and the write
+counts as sent, not written. In no case does DataLink learn whether the
+device took the value. A retained message is delivered again to the device
+when it subscribes, which is what the AID's author asked for with
+`mqv_retain`.
+
 SNMP: a SET must name the object's type, which the AID does not give.
 DataLink reads it with a GET once, keeps it until it restarts, and
 converts the value to it: INTEGER takes an integer of 32 bits, Gauge32,
-TimeTicks and Unsigned32 one from 0 to 2^32 - 1, and an OCTET STRING a
-string. Other types, such as the counters, which SMIv2 makes read-only,
-are refused. No object at the OID is refused too. The community is the
+TimeTicks and Unsigned32 one from 0 to 2^32 - 1, and an OCTET STRING the
+value's lexical form, as `text/plain` does. Other types, such as the
+counters, which SMIv2 makes read-only, are refused. No object at the OID is refused too. The community is the
 key bound to the form's or endpoint's `psk` scheme, as for reads; agents
 commonly let a separate community write, such as `private`, so the AID
 can give the writable objects a form `security` of their own. An error
@@ -316,13 +324,6 @@ An agent drops a request with a community it does not know, so a wrong
 community shows as a failure without an answer, not as a refusal. SNMPv1
 and v2c send the community in clear text, so anyone on the network path
 can read it and change a write.
-With QoS 1 or 2, the broker's acknowledgement counts as written; MQTT 5
-reason codes from 0x80, such as 0x87 (not authorized), are refused. With
-QoS 0, the default of `mqv_qos`, there is no acknowledgement and the write
-counts as sent, not written. In no case does DataLink learn whether the
-device took the value. A retained message is delivered again to the device
-when it subscribes, which is what the AID's author asked for with
-`mqv_retain`.
 
 Actions: AID 1.2 defines nothing inside `actions`, so an action as a sink
 gives an invalid mapping. When an AID version defines them, an action

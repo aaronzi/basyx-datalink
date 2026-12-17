@@ -42,13 +42,19 @@ func (p *Property) resolveSNMP(endpoint, form []types.ISubmodelElement, write bo
 			return fmt.Errorf("security scheme %s (%s): SNMP takes psk, whose key is the community string, or nosec", name, scheme)
 		}
 	}
-	switch version := strings.TrimPrefix(strings.ToLower(aasutil.PropertyValue(endpoint, "", "protocolVersion")), "snmpv:"); version {
+	// The form's snmpv_version of the WoT binding (AID 1.2, E.1.3.2), else
+	// the endpoint's protocolVersion.
+	term, version := "snmpv_version", aasutil.PropertyValue(form, "", "snmpv_version")
+	if version == "" {
+		term, version = "protocolVersion", aasutil.PropertyValue(endpoint, "", "protocolVersion")
+	}
+	switch strings.TrimPrefix(strings.ToLower(version), "snmpv:") {
 	case "", "snmpv2c":
 		s.Version = "2c"
 	case "snmpv1":
 		s.Version = "1"
 	default:
-		return fmt.Errorf("protocolVersion %q: SNMP is read with SNMPv1 or SNMPv2c", version)
+		return fmt.Errorf("%s %q: SNMP is read with SNMPv1 or SNMPv2c", term, version)
 	}
 	switch pdu := strings.TrimPrefix(aasutil.PropertyValue(form, "", "snmpv_pduType"), "snmpv:"); {
 	case !write && pdu != "" && pdu != "GetRequestPDU":
@@ -89,15 +95,21 @@ func (p *Property) resolveSNMP(endpoint, form []types.ISubmodelElement, write bo
 	return nil
 }
 
-// checkOID gives the OID without a leading dot if it is one: at least two
-// numbers of 32 bits, separated by dots.
+// checkOID gives the OID without a leading dot if it is one that can be
+// encoded (X.690, 8.19): at least two numbers of 32 bits, separated by
+// dots, the first 0, 1 or 2, and the second below 40 if the first is 0 or 1.
 func checkOID(oid string) (string, error) {
 	oid = strings.TrimPrefix(oid, ".")
 	parts := strings.Split(oid, ".")
-	for _, part := range parts {
-		if _, err := strconv.ParseUint(part, 10, 32); err != nil || len(parts) < 2 || part[0] == '+' {
+	arcs := make([]uint64, len(parts))
+	for i, part := range parts {
+		var err error
+		if arcs[i], err = strconv.ParseUint(part, 10, 32); err != nil {
 			return "", fmt.Errorf("href %q is not an OID, such as 1.3.6.1.2.1.1.5.0", oid)
 		}
+	}
+	if len(arcs) < 2 || arcs[0] > 2 || arcs[0] < 2 && arcs[1] >= 40 {
+		return "", fmt.Errorf("href %q is not an OID, such as 1.3.6.1.2.1.1.5.0", oid)
 	}
 	return oid, nil
 }
