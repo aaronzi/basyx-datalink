@@ -324,8 +324,8 @@ The device writer works like the AAS writer of
 * A refused write is not retried. It is sent again only when the value
   changes, since a device refuses most values for good (out of range,
   not writable). Unlike AAS writes, there is no resend after 30 seconds.
-* By default, the sinks of one evaluation are written in no defined
-  order, each on its own.
+* With `orderRelevant` false, as the template sets it, the sinks of one
+  evaluation are written in no defined order, each on its own.
 * As for AAS writes, the writer checks the owner of the AIMC before each
   write, and a stopping plan's pending values are dropped. With the
   silent evaluation at start, a change is written by at most one
