@@ -85,3 +85,22 @@ func TestWritePlanLoopKeepsWrittenResult(t *testing.T) {
 		t.Errorf("b was written with 2, yet its result is %q: %s", st.Result, st.Error)
 	}
 }
+
+// A loop ends when its source loses its value.
+func TestWritePlanLoopEndsWhenEmptied(t *testing.T) {
+	dev := &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}
+	p := plan.Plan{ID: "aimc#0", Fingerprint: "fp",
+		Script:  compile(t, `function aimc_main(s) return { out = (s.a or 0) + s.b } end`),
+		Sources: []plan.Source{{ID: "a", Submodel: "sm", Path: "A"}, {ID: "b", Submodel: "sm", Path: "B"}},
+		Sinks:   []plan.Sink{{ID: "out", Device: dev}}}
+	wrote := func(_, path string, v any) (string, bool) { return "aimc#9", path == "A" && v == 7.0 }
+	r := start(context.Background(), p, &fakeSources{}, newSinks(), &fakeDevices{fakeSinks: newSinks()}, wrote, quiet)
+	t.Cleanup(r.Stop)
+	push := pushTo(r)
+	push(update{source: "a", value: 1.0, cause: "start"}, update{source: "b", value: 1.0, cause: "start"})
+	push(update{source: "a", value: 7.0, cause: "e1"}, update{source: "b", value: 1.0, cause: "e1"})
+	push(update{source: "a", cause: "e2"}, update{source: "b", value: 2.0, cause: "e2"})
+	if st := r.Status(); st.State != "running" {
+		t.Errorf("%s: %s", st.State, st.Error)
+	}
+}

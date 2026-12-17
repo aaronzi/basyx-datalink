@@ -426,11 +426,11 @@ func (r *Runner) run(ctx context.Context) {
 					reads[u.source] = u
 					continue
 				}
-				delete(looping, u.source)
 			}
 			// A read without a value counts as seen: the value that comes
 			// next is a change.
 			if writes && u.err == nil {
+				delete(looping, u.source)
 				old, had := values[u.source]
 				switch {
 				case !seen[u.source]:
@@ -544,7 +544,12 @@ func (r *Runner) run(ctx context.Context) {
 			// Most likely a transformation that reads a source without a fresh
 			// value, as the demo's do: nothing is written until it has one.
 			r.log.Debug("waiting for sources", "error", short(err))
-			if state != "" || len(looping) > 0 || len(stale) > 0 {
+			// As for read-only plans before writes, a stale source replaces
+			// an earlier error, and waiting keeps the state otherwise.
+			if len(stale) > 0 {
+				evalErr = ""
+			}
+			if len(stale) > 0 || writes && (state != "" || len(looping) > 0) {
 				settle()
 			}
 			outcome, result = resultWaiting, "waiting"
