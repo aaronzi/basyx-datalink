@@ -134,6 +134,7 @@ func TestWriteSNMP(t *testing.T) {
 	agent.Set("1.3.6.1.4.1.1.3.0", gosnmp.Gauge32, uint32(0), true)
 	agent.Set("1.3.6.1.4.1.1.4.0", gosnmp.Integer, 0, false)
 	agent.Set("1.3.6.1.4.1.1.5.0", gosnmp.Counter32, uint32(0), true)
+	agent.Set("1.3.6.1.4.1.1.6.0", gosnmp.Null, nil, true)
 	pool := snmpPool(t, agent.Addr)
 	set := func(oid, typ string) *aid.Property { return snmpProperty(agent.Addr, oid, typ, "2c", "psk_sc") }
 
@@ -147,6 +148,15 @@ func TestWriteSNMP(t *testing.T) {
 	// A number in an OCTET STRING is its lexical form, which a read parses back.
 	if r, o := write(t, pool, set("1.3.6.1.4.1.1.2.0", "number"), 21.5); o.Result != Written || r.Payload != "21.5" || string(agent.Value("1.3.6.1.4.1.1.2.0").([]byte)) != "21.5" {
 		t.Errorf("number in a string: %+v, %+v", r, o)
+	}
+	// A type that can not be set is not kept: once the agent has the
+	// object, the next write reads its type again.
+	if _, err := pool.Prepare(context.Background(), set("1.3.6.1.4.1.1.6.0", "integer"), 1.0); err == nil || !strings.Contains(err.Error(), "Null can not be set") {
+		t.Errorf("Null: %v", err)
+	}
+	agent.Set("1.3.6.1.4.1.1.6.0", gosnmp.Integer, 0, true)
+	if _, o := write(t, pool, set("1.3.6.1.4.1.1.6.0", "integer"), 1.0); o.Result != Written {
+		t.Errorf("after Null: %+v", o)
 	}
 	if r, o := write(t, pool, set("1.3.6.1.4.1.1.3.0", "integer"), 4e9); o.Result != Written || r.DataType != "Gauge32" || fmt.Sprint(agent.Value("1.3.6.1.4.1.1.3.0")) != "4000000000" {
 		t.Errorf("gauge: %+v, %+v, %v", r, o, agent.Value("1.3.6.1.4.1.1.3.0"))

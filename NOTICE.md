@@ -95,7 +95,8 @@ demo's simulator. The server uses Google's uuid (BSD-3-Clause):
 * https://github.com/gopcua/opcua
 * https://github.com/google/uuid
 
-GoSNMP (BSD-2-Clause), the SNMP client, whose message codec the test agent
+GoSNMP (BSD-2-Clause, and BSD-3-Clause for its code from Go's ASN.1
+package), the SNMP client, whose message codec the test agent
 uses too:
 
 * https://github.com/gosnmp/gosnmp

@@ -1503,7 +1503,7 @@ Foundation in the change that first uses it.
 | OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
-| SNMP | `github.com/gosnmp/gosnmp` | BSD-2-Clause | #42 |
+| SNMP | `github.com/gosnmp/gosnmp` | BSD-2-Clause, BSD-3-Clause (code from Go's ASN.1 package) | #42 |
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
 | Admin tokens | `github.com/coreos/go-oidc/v3` | Apache-2.0 | 3 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |

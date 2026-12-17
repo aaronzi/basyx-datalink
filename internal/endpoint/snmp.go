@@ -11,6 +11,7 @@ import (
 	"math"
 	"math/big"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -172,8 +173,11 @@ func (p *Pool) prepareSNMP(ctx context.Context, d *aid.Property, r *Request, v a
 		}
 		typ = pdu.Type
 		// shortcut: an object's type is read once per process; an agent
-		// that changes it needs a restart of DataLink.
-		p.dataTypes.Store(key, typ)
+		// that changes it needs a restart of DataLink. A type that can not
+		// be set, such as Null, is read again by the next write.
+		if settable(pdu.Type) {
+			p.dataTypes.Store(key, typ)
+		}
 	}
 	t := typ.(gosnmp.Asn1BER)
 	x, err := snmpConvert(t, v)
@@ -185,8 +189,14 @@ func (p *Pool) prepareSNMP(ctx context.Context, d *aid.Property, r *Request, v a
 	return nil
 }
 
+// settable tells whether DataLink sets objects of a type. Counters are
+// read-only in SMIv2.
+func settable(t gosnmp.Asn1BER) bool {
+	return slices.Contains([]gosnmp.Asn1BER{gosnmp.OctetString, gosnmp.Integer, gosnmp.Gauge32, gosnmp.TimeTicks, gosnmp.Uinteger32}, t)
+}
+
 // snmpConvert converts a value to an SNMP type that can be set, with a
-// range check. Counters are read-only in SMIv2.
+// range check.
 func snmpConvert(t gosnmp.Asn1BER, v any) (any, error) {
 	misfit := fmt.Errorf("%s does not fit an object of type %v", describe(v), t)
 	switch t {
