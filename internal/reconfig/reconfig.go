@@ -42,6 +42,9 @@ type Loop struct {
 	Resync   time.Duration
 	Debounce time.Duration // how long events are collected after the first one
 	Log      *slog.Logger
+	// Trigger, if set, gets every update event, for the plans that write
+	// to devices and read their AAS sources on events.
+	Trigger func(submodel, cause string)
 
 	plans   map[string][]plan.Plan // by AIMC ID
 	readers map[string][]string    // submodel ID to the AIMCs whose plans read it
@@ -89,6 +92,10 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case <-lost:
 			l.Log.Debug("events may be missing; running a full discovery")
 			full.Reset(0)
+			// Write plans read their sources again, for changes in the gap.
+			if l.Trigger != nil {
+				l.Trigger("", "lost events")
+			}
 		case <-changed:
 			l.moved(ctx)
 			full.Reset(0)
@@ -113,6 +120,9 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case e := <-incoming:
 			if l.seen.add(e.ID) {
 				continue
+			}
+			if e.Type == events.SubmodelUpdated && l.Trigger != nil {
+				l.Trigger(e.Subject, "event "+e.ID)
 			}
 			// The feed and Kafka read from a minute before the start, so
 			// older events are replays and not lag.

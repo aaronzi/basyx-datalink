@@ -104,6 +104,7 @@ type harness struct {
 	lost    chan struct{}
 	mu      sync.Mutex
 	applied [][]string // fingerprints per Apply
+	trigger []string   // submodel/event per Trigger
 	cancel  context.CancelFunc
 	done    chan struct{}
 	loop    *Loop
@@ -132,6 +133,11 @@ func startAs(t *testing.T, f *fake, resync time.Duration, m members.Set) *harnes
 		Resync:   resync,
 		Debounce: 20 * time.Millisecond,
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Trigger: func(submodel, cause string) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.trigger = append(h.trigger, submodel+"/"+cause)
+		},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel, h.loop = cancel, l
@@ -690,5 +696,25 @@ func TestSeenForgetsTheOldest(t *testing.T) {
 	}
 	if len(s.ids) != seenMax || s.ids["0"] || !s.ids["1"] {
 		t.Fatalf("%d IDs remembered, oldest kept %v", len(s.ids), s.ids["0"])
+	}
+}
+
+// TestUpdatesTrigger: each update event, once, reaches the plans that
+// write to devices, which read their AAS sources on it.
+func TestUpdatesTrigger(t *testing.T) {
+	f := newFake()
+	h := start(t, f)
+	h.wait(1)
+	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: "urn:operational-data"}
+	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: "urn:operational-data"}
+	h.in <- events.Event{ID: "2", Type: events.SubmodelCreated, Subject: "urn:other"}
+	h.quiet(1)
+	// After lost events, write plans read all their sources again.
+	h.lost <- struct{}{}
+	h.wait(2)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !slices.Equal(h.trigger, []string{"urn:operational-data/event 1", "/lost events"}) {
+		t.Errorf("triggered %q", h.trigger)
 	}
 }

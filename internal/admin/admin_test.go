@@ -93,7 +93,7 @@ func (f *fakeTester) Read(_ context.Context, ref types.IReference) (any, error) 
 	return f.value, f.err
 }
 
-func (f *fakeTester) DryRun(_ context.Context, mapping types.ISubmodelElement) dryrun.Result {
+func (f *fakeTester) DryRun(_ context.Context, mapping types.ISubmodelElement, _ map[string]any) dryrun.Result {
 	f.mapping = mapping
 	return f.result
 }

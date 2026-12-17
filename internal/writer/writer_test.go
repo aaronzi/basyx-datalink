@@ -469,3 +469,70 @@ func TestLexical(t *testing.T) {
 		}
 	}
 }
+
+func TestWroteTo(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	_ = write(w, p, sink, 3.0)
+	eventually(t, r, "3")
+	for _, v := range []any{3.0, "3"} {
+		if id, ok := w.WroteTo("urn:sm", "Power.Total", v); !ok || id != "urn:aimc#0" {
+			t.Errorf("%v: %s %v", v, id, ok)
+		}
+	}
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 4.0); ok {
+		t.Error("4 was not written")
+	}
+	w.Forget(p)
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); !ok {
+		t.Error("dropped by Forget, while the plan restarts")
+	}
+	w.Retain([]plan.Plan{{ID: p.ID, Fingerprint: "fp2", Sinks: []plan.Sink{sink}}})
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); !ok {
+		t.Error("dropped while a running plan writes the element")
+	}
+	w.Retain(nil)
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); ok {
+		t.Error("kept after no plan writes the element")
+	}
+}
+
+// A write that lands while its plan restarts is remembered for the loop
+// check.
+func TestWroteToWriteDuringRestart(t *testing.T) {
+	r := &recorder{}
+	w := newWriter(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	_ = write(w, p, sink, 3.0)
+	eventually(t, r, "3")
+	gate := make(chan struct{})
+	r.mu.Lock()
+	r.gate = gate
+	r.mu.Unlock()
+	_ = write(w, p, sink, 4.0)
+	for deadline := time.Now().Add(2 * time.Second); ; {
+		r.mu.Lock()
+		n := r.attempts
+		r.mu.Unlock()
+		if n == 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	w.Forget(p) // Apply: the plan restarts with a new fingerprint
+	close(gate)
+	eventually(t, r, "3", "4")
+	time.Sleep(20 * time.Millisecond)
+	w.Retain([]plan.Plan{{ID: p.ID, Fingerprint: "fp2", Sinks: []plan.Sink{sink}}}) // the restarted plan
+	if id, ok := w.WroteTo("urn:sm", "Power.Total", 4.0); !ok {
+		t.Errorf("4 is in the AAS, written by DataLink, but WroteTo says no (%q)", id)
+	}
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); ok {
+		t.Errorf("3 is no longer in the AAS, but WroteTo says DataLink wrote it")
+	}
+}

@@ -105,7 +105,8 @@ func (s Store) Basic(aid, itf, scheme, base string) (username, password string, 
 }
 
 // defaultPorts are left out of origins, so http://h and http://h:80 match.
-var defaultPorts = map[string]string{"http": "80", "https": "443", "mqtt": "1883", "tcp": "1883", "opc.tcp": "4840"}
+var defaultPorts = map[string]string{"http": "80", "https": "443", "mqtt": "1883", "tcp": "1883", "opc.tcp": "4840",
+	"modbus+tcp": "502", "modbus": "502"}
 
 // Origin gives scheme://host[:port] in lower case without a default port,
 // or "".

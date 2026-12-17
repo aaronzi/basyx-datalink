@@ -58,15 +58,7 @@ func (e ModbusException) Error() string {
 
 func (p *Pool) fetchModbus(ctx context.Context, d *aid.Property) ([]byte, error) {
 	m := d.Modbus
-	key := fmt.Sprintf("%s/%d", m.Host, m.Unit)
-	p.mu.Lock()
-	c := p.modbus[key]
-	if c == nil {
-		c = &modbusConn{lock: make(chan struct{}, 1)}
-		p.modbus[key] = c
-	}
-	p.mu.Unlock()
-	data, err := c.read(ctx, p.guard, m)
+	data, err := p.modbusConn(m).read(ctx, p.guard, m)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", d.Href, err)
 	}
@@ -85,14 +77,30 @@ func decodeModbusValue(d *aid.Property, data []byte) (any, error) {
 // connection that fails is closed and dialed again after the backoff; until
 // then reads fail at once with the error that started it.
 func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Modbus) ([]byte, error) {
+	data, err := c.do(ctx, guard, m, func(conn net.Conn, id uint16) ([]byte, error) { return exchange(conn, id, m) })
+	var n notSent
+	if errors.As(err, &n) {
+		err = n.error
+	}
+	return data, err
+}
+
+// notSent is an error from before a request was sent to the device.
+type notSent struct{ error }
+
+func (n notSent) Unwrap() error { return n.error }
+
+// do runs one exchange on the connection, dialing it first if needed. Its
+// errors from before the exchange are notSent.
+func (c *modbusConn) do(ctx context.Context, guard *netguard.Guard, m *aid.Modbus, request func(net.Conn, uint16) ([]byte, error)) ([]byte, error) {
 	select {
 	case c.lock <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, notSent{ctx.Err()}
 	}
 	defer func() { <-c.lock }()
 	if err := ctx.Err(); err != nil { // a stopped plan sends nothing more
-		return nil, err
+		return nil, notSent{err}
 	}
 	if c.idle != nil {
 		c.idle.Stop()
@@ -105,7 +113,7 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 	}
 	if c.conn == nil {
 		if time.Now().Before(c.retry) {
-			return nil, c.err
+			return nil, notSent{c.err}
 		}
 		dctx, cancel := context.WithDeadline(ctx, deadline)
 		conn, err := guard.DialContext(dctx, "tcp", m.Host)
@@ -114,11 +122,11 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 			if conn != nil { // dialed just before the cancel
 				_ = conn.Close()
 			}
-			return nil, ctx.Err()
+			return nil, notSent{ctx.Err()}
 		}
 		if err != nil {
 			c.fail(err)
-			return nil, err
+			return nil, notSent{err}
 		}
 		c.conn = conn
 		connections.Add(context.Background(), 1, modbusConnection)
@@ -128,7 +136,7 @@ func (c *modbusConn) read(ctx context.Context, guard *netguard.Guard, m *aid.Mod
 	c.id++
 	// A cancel ends the exchange at once rather than after the timeout.
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
-	data, err := exchange(conn, c.id, m)
+	data, err := request(conn, c.id)
 	if !stop() {
 		// The cancel may still move the deadline of the next read, so the
 		// connection is not used again.
@@ -170,16 +178,30 @@ func (c *modbusConn) close() {
 	}
 }
 
-// exchange writes a read request in Modbus TCP framing (MBAP header and
-// PDU) and reads its response.
+// exchange sends a read request and gives the data of its response.
 func exchange(conn net.Conn, id uint16, m *aid.Modbus) ([]byte, error) {
-	req := make([]byte, 12)
+	pdu, err := transact(conn, id, m, binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16([]byte{m.Function}, m.Address), m.Quantity))
+	if err != nil {
+		return nil, err
+	}
+	size := 2 * int(m.Quantity)
+	if m.Bits() {
+		size = (int(m.Quantity) + 7) / 8
+	}
+	if int(pdu[1]) != size || len(pdu) != 2+size {
+		return nil, fmt.Errorf("response with %d data bytes, want %d", len(pdu)-2, size)
+	}
+	return pdu[2:], nil
+}
+
+// transact writes a request PDU in Modbus TCP framing (MBAP header and
+// PDU) and gives the response's PDU, or its exception.
+func transact(conn net.Conn, id uint16, m *aid.Modbus, request []byte) ([]byte, error) {
+	req := make([]byte, 7, 7+len(request))
 	binary.BigEndian.PutUint16(req[0:], id)
-	binary.BigEndian.PutUint16(req[4:], 6) // unit, function, address, quantity
-	req[6], req[7] = m.Unit, m.Function
-	binary.BigEndian.PutUint16(req[8:], m.Address)
-	binary.BigEndian.PutUint16(req[10:], m.Quantity)
-	if _, err := conn.Write(req); err != nil {
+	binary.BigEndian.PutUint16(req[4:], uint16(1+len(request)))
+	req[6] = m.Unit
+	if _, err := conn.Write(append(req, request...)); err != nil {
 		return nil, err
 	}
 
@@ -202,20 +224,13 @@ func exchange(conn net.Conn, id uint16, m *aid.Modbus) ([]byte, error) {
 	case pdu[0] != m.Function:
 		return nil, fmt.Errorf("response for function %d, not %d", pdu[0], m.Function)
 	}
-	size := 2 * int(m.Quantity)
-	if m.Function == aid.ReadCoils || m.Function == aid.ReadDiscreteInputs {
-		size = (int(m.Quantity) + 7) / 8
-	}
-	if int(pdu[1]) != size || len(pdu) != 2+size {
-		return nil, fmt.Errorf("response with %d data bytes, want %d", len(pdu)-2, size)
-	}
-	return pdu[2:], nil
+	return pdu, nil
 }
 
 // decodeModbus turns coils or registers into a value by modv_type and the
 // byte and word order.
 func decodeModbus(m *aid.Modbus, data []byte) (any, error) {
-	if m.Function == aid.ReadCoils || m.Function == aid.ReadDiscreteInputs {
+	if m.Bits() {
 		bits := make([]any, m.Quantity)
 		for i := range bits {
 			bits[i] = data[i/8]&(1<<(i%8)) != 0

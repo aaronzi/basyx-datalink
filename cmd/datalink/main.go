@@ -149,6 +149,9 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	w.Owns = owned(replicas)
 	go w.Run(ctx)
 	supervisor := runtime.NewSupervisor(pool, w, log)
+	devices := writer.NewDevices(pool, cfg.Devices.Writes.MaxPerSecond, log)
+	devices.Owns = owned(replicas)
+	supervisor.Devices, supervisor.WroteTo, supervisor.Retain = devices, w.WroteTo, w.Retain
 	if cfg.Metrics.Listen != "" {
 		_, stopMetrics, err := serveMetrics(cfg.Metrics.Listen, supervisor.Status, log)
 		if err != nil {
@@ -166,6 +169,8 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 			CallStackSize:   cfg.Lua.CallStackSize,
 			RegistryMaxSize: cfg.Lua.RegistryMaxSize,
 		},
+		Writes: cfg.Devices.Writes.Allow,
+		Events: cfg.Events.Source != "none",
 	}
 	log.Info("DataLink started", "repository", cfg.AAS.SubmodelRepository,
 		"aasRegistry", cfg.AAS.AASRegistry, "submodelRegistry", cfg.AAS.SubmodelRegistry,
@@ -249,6 +254,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		Resync:   cfg.Events.Resync,
 		Debounce: 500 * time.Millisecond,
 		Log:      log,
+		Trigger:  supervisor.Trigger,
 	}
 	if cfg.Admin.Listen != "" {
 		_, stopAdmin, err := serveAdmin(cfg, admin.API{Browser: pool, Tester: dryrun.Tester{AAS: aas, Sources: pool, Options: options}, Plans: supervisor.Status, Ready: ready(loop.Ready, replicas), Reload: missed, Log: log})

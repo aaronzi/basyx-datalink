@@ -71,6 +71,10 @@ type Pool struct {
 	breakers map[string]*breaker      // of failing HTTP and OPC UA endpoints
 	polls    map[string]*pollGroup    // by request and interval
 	opcua    map[string]*opcuaSession // by aid.OPCUA.Key
+	// publishers are the MQTT connections for writes, apart from those of
+	// the subscriptions, which close once no plan subscribes.
+	publishers map[string]*publisher
+	dataTypes  sync.Map // the OPC UA data types of written nodes, by session key and node
 
 	// OPCUASecurity is for OPC UA channels with a security policy. Set it
 	// before the pool is used.
@@ -113,6 +117,8 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas aasclient.Submodels
 		breakers: map[string]*breaker{},
 		polls:    map[string]*pollGroup{},
 		opcua:    map[string]*opcuaSession{},
+
+		publishers: map[string]*publisher{},
 	}
 }
 
@@ -618,4 +624,14 @@ func convert(v any, typ string) (any, error) {
 		return nil, errors.New("no value")
 	}
 	return v, nil
+}
+
+// JSONValue gives a value as JSON can encode it. A device can deliver NaN
+// or infinity as a float without a type in the AID, which JSON has not;
+// they come as text, as would anything else JSON refuses.
+func JSONValue(v any) any {
+	if _, err := json.Marshal(v); err != nil {
+		return fmt.Sprint(v)
+	}
+	return v
 }

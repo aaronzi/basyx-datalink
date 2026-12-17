@@ -25,6 +25,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
@@ -85,6 +86,15 @@ type Config struct {
 
 	Allowlist   []netguard.Entry  `yaml:"allowlist"`
 	Credentials []secrets.Binding `yaml:"credentials"`
+
+	// Devices are DataLink's writes to assets, which are off until Allow
+	// names an AID interface.
+	Devices struct {
+		Writes struct {
+			MaxPerSecond float64           `yaml:"maxPerSecond"` // per device endpoint
+			Allow        []plan.WriteAllow `yaml:"allow"`
+		} `yaml:"writes"`
+	} `yaml:"devices"`
 
 	// OPCUA is DataLink's identity toward OPC UA servers and the servers it
 	// trusts, for interfaces whose uav_channelsec asks for a security policy.
@@ -221,6 +231,7 @@ type Config struct {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	c.AAS.Writes.MaxPerSecond = 50
+	c.Devices.Writes.MaxPerSecond = 10
 	c.Polling.Default = 10 * time.Second
 	c.Polling.Minimum = 100 * time.Millisecond
 	c.Events.Source = "none"
@@ -405,6 +416,17 @@ func (c *Config) check() error {
 	}
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	if v := c.Devices.Writes.MaxPerSecond; !(v > 0 && v <= 10000) {
+		problems = append(problems, "devices.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	for i, a := range c.Devices.Writes.Allow {
+		if a.AID == "" || a.Interface == "" || a.Origin == "" || len(a.From) == 0 {
+			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d] needs aid, interface, origin and from", i))
+		}
+		if err := secrets.CheckOrigin(a.Origin); a.Origin != "" && err != nil {
+			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d]: %v", i, err))
+		}
 	}
 	if c.Admin.Token.Check() != nil {
 		problems = append(problems, "admin.token needs one of env, file or vault")

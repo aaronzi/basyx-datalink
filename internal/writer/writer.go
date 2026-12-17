@@ -65,6 +65,14 @@ type Writer struct {
 	recheck  time.Duration     // after which held-back values are checked again
 	waiting  bool              // a recheck is due
 	wake     chan struct{}
+	// elements are the last values written to each element, by submodel
+	// and path, for the loop check of plans that write to devices.
+	elements map[string]elementWrite
+}
+
+type elementWrite struct {
+	planID, lexical string
+	valueType       types.DataTypeDefXSD
 }
 
 type written struct {
@@ -94,6 +102,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 		retry:    30 * time.Second,
 		recheck:  time.Second,
 		wake:     make(chan struct{}, 1),
+		elements: map[string]elementWrite{},
 	}
 	w.patch = func(ctx context.Context, sink plan.Sink, p types.IProperty) error {
 		return aas.Patch(ctx, sink.Submodel, sink.Path, p)
@@ -166,6 +175,45 @@ func (w *Writer) Forget(p *plan.Plan) {
 			delete(w.refused, k)
 		}
 	}
+	// The elements it wrote stay until Retain: a plan that restarts has not
+	// written yet, and its last values still loop back.
+}
+
+// Retain drops the elements written by plans that stopped, unless one of
+// the running plans writes to them.
+func (w *Writer) Retain(running []plan.Plan) {
+	keep := map[string]bool{}
+	for _, p := range running {
+		for _, sink := range p.Sinks {
+			if sink.Device == nil {
+				keep[sink.Submodel+"\x00"+sink.Path] = true
+			}
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for e := range w.elements {
+		if !keep[e] {
+			delete(w.elements, e)
+		}
+	}
+}
+
+// WroteTo tells whether the value is the one this writer last wrote to the
+// element, and by which plan.
+func (w *Writer) WroteTo(submodel, path string, value any) (planID string, ok bool) {
+	w.mu.Lock()
+	e, found := w.elements[submodel+"\x00"+path]
+	w.mu.Unlock()
+	if !found {
+		return "", false
+	}
+	// AAS servers give some values as text, such as xs:decimal.
+	if s, ok := value.(string); ok {
+		return e.planID, s == e.lexical
+	}
+	lexical, err := Lexical(value, e.valueType)
+	return e.planID, err == nil && lexical == e.lexical
 }
 
 // Failure gives the first sink of the plan whose last write failed, why,
@@ -276,7 +324,7 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	// A span per attempt, under the evaluation that gave the value. Values
 	// are not recorded, as they are not logged above debug level.
 	ctx, span := tracer.Start(trace.ContextWithSpanContext(ctx, it.span), "write", trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(attribute.String("datalink.plan", it.planID), attribute.String("datalink.sink", it.sink.ID),
+		trace.WithAttributes(attribute.String("datalink.plan", it.planID), attribute.String("datalink.sink", it.sink.ID), attribute.String("datalink.target", "aas"),
 			attribute.String("datalink.submodel", it.sink.Submodel), attribute.String("datalink.path", it.sink.Path)))
 	defer span.End()
 	p := types.NewProperty(it.sink.ValueType)
@@ -299,6 +347,11 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if err == nil {
+		// Also for a plan forgotten meanwhile: the value is in the AAS. Retain
+		// drops it if no running plan writes the element.
+		w.elements[it.sink.Submodel+"\x00"+it.sink.Path] = elementWrite{it.planID, it.lexical, it.sink.ValueType}
+	}
 	if !w.live[k] {
 		return
 	}

@@ -77,6 +77,16 @@ func (s *Server) Set(name string, value any) {
 	s.srv.ChangeNotification(nodeID)
 }
 
+// Value gives the value of a variable that Set added, such as one a client
+// wrote.
+func (s *Server) Value(name string) any {
+	n := s.ns.Node(ua.NewStringNodeID(s.ns.ID(), name))
+	if n == nil {
+		return nil
+	}
+	return n.Value().Value.Value()
+}
+
 // SetAttribute sets an attribute of a variable that Set added, such as a
 // data type other than the one Set gave it, or another access level.
 func (s *Server) SetAttribute(name string, attr ua.AttributeID, value any) {

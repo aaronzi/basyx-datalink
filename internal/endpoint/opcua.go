@@ -370,7 +370,16 @@ func (s *opcuaSession) watch(ctx context.Context, c *opcua.Client) {
 func (p *Pool) Close() {
 	p.mu.Lock()
 	sessions := slices.Collect(maps.Values(p.opcua))
+	publishers := slices.Collect(maps.Values(p.publishers))
+	clear(p.publishers)
 	p.mu.Unlock()
+	for _, pub := range publishers {
+		pub.idle.Stop()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = pub.cm.Disconnect(ctx)
+		cancel()
+		connections.Add(context.Background(), -1, mqttConnection)
+	}
 	for _, s := range sessions {
 		s.mu.Lock()
 		if s.idle != nil {
@@ -666,6 +675,9 @@ func opcuaValue(d *aid.Property, dv *ua.DataValue) (any, error) {
 	// Severity bits: 00 good, 01 uncertain, 10 bad.
 	if uint32(dv.Status)&0xC0000000 != 0 {
 		return nil, fmt.Errorf("%s: %w", d.Href, dv.Status)
+	}
+	if dv.Value == nil {
+		return nil, fmt.Errorf("%s: no value", d.Href)
 	}
 	v, err := plainValue(dv.Value.Value())
 	if err != nil {

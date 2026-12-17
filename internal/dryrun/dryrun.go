@@ -7,7 +7,7 @@
 // against the stored submodels, so a caller reaches only devices that a
 // stored AID describes, through the same allowlist and credential bindings
 // as the plans. AAS sources are not read: DataLink would read them with its
-// own identity, not the caller's.
+// own identity, not the caller's. The caller can give their values.
 package dryrun
 
 import (
@@ -22,6 +22,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
@@ -50,6 +51,9 @@ var (
 type Sources interface {
 	Read(ctx context.Context, src plan.Source) (any, error)
 	Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error)
+	// Prepare gives the request that would write a value to a device sink,
+	// without sending it.
+	Prepare(ctx context.Context, d *aid.Property, value any) (*endpoint.Request, error)
 }
 
 // Tester runs one-off reads and dry runs.
@@ -75,6 +79,8 @@ type Value struct {
 	ID    string `json:"id"`
 	Value any    `json:"value,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Request is what writing the value to a device sink would send.
+	Request *endpoint.Request `json:"request,omitempty"`
 }
 
 // Read reads the AID property the reference points to once.
@@ -98,9 +104,11 @@ func (t Tester) Interface(ctx context.Context, ref types.IReference) (*aid.Prope
 	return itf, nil
 }
 
-// DryRun reads the sources of the mapping configuration once each,
-// evaluates it as a plan would, and gives what it would write.
-func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement) Result {
+// DryRun reads the device sources of the mapping configuration once each,
+// takes the values of its AAS sources from values, by SourceId, evaluates
+// it as a plan would, and gives what it would write. For a device sink,
+// that is the request it would send.
+func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, values map[string]any) Result {
 	p := plan.CompileOne(mapping, discovery.Getter(ctx, t.AAS), t.Options)
 	if len(p.Findings) > 0 {
 		return Result{Findings: p.Findings, Sources: []Value{}, Sinks: []Value{}}
@@ -109,8 +117,12 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement) Resu
 	var wg sync.WaitGroup
 	running := make(chan struct{}, maxReads)
 	for i, src := range p.Sources {
+		if v, ok := values[src.ID]; ok && src.Device == nil && v != nil {
+			res.Sources[i] = Value{ID: src.ID, Value: v}
+			continue
+		}
 		if src.Device == nil {
-			res.Sources[i] = Value{ID: src.ID, Error: "AAS sources are not read in a dry run"}
+			res.Sources[i] = Value{ID: src.ID, Error: "AAS sources are not read in a dry run; give their values"}
 			continue
 		}
 		wg.Go(func() {
@@ -123,18 +135,19 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement) Resu
 	wg.Wait()
 
 	// As in a plan, sources without a value are left out.
-	values := map[string]any{}
-	for _, s := range res.Sources {
+	fresh := map[string]any{}
+	for i, s := range res.Sources {
 		if s.Error == "" && s.Value != nil {
-			values[s.ID] = s.Value
+			fresh[s.ID] = s.Value
 		}
+		res.Sources[i].Value = endpoint.JSONValue(s.Value)
 	}
 	var writes map[string]any
-	if len(values) > 0 {
+	if len(fresh) > 0 {
 		var err error
 		select {
 		case transforming <- struct{}{}:
-			writes, err = runtime.Evaluate(ctx, &p, values)
+			writes, err = runtime.Evaluate(ctx, &p, fresh)
 			<-transforming
 		case <-ctx.Done():
 			err = fmt.Errorf("waiting for another dry run's transformation: %w", ctx.Err())
@@ -144,10 +157,30 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement) Resu
 		}
 	}
 	misfit := false
+	ended := "" // the sink at which an ordered sequence ends
 	for i, sink := range p.Sinks {
 		res.Sinks[i].ID = sink.ID
 		v, ok := writes[sink.ID]
 		if !ok {
+			continue
+		}
+		if sink.Device != nil {
+			// Device sinks are written each on its own; in order, a
+			// refusal ends the sequence, as in the writer, which retries
+			// a device it could not reach and then goes on.
+			if ended != "" {
+				res.Sinks[i].Error = fmt.Sprintf("not sent: the sequence ends at sink %s", ended)
+				continue
+			}
+			req, err := t.Sources.Prepare(ctx, sink.Device, v)
+			if err != nil {
+				res.Sinks[i].Error = message(err)
+				if p.Ordered && !endpoint.NotSent(err) {
+					ended = sink.ID
+				}
+			} else {
+				res.Sinks[i].Value, res.Sinks[i].Request = v, req
+			}
 			continue
 		}
 		if lexical, err := writer.Lexical(v, sink.ValueType); err != nil {

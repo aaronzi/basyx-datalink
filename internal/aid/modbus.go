@@ -24,12 +24,36 @@ const (
 	ReadInputRegisters   = 4
 )
 
+// Modbus function codes for writing.
+const (
+	WriteSingleCoil        = 5
+	WriteSingleRegister    = 6
+	WriteMultipleCoils     = 15
+	WriteMultipleRegisters = 16
+)
+
+// writeFunctions maps the write functions of modv_function to their code.
+var writeFunctions = map[string]byte{
+	"writeSingleCoil": WriteSingleCoil, "writeMultipleCoils": WriteMultipleCoils,
+	"writeSingleHoldingRegister": WriteSingleRegister, "writeMultipleHoldingRegisters": WriteMultipleRegisters,
+}
+
+// Bits tells whether the function reads or writes coils or discrete inputs
+// rather than registers.
+func (m *Modbus) Bits() bool {
+	switch m.Function {
+	case ReadCoils, ReadDiscreteInputs, WriteSingleCoil, WriteMultipleCoils:
+		return true
+	}
+	return false
+}
+
 // Modbus is what a Modbus TCP read of a property needs, from the W3C WoT
 // Modbus binding.
 type Modbus struct {
 	Host     string // host:port
 	Unit     byte
-	Function byte // one of the Read constants
+	Function byte // one of the Read constants, or of the Write constants for a sink
 	Address  uint16
 	Quantity uint16 // coils or registers
 	// Type is modv_type without its prefix, such as float; "" for raw
@@ -73,7 +97,7 @@ func registersOf(typ string, quantity uint16) (uint16, bool) {
 
 // resolveModbus reads the Modbus terms of the form, and of the endpoint for
 // the byte and word order. The href must stay at the base's host.
-func (p *Property) resolveModbus(endpoint, form []types.ISubmodelElement) error {
+func (p *Property) resolveModbus(endpoint, form []types.ISubmodelElement, write bool) error {
 	for name, scheme := range p.Security {
 		if scheme != "nosec" {
 			return fmt.Errorf("security scheme %s (%s): Modbus has no security", name, scheme)
@@ -102,11 +126,21 @@ func (p *Property) resolveModbus(endpoint, form []types.ISubmodelElement) error 
 	if err := m.parseTarget(target); err != nil {
 		return err
 	}
-	if m.Function, err = modbusFunction(form); err != nil {
+	if write {
+		m.Function, err = modbusWriteFunction(form)
+	} else {
+		m.Function, err = modbusFunction(form)
+	}
+	if err != nil {
 		return err
 	}
 	if err := m.parseQuantity(target, aasutil.PropertyValue(form, "", "modv_type")); err != nil {
 		return err
+	}
+	if write {
+		if err := m.checkWrite(aasutil.PropertyValue(form, "", "modv_function") != ""); err != nil {
+			return err
+		}
 	}
 	// The byte and word order of the form, else of the endpoint.
 	order := func(term string) (bool, error) {
@@ -174,10 +208,55 @@ func modbusFunction(form []types.ISubmodelElement) (byte, error) {
 	return 0, fmt.Errorf("modv %s: a property is read with readCoil, readDiscreteInput, readHoldingRegisters or readInputRegisters", name)
 }
 
+// modbusWriteFunction gives the write function of modv_function, which
+// decides if it is set, else the multiple write of modv_entity; checkWrite
+// takes the single write for one coil or register.
+func modbusWriteFunction(form []types.ISubmodelElement) (byte, error) {
+	if name := aasutil.PropertyValue(form, "", "modv_function"); name != "" {
+		if f := writeFunctions[name]; f != 0 {
+			return f, nil
+		}
+		return 0, fmt.Errorf("modv_function %s does not write", name)
+	}
+	switch name := aasutil.PropertyValue(form, "", "modv_entity"); name {
+	case "Coil":
+		return WriteMultipleCoils, nil
+	case "HoldingRegister":
+		return WriteMultipleRegisters, nil
+	case "":
+		return 0, fmt.Errorf("the form has no modv_function or modv_entity")
+	default:
+		return 0, fmt.Errorf("modv_entity %s can not be written", name)
+	}
+}
+
+// checkWrite checks the quantity of a write function, and for a function
+// from modv_entity takes the single write for one coil or register. A
+// value of several registers goes in one request, so that the device never
+// holds half of it. A value is one boolean or one typed number or string,
+// so DataLink writes one coil, and one raw register without modv_type.
+func (m *Modbus) checkWrite(fromFunction bool) error {
+	switch {
+	case !fromFunction && m.Quantity == 1 && m.Function == WriteMultipleCoils:
+		m.Function = WriteSingleCoil
+	case !fromFunction && m.Quantity == 1 && m.Function == WriteMultipleRegisters:
+		m.Function = WriteSingleRegister
+	case m.Quantity > 1 && m.Bits():
+		return fmt.Errorf("DataLink writes one coil, not %d", m.Quantity)
+	case m.Quantity > 1 && m.Type == "":
+		return fmt.Errorf("DataLink writes one register without modv_type, not %d", m.Quantity)
+	case m.Quantity > 1 && m.Function == WriteSingleRegister:
+		return fmt.Errorf("writeSingleHoldingRegister writes one register, not the %d of modv_type %s", m.Quantity, m.Type)
+	case m.Function == WriteMultipleRegisters && m.Quantity > 123:
+		return fmt.Errorf("one Modbus write takes at most 123 registers, not %d", m.Quantity)
+	}
+	return nil
+}
+
 // parseQuantity sets the type and the number of coils or registers from
 // modv_type and the href's quantity, within the limits of one Modbus read.
 func (m *Modbus) parseQuantity(target *url.URL, typ string) error {
-	bits := m.Function == ReadCoils || m.Function == ReadDiscreteInputs
+	bits := m.Bits()
 	limit := uint64(125)
 	if bits {
 		limit = 2000

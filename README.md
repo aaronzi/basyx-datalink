@@ -60,6 +60,10 @@ edits the two submodels, and DataLink picks up each change.
 - **Many protocols.** HTTP, MQTT, Modbus TCP and OPC UA devices, with
   subscriptions where the protocol has them and shared polling otherwise,
   and AAS elements as sources. OPC UA channels can be signed and encrypted.
+- **Writes to assets.** A mapping can also write AAS values to a device,
+  once the operator allows it per AID interface and origin. Only changes
+  are written, refused writes show in the mapping's state, and each write
+  is logged.
 - **Lua transformations.** Each mapping can compute its targets from its
   sources in a Lua 5.1 sandbox with a time limit and bounded stacks.
 - **Changes within seconds.** With `events.source` set, DataLink follows
@@ -142,7 +146,9 @@ source. Whenever a source delivers a value, it evaluates the mapping and
 hands the results to the writer, which coalesces them and writes them to the
 AAS. A shared endpoint pool owns the connections to the assets, through the
 allowlist. The event source reports changes to submodels, and DataLink
-recompiles and restarts the plans they affect. The
+recompiles and restarts the plans they affect. A plan that writes to
+devices reads its AAS sources on these events and hands changed results to
+the device writer, which writes them through the same pool. The
 [design document](docs/design.md) explains each step and the boundaries of
 trust.
 

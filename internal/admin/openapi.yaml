@@ -5,7 +5,7 @@
 openapi: 3.1.0
 info:
   title: Eclipse BaSyx DataLink admin API
-  version: 0.6.0
+  version: 0.7.0
   description: >-
     DataLink's admin API: the probes, the status of the plans on this
     replica, a full discovery on request, browsing an OPC UA server or the
@@ -324,13 +324,15 @@ paths:
     post:
       summary: Evaluate a mapping once without writing
       description: >-
-        Compiles the mapping configuration as a plan, reads each source
-        once as /read does, runs the transformation and gives the value
-        each sink would be written, without writing it. The mapping need
-        not be stored, but its sources and sinks must point to stored
-        submodels. AAS sources are not read, since DataLink would read them
-        with its own identity. One transformation runs at a time. The whole
-        dry run has 15 seconds. Needs the role datalink-device.
+        Compiles the mapping configuration as a plan, reads each device
+        source once as /read does, runs the transformation and gives the
+        value each sink would be written, without writing it. For a sink
+        that is an AID property, it gives the request DataLink would send
+        to the device; nothing is sent. The mapping need not be stored, but
+        its sources and sinks must point to stored submodels. AAS sources
+        are not read, since DataLink would read them with its own identity;
+        the request gives their values. One transformation runs at a time.
+        The whole dry run has 15 seconds. Needs the role datalink-device.
       operationId: dryRun
       requestBody:
         required: true
@@ -346,6 +348,12 @@ paths:
                     A MappingConfiguration of AIMC 2.0 in the AAS JSON
                     format, the Transformation's value base64-encoded. At
                     most 1 MiB.
+                values:
+                  type: object
+                  additionalProperties: true
+                  description: >-
+                    The values of AAS sources by SourceId, as GET …/$value
+                    gives them. AAS sources without one are left out.
       responses:
         '200':
           description: >-
@@ -431,9 +439,10 @@ components:
           description: >-
             starting until the first evaluation; degraded while a source has
             no fresh value; failing while the evaluation or a sink's writes
-            fail, for a refused value until a write succeeds; invalid for a
-            plan that does not run. A plan being stopped keeps its last
-            state until it has stopped.
+            fail, for a refused value until a write succeeds, and for a
+            device sink also after an unknown outcome or a loop; invalid
+            for a plan that does not run. A plan being stopped keeps its
+            last state until it has stopped.
         since:
           type: string
           format: date-time
@@ -447,8 +456,7 @@ components:
         sink:
           type: string
           description: >-
-            The sink whose writes to the AAS fail, if that is why the plan
-            is failing.
+            The sink whose writes fail, if that is why the plan is failing.
         findings:
           type: array
           items:
@@ -474,7 +482,102 @@ components:
             $ref: '#/components/schemas/LastValue'
           description: >-
             The last value written to each sink, by SinkId, in the lexical
-            form the AAS got. A value the server refused is not listed.
+            form the AAS got, or as JSON for a device sink. A value the
+            server or device refused is not listed.
+        deviceSinks:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/DeviceSink'
+          description: >-
+            For a plan that writes to devices, the state of each device
+            sink, by SinkId.
+    DeviceSink:
+      type: object
+      required: [binding, target]
+      properties:
+        binding:
+          type: string
+          description: http, mqtt, modbus or opcua.
+        target:
+          type: string
+          description: >-
+            The URL, the Modbus target (modbus+tcp://host:port/unit/address),
+            the OPC UA endpoint, or the MQTT broker, without credentials.
+        node:
+          type: string
+          description: OPC UA only. The node.
+        topic:
+          type: string
+          description: MQTT only. The topic.
+        last:
+          $ref: '#/components/schemas/LastValue'
+          description: The last value handed to the writer, and when.
+        pending:
+          $ref: '#/components/schemas/LastValue'
+          description: A value that waits for the rate limit or a retry.
+        result:
+          type: string
+          enum: [written, sent, refused, failed, unknown, loop]
+          description: >-
+            The last result: written; sent for MQTT with QoS 0, which has
+            no acknowledgement; refused by the device, or by DataLink for a
+            value that does not fit the property's type, min_max or enum,
+            or an OPC UA data type or content type it does not support;
+            failed, which is retried;
+            unknown after an unclear failure of an HTTP POST or PATCH,
+            which is not retried; loop for a source value that came from
+            DataLink's own write to the AAS.
+        resultAt:
+          type: string
+          format: date-time
+        answer:
+          type: string
+          description: >-
+            The device's answer to a refused write, up to 1 KiB: the HTTP
+            status and body, the Modbus exception, the OPC UA status code,
+            or the MQTT reason code.
+        error:
+          type: string
+    WriteRequest:
+      type: object
+      required: [binding, target]
+      description: What a write to a device sends, without credentials.
+      properties:
+        binding:
+          type: string
+        target:
+          type: string
+        method:
+          type: string
+          description: HTTP only. PUT, POST or PATCH.
+        contentType:
+          type: string
+        function:
+          type: integer
+          description: Modbus only. The function code, 5, 6, 15 or 16.
+        registers:
+          type: array
+          items:
+            type: integer
+        coils:
+          type: array
+          items:
+            type: boolean
+        node:
+          type: string
+        dataType:
+          type: string
+          description: OPC UA only. The node's data type, such as Double.
+        topic:
+          type: string
+        qos:
+          type: integer
+        retain:
+          type: boolean
+        payload:
+          type: string
+          description: >-
+            The HTTP body or MQTT payload, or the value of an OPC UA write.
     LastValue:
       type: object
       required: [value, at]
@@ -642,8 +745,13 @@ components:
             Each sink with the lexical value it would be written, or why the
             value does not fit its value type. A sink with neither gets no
             value from this evaluation. With a transformation, a value that
-            does not fit means that no sink would be written; then the
-            others have no value.
+            does not fit an AAS sink means that no sink would be written;
+            then the others have no value. A device sink has the value and
+            the request, or why DataLink would refuse the value or could
+            not reach the device; device sinks are written each on its own,
+            and with orderRelevant a refusal ends the sequence, so the sinks
+            after it are not sent. A device that was not reached is retried
+            and does not end it.
         error:
           type: string
           description: >-
@@ -659,6 +767,8 @@ components:
           description: The value; missing if there is none.
         error:
           type: string
+        request:
+          $ref: '#/components/schemas/WriteRequest'
     Error:
       type: object
       required: [error]
