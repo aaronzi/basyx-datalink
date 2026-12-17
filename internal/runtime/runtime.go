@@ -882,8 +882,8 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 
 // wroteTo is the loop check of a plan that writes to devices: a value
 // DataLink wrote to an AAS element is a loop only if the plan's device sinks
-// lead to that element through the running plans. Values that another AIMC
-// derived from other devices are passed on.
+// lead to that element through the running plans. Values that other mappings,
+// of any AIMC, derived from other devices are passed on.
 func (s *Supervisor) wroteTo(p plan.Plan) func(string, string, any) (string, bool) {
 	if s.WroteTo == nil {
 		return nil

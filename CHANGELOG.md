@@ -8,8 +8,8 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
-* A write plan passes on a value that another AIMC wrote to the AAS,
-  unless the plan's device sinks lead back to that element through the
+* A write plan passes on a value that another mapping, of the same or
+  another AIMC, wrote to the AAS, unless the plan's device sinks lead back to that element through the
   plans running on the replica. Before, it refused every value DataLink
   had written, also in a chain without a cycle, such as a sensor's value
   written to the AAS by one AIMC and to a fan by another (#50). A loop
