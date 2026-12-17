@@ -347,13 +347,17 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if err == nil {
+		// Also for a plan forgotten meanwhile: the value is in the AAS. Retain
+		// drops it if no running plan writes the element.
+		w.elements[it.sink.Submodel+"\x00"+it.sink.Path] = elementWrite{it.planID, it.lexical, it.sink.ValueType}
+	}
 	if !w.live[k] {
 		return
 	}
 	if err == nil {
 		w.last[k] = it.lexical
 		w.written[k] = written{it.lexical, time.Now()}
-		w.elements[it.sink.Submodel+"\x00"+it.sink.Path] = elementWrite{it.planID, it.lexical, it.sink.ValueType}
 		delete(w.failures, k)
 		delete(w.held, k)
 		delete(w.failed, k)
