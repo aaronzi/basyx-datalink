@@ -243,3 +243,20 @@ func TestGoodStatus(t *testing.T) {
 		}
 	}
 }
+
+// A Good answer without a value is refused, not a crash.
+func TestOPCUANoValue(t *testing.T) {
+	d := &aid.Property{Href: "opc.tcp://127.0.0.1/?id=ns=2;s=X", Type: "number"}
+	if _, err := opcuaValue(d, &ua.DataValue{Status: ua.StatusOK}); err == nil {
+		t.Error("a value from nothing")
+	}
+	s, host := opcuaServer(t)
+	s.Set("Empty", 1.0)
+	writable(s, "Empty")
+	s.SetAttribute("Empty", ua.AttributeIDDataType, nil)
+	pool := localPool()
+	defer pool.Close()
+	if _, err := pool.Prepare(context.Background(), opcuaSource(host, "ns=2;s=Empty", "number").Device, 2.0); err == nil || NotSent(err) {
+		t.Errorf("no data type: %v", err)
+	}
+}

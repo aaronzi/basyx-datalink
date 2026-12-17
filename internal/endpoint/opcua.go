@@ -676,6 +676,9 @@ func opcuaValue(d *aid.Property, dv *ua.DataValue) (any, error) {
 	if uint32(dv.Status)&0xC0000000 != 0 {
 		return nil, fmt.Errorf("%s: %w", d.Href, dv.Status)
 	}
+	if dv.Value == nil {
+		return nil, fmt.Errorf("%s: no value", d.Href)
+	}
 	v, err := plainValue(dv.Value.Value())
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", d.Href, err)

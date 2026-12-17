@@ -485,7 +485,7 @@ func (p *Pool) opcuaRequest(ctx context.Context, d *aid.Property, r *Request, v 
 				}
 				return nil, err
 			}
-			if len(resp.Results) != 1 {
+			if len(resp.Results) != 1 || resp.Results[0] == nil {
 				return nil, answer{fmt.Errorf("%d results for one node", len(resp.Results))}
 			}
 			return resp.Results[0], nil
@@ -505,10 +505,14 @@ func (p *Pool) opcuaRequest(ctx context.Context, d *aid.Property, r *Request, v 
 		default:
 			return notSent{fmt.Errorf("%s: reading the data type: %w", d.Href, code)}
 		}
-		dv := got.(*ua.DataValue)
-		id, _ := dv.Value.Value().(*ua.NodeID)
+		// A server may answer Good without a value.
+		var dataType any
+		if dv := got.(*ua.DataValue); dv.Value != nil {
+			dataType = dv.Value.Value()
+		}
+		id, _ := dataType.(*ua.NodeID)
 		if id == nil || id.Namespace() != 0 || opcuaDataTypes[id.IntID()] == "" {
-			return fmt.Errorf("%s: a node of data type %v can not be written", d.Href, dv.Value.Value())
+			return fmt.Errorf("%s: a node of data type %v can not be written", d.Href, dataType)
 		}
 		name = opcuaDataTypes[id.IntID()]
 		// shortcut: a node's data type is read once per process; a server

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	goruntime "runtime"
 	"sync"
 	"testing"
 	"time"
@@ -253,5 +254,47 @@ func TestWritePlanBackoffKept(t *testing.T) {
 	// At 320ms, 1.6s has about 5 reads of the failing source.
 	if n > 10 {
 		t.Errorf("%d reads of the failing source in 1.6s; the backoff was reset", n)
+	}
+}
+
+// While a read keeps failing, its backoff never drops back, however often
+// reads of another submodel end around the retry.
+func TestWritePlanBackoffNeverResets(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"bad", "good"},
+		Sources: []plan.Source{{ID: "a", Submodel: "bad", Path: "A"}, {ID: "b", Submodel: "good", Path: "B"}},
+		Sinks:   []plan.Sink{{ID: "a", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
+	}
+	var mu sync.Mutex
+	var delays []time.Duration
+	defer func(first, longest time.Duration, f func(time.Duration, func()) *time.Timer) {
+		retryFirst, retryLongest, afterFunc = first, longest, f
+	}(retryFirst, retryLongest, afterFunc)
+	retryFirst, retryLongest = time.Millisecond, 4*time.Millisecond
+	afterFunc = func(d time.Duration, f func()) *time.Timer {
+		mu.Lock()
+		delays = append(delays, d)
+		mu.Unlock()
+		return time.AfterFunc(d, f)
+	}
+	s := NewSupervisor(&splitSources{}, newSinks(), quiet)
+	s.Devices = &fakeDevices{fakeSinks: newSinks()}
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	for i, stop := 0, time.Now().Add(time.Second); time.Now().Before(stop); i++ {
+		s.Trigger("good", fmt.Sprint("event e", i))
+		goruntime.Gosched()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	capped := false
+	for i, d := range delays {
+		if capped && d < retryLongest {
+			t.Fatalf("delay %d of %d dropped to %v: %v", i, len(delays), d, delays[max(0, i-5):i+1])
+		}
+		capped = capped || d == retryLongest
+	}
+	if !capped {
+		t.Errorf("never reached %v: %v", retryLongest, delays)
 	}
 }
