@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -334,6 +335,45 @@ func TestDryRunOrderedRefusal(t *testing.T) {
 	first, second := res.Sinks[0], res.Sinks[1]
 	if first.Error != "refused" || second.Request != nil || !strings.Contains(second.Error, "sequence ends at sink "+first.ID) || calls != 1 {
 		t.Errorf("%+v %+v, %d prepared", first, second, calls)
+	}
+}
+
+// unreachable prepares the first sink with a real pool that can not reach
+// the OPC UA server, and the others with a fixed request.
+type unreachable struct {
+	*fakeSources
+	pool  *endpoint.Pool
+	calls int
+	first error
+}
+
+func (u *unreachable) Prepare(ctx context.Context, d *aid.Property, v any) (*endpoint.Request, error) {
+	if u.calls++; u.calls == 1 {
+		// Canceled, so the server's name is not looked up.
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+		_, u.first = u.pool.Prepare(ctx, d, v)
+		return nil, u.first
+	}
+	return &endpoint.Request{Binding: d.Binding}, nil
+}
+
+// The writer retries a device it could not reach and then writes the
+// sinks after it, so an ordered dry run goes on, too.
+func TestDryRunOrderedUnreachable(t *testing.T) {
+	sources := &fakeSources{}
+	tester, mappings := demoWith(t, sources, turnAround(t, true))
+	u := &unreachable{fakeSources: sources, pool: endpoint.NewPool(netguard.New(nil), nil, aasclient.Repository{}, slog.New(slog.DiscardHandler))}
+	tester.Sources = u
+	tester.Options.Writes = []plan.WriteAllow{{AID: "urn:studio:test:sm:asset-interfaces:aid", Interface: "InterfaceOPCUA",
+		Origin: "opc.tcp://pm-200.local:4840", From: []string{"urn:studio:test:sm:asset-interfaces:operational-data"}}}
+	tester.Options.Events = true
+	res := tester.DryRun(context.Background(), mappings[3], map[string]any{"temperature": 42.5})
+	if !endpoint.NotSent(u.first) || len(res.Sinks) != 2 {
+		t.Fatalf("%v, %+v", u.first, res)
+	}
+	if second := res.Sinks[1]; second.Request == nil || second.Error != "" {
+		t.Errorf("%+v", second)
 	}
 }
 

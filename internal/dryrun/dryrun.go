@@ -165,7 +165,8 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 		}
 		if sink.Device != nil {
 			// Device sinks are written each on its own; in order, a
-			// refusal ends the sequence, as in the writer.
+			// refusal ends the sequence, as in the writer, which retries
+			// a device it could not reach and then goes on.
 			if ended != "" {
 				res.Sinks[i].Error = fmt.Sprintf("not sent: the sequence ends at sink %s", ended)
 				continue
@@ -173,7 +174,7 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 			req, err := t.Sources.Prepare(ctx, sink.Device, v)
 			if err != nil {
 				res.Sinks[i].Error = message(err)
-				if p.Ordered {
+				if p.Ordered && !endpoint.NotSent(err) {
 					ended = sink.ID
 				}
 			} else {
