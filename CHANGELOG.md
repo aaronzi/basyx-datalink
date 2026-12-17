@@ -6,6 +6,29 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## Unreleased
+
+* A write plan passes on a value that another mapping, of the same or
+  another AIMC, wrote to the AAS, unless the plan's device sinks lead
+  back to that element through the plans running on the replica. Before,
+  it refused every value DataLink had written, also in a chain without a
+  cycle, such as a sensor's value written to the AAS by one AIMC and to a
+  fan by another (#50). A device sink also leads back to what the
+  sources of its asset's AID read, over any interface, since a device may
+  report what it was sent under another address, such as a state and a
+  command topic. So a chain between two datapoints of one AID is still
+  held back. A loop through the AAS that runs through a plan on another
+  replica is no longer stopped, which the old check did whenever the AAS
+  write was this replica's.
+* The loop checks name an HTTP property by its URL and an MQTT property
+  by its broker and topic, as they name Modbus registers and OPC UA nodes
+  by their address. The property definitions that read and write one URL
+  or topic are one node, so mappings of one AIMC that read and write it in
+  a cycle are invalid, with a loop finding. Before, they ran and the
+  write plan was failing with the result `loop` on each value it got
+  back. The check of two sinks that write the same property still
+  compares HTTP and MQTT properties as AID elements.
+
 ## 0.2.0 (2026-12-17)
 
 DataLink writes values to assets, from the AAS or from other devices; see

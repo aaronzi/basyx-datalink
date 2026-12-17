@@ -27,7 +27,8 @@ import (
 
 // Results of device writes besides endpoint's: unknown after an unclear
 // failure of a write that is not repeated, loop for a value that came from
-// DataLink's own write to the AAS.
+// DataLink's own write to the AAS and that the plan's device sinks lead
+// back to.
 const (
 	Unknown = "unknown"
 	Loop    = "loop"
@@ -482,7 +483,8 @@ func short(s string) string {
 }
 
 // MarkLoop marks the plan's sinks with a loop: a source's value came from
-// DataLink's own write to the AAS, so that value is not written. A sink
+// DataLink's own write to the AAS, and the sinks lead back to it, so that
+// value is not written. A sink
 // whose write failed keeps its failure.
 func (w *Devices) MarkLoop(p *plan.Plan, err error) {
 	w.mu.Lock()

@@ -159,6 +159,23 @@ func node(submodel, path string, d *aid.Property) string {
 	return submodel + "/" + path
 }
 
+// loopNode names an element for the loop checks: as node, but an HTTP
+// property by its URL and an MQTT property by its broker and topic, so that
+// the definitions that read and write one datapoint are one node.
+// shortcut: URLs and brokers are compared as written, apart from MQTT's
+// default port; normalize them if one device is named in two ways.
+func loopNode(submodel, path string, d *aid.Property) string {
+	switch {
+	case d != nil && d.Binding == aid.BindingHTTP:
+		return d.Href
+	case d != nil && d.Binding == aid.BindingMQTT:
+		if u, err := aid.MQTTBroker(d.Base); err == nil {
+			return "mqtt://" + u.Host + "#" + d.Href
+		}
+	}
+	return node(submodel, path, d)
+}
+
 // submodel is the submodel a source reads: the AID's for a device.
 func (s Source) submodel() string {
 	if s.Device != nil {
@@ -167,48 +184,93 @@ func (s Source) submodel() string {
 	return s.Submodel
 }
 
-// checkCycles makes a plan that writes to devices invalid if it is part of
-// a cycle of the AIMC's mappings: each links each of its sources to each of
-// its sinks, by element. All plans of an AIMC run on one replica, so the
-// check needs no other AIMC.
-func checkCycles(plans []Plan) {
-	next := map[string][]string{}
+// Graph links the nodes of plans for the loop checks: each source of a plan
+// to each of its sinks, and each AAS sink to the collections and lists above
+// it, which a source may read whole.
+type Graph struct {
+	next map[string][]string
+	// For the run time check: each device sink to the device sources of its
+	// asset's AID, over any of its interfaces, since a device may report
+	// what it was sent under another address, such as a state and a command
+	// topic.
+	same map[string][]string
+}
+
+// NewGraph links the nodes of the plans.
+func NewGraph(plans []Plan) Graph {
+	g := Graph{next: map[string][]string{}, same: map[string][]string{}}
+	sources := map[string][]string{} // device source nodes by AID
 	for _, p := range plans {
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				next[src.Node] = append(next[src.Node], node(sink.Submodel, sink.Path, sink.Device))
+				g.next[src.Node] = append(g.next[src.Node], loopNode(sink.Submodel, sink.Path, sink.Device))
+			}
+			if src.Device != nil {
+				sources[src.Device.AIDSubmodelID] = append(sources[src.Device.AIDSubmodelID], src.Node)
 			}
 		}
-		// A write to an AAS element also changes the collections and lists
-		// above it, which a source may read whole.
 		for _, sink := range p.Sinks {
 			for at := sink.Path; sink.Device == nil; {
 				i := strings.LastIndexAny(at, ".[")
 				if i <= 0 {
 					break
 				}
-				next[node(sink.Submodel, at, nil)] = append(next[node(sink.Submodel, at, nil)], node(sink.Submodel, at[:i], nil))
+				g.next[node(sink.Submodel, at, nil)] = append(g.next[node(sink.Submodel, at, nil)], node(sink.Submodel, at[:i], nil))
 				at = at[:i]
 			}
 		}
 	}
-	reaches := func(from, to string) bool {
-		seen, todo := map[string]bool{from: true}, []string{from}
-		for len(todo) > 0 {
-			n := todo[len(todo)-1]
-			todo = todo[:len(todo)-1]
-			if n == to {
-				return true
-			}
-			for _, m := range next[n] {
-				if !seen[m] {
-					seen[m] = true
-					todo = append(todo, m)
-				}
+	for _, p := range plans {
+		for _, sink := range p.Sinks {
+			if sink.Device != nil {
+				n := loopNode(sink.Submodel, sink.Path, sink.Device)
+				g.same[n] = append(g.same[n], sources[sink.Device.AIDSubmodelID]...)
 			}
 		}
-		return false
 	}
+	return g
+}
+
+// Leads tells whether a sink of p leads to the AAS element through the
+// mappings of the graph's plans, where a write to a device also leads to
+// what is read from its asset.
+func (g Graph) Leads(p *Plan, submodel, path string) bool {
+	to := node(submodel, path, nil)
+	return slices.ContainsFunc(p.Sinks, func(sink Sink) bool {
+		return g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), to, true)
+	})
+}
+
+// reaches tells whether from leads to to, with same through the links of
+// each device sink to its asset's sources.
+func (g Graph) reaches(from, to string, same bool) bool {
+	seen, todo := map[string]bool{from: true}, []string{from}
+	for len(todo) > 0 {
+		n := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if n == to {
+			return true
+		}
+		next := g.next[n]
+		if same {
+			next = slices.Concat(next, g.same[n])
+		}
+		for _, m := range next {
+			if !seen[m] {
+				seen[m] = true
+				todo = append(todo, m)
+			}
+		}
+	}
+	return false
+}
+
+// checkCycles makes a plan that writes to devices invalid if it is part of
+// a cycle of the AIMC's mappings: each links each of its sources to each of
+// its sinks, by element. All plans of an AIMC run on one replica, so the
+// check needs no other AIMC.
+func checkCycles(plans []Plan) {
+	g := NewGraph(plans)
 	for i := range plans {
 		p := &plans[i]
 		if !p.Writes() {
@@ -217,7 +279,7 @@ func checkCycles(plans []Plan) {
 	edges:
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				if reaches(node(sink.Submodel, sink.Path, sink.Device), src.Node) {
+				if g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), src.Node, false) {
 					p.Findings = append(p.Findings, fmt.Sprintf("sink %q leads back to source %q through the mappings of the AIMC, a loop", sink.ID, src.ID))
 					break edges
 				}
@@ -506,7 +568,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 	}
 	interval = max(interval, options.MinimumPolling)
 
-	src := Source{ID: id, Node: node(target.SubmodelID, target.Path(), device)}
+	src := Source{ID: id, Node: loopNode(target.SubmodelID, target.Path(), device)}
 	switch {
 	case !isDevice:
 		if _, _, err := target.Resolve(sm); err != nil {

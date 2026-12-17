@@ -50,7 +50,7 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 		return "aimc#9", path == "A" && v == 7.0 // DataLink's read plan wrote 7 to A
 	}
 	defer s.StopAll()
-	s.Apply(context.Background(), []plan.Plan{p})
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://device.local/a", "sm", "A")})
 	waitFor(t, "priming", func() bool { primed, _, _ := devices.counts(); return primed >= 1 })
 	time.Sleep(50 * time.Millisecond)
 
@@ -65,5 +65,42 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 	// The fake records every value; the real writer skips the unchanged 1.
 	if v := devices.get("a"); v == 7.0 {
 		t.Errorf("sink a got %v, the value DataLink wrote to A itself", v)
+	}
+}
+
+// feeder is DataLink's read plan aimc#9: it reads the device node, an HTTP
+// URL, and writes the value to the AAS element.
+func feeder(node, submodel, path string) plan.Plan {
+	return plan.Plan{
+		ID: "aimc#9", Fingerprint: "fp9",
+		Sources: []plan.Source{{ID: "in", Device: &aid.Property{AIDSubmodelID: "aid:" + node, Binding: aid.BindingHTTP, Href: node}, Node: node}},
+		Sinks:   []plan.Sink{{ID: "in", Submodel: submodel, Path: path}},
+	}
+}
+
+// A value another AIMC wrote to the AAS from a device the plan does not
+// write to is passed on: a chain, no loop.
+func TestWritePlanPassesOnChain(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm"},
+		Sources: []plan.Source{{ID: "speed", Submodel: "sm", Path: "Temperature"}},
+		Sinks:   []plan.Sink{{ID: "speed", Device: &aid.Property{AIDSubmodelID: "aid:fan", Binding: aid.BindingHTTP, Href: "http://fan.local/speed", Method: "PUT"}}},
+	}
+	sources := &byPath{fakeSources: &fakeSources{}, values: map[string]float64{"Temperature": 20}}
+	devices := &fakeDevices{fakeSinks: newSinks()}
+	s := NewSupervisor(sources, newSinks(), quiet)
+	s.Devices = devices
+	s.WroteTo = func(_, path string, v any) (string, bool) {
+		return "aimc#9", path == "Temperature" && v == 25.0 // aimc#9 wrote the sensor's 25
+	}
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://sensor.local/temperature", "sm", "Temperature")})
+	waitFor(t, "priming", func() bool { primed, _, _ := devices.counts(); return primed >= 1 })
+
+	sources.set("Temperature", 25)
+	s.Trigger("sm", "event e1")
+	waitFor(t, "the write", func() bool { return devices.get("speed") == 25.0 })
+	if _, loops, _ := devices.counts(); loops != 0 {
+		t.Errorf("%d loops", loops)
 	}
 }

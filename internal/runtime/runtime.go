@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -674,7 +675,7 @@ func (r *Runner) poll(ctx context.Context, src plan.Source) {
 
 // loopCheck tells whether the value of an AAS source is the one DataLink
 // last wrote to the element, so it came from DataLink and not from a
-// change.
+// change, and the plan's device sinks lead back to the element.
 func (r *Runner) loopCheck(u update) error {
 	if r.wrote == nil {
 		return nil
@@ -684,7 +685,7 @@ func (r *Runner) loopCheck(u update) error {
 			continue
 		}
 		if planID, ok := r.wrote(src.Submodel, src.Path, u.value); ok {
-			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s; DataLink does not pass its own AAS writes on to a device",
+			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s, and this plan's device sinks, or the datapoints of their AID, lead back to the element; DataLink does not pass its own AAS writes back to a device",
 				src.ID, src.Submodel, src.Path, planID)
 		}
 	}
@@ -775,9 +776,10 @@ type Supervisor struct {
 	// write to and drops the rest.
 	Retain func(running []plan.Plan)
 
-	mu      sync.Mutex         // for the status while Apply runs
-	runners map[string]*Runner // by fingerprint
-	invalid map[string]Status  // the invalid plans already reported, by fingerprint
+	mu      sync.Mutex                 // for the status while Apply runs
+	runners map[string]*Runner         // by fingerprint
+	graph   atomic.Pointer[plan.Graph] // of the running plans, for the loop check
+	invalid map[string]Status          // the invalid plans already reported, by fingerprint
 }
 
 // NewSupervisor creates a supervisor.
@@ -865,13 +867,30 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 	for fp := range stop {
 		delete(s.runners, fp)
 	}
+	running := slices.Collect(maps.Values(want))
 	if s.Retain != nil {
-		s.Retain(slices.Collect(maps.Values(want)))
+		s.Retain(running)
 	}
+	g := plan.NewGraph(running)
+	s.graph.Store(&g)
 	for fp, p := range want {
 		if _, ok := s.runners[fp]; !ok {
-			s.runners[fp] = start(ctx, p, s.sources, s.sinks, s.Devices, s.WroteTo, s.log)
+			s.runners[fp] = start(ctx, p, s.sources, s.sinks, s.Devices, s.wroteTo(p), s.log)
 		}
+	}
+}
+
+// wroteTo is the loop check of a plan that writes to devices: a value
+// DataLink wrote to an AAS element is a loop only if the plan's device sinks
+// lead to that element through the running plans. Values that other mappings,
+// of any AIMC, derived from other devices are passed on.
+func (s *Supervisor) wroteTo(p plan.Plan) func(string, string, any) (string, bool) {
+	if s.WroteTo == nil {
+		return nil
+	}
+	return func(submodel, path string, value any) (string, bool) {
+		planID, ok := s.WroteTo(submodel, path, value)
+		return planID, ok && s.graph.Load().Leads(&p, submodel, path)
 	}
 }
 

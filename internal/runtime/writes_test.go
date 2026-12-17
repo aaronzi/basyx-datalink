@@ -98,7 +98,9 @@ func TestWritePlanFollowsEvents(t *testing.T) {
 		t.Fatalf("%d writes", writes)
 	}
 
-	// A value DataLink wrote to the AAS itself is a loop: nothing is written.
+	// A value DataLink wrote to the AAS from the device the plan writes to
+	// is a loop: nothing is written.
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://device.local/x", "sm", "Setpoint")})
 	sources.mu.Lock()
 	sources.value = 7
 	sources.mu.Unlock()
@@ -107,7 +109,7 @@ func TestWritePlanFollowsEvents(t *testing.T) {
 	if _, _, writes := devices.counts(); writes != 1 {
 		t.Fatalf("%d writes", writes)
 	}
-	waitFor(t, "failing", func() bool { st := s.Status(); return len(st) == 1 && st[0].State == "failing" })
+	waitFor(t, "failing", func() bool { st := s.Status(); return len(st) == 2 && st[0].State == "failing" })
 	if st := s.Status()[0]; st.DeviceSinks["out"].Binding != "http" {
 		t.Errorf("%+v", st)
 	}

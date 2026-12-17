@@ -526,7 +526,8 @@ components:
             failed, which is retried;
             unknown after an unclear failure of an HTTP POST or PATCH,
             which is not retried; loop for a source value that came from
-            DataLink's own write to the AAS.
+            DataLink's own write to the AAS and that the mapping's device
+            sinks, or the datapoints of their AID, lead back to.
         resultAt:
           type: string
           format: date-time

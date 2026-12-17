@@ -58,7 +58,7 @@ func TestWritePlanLoopAtStart(t *testing.T) {
 	s.Devices = devices
 	s.WroteTo = func(_, _ string, v any) (string, bool) { return "aimc#9", v == 7.0 }
 	defer s.StopAll()
-	s.Apply(context.Background(), []plan.Plan{p})
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://device.local/x", "sm", "Setpoint")})
 	waitFor(t, "the loop", func() bool { _, loops, _ := devices.counts(); return loops == 1 })
 	sources.mu.Lock()
 	sources.value = 8

@@ -202,27 +202,39 @@ another reads B and writes A. The rules:
   definitions, and each mapping links each of its sources to each of its
   sinks, whatever the transformation does with them. A Modbus register or
   coil and an OPC UA node are one node by their address on the device,
-  also when two property definitions read and write them, so a mapping
-  that reads and writes the same register is a cycle. A write to an AAS
-  element also reaches the collections and lists above it, which a source
-  may read whole. All plans of an AIMC are compiled together and run on
+  an HTTP property by its URL and an MQTT property by its broker and
+  topic, also when two property definitions read and write them, so a
+  mapping that reads and writes the same register, URL or topic is a
+  cycle. A write to an AAS element also reaches the collections and
+  lists above it, which a source may read whole. All plans of an AIMC are compiled together and run on
   one replica, so the check does not depend on other AIMCs.
-* At run time, DataLink never writes a value to a device that it derived
-  from its own writes to the AAS: the AAS writer, which keeps the last
-  value written to each sink, can also look it up by element. If a write
-  plan reads a value that equals the last value this replica wrote to that
-  element, the change came from DataLink. This also stops a chain without
-  a cycle, such as one AIMC that writes a sensor's value to the AAS and
-  another that passes it on to a fan; that mapping reads the sensor's
-  property definition instead. The plan leaves that value out,
+* At run time, DataLink never writes a value back to a device that it
+  derived from that device: the AAS writer, which keeps the last value
+  written to each sink, can also look it up by element. If a write plan
+  reads a value that equals the last value this replica wrote to that
+  element, the change came from DataLink. It is a loop if the plan's
+  device sinks lead to that element through the mappings of the plans
+  running on the replica, of all AIMCs, linked as at compile time; a
+  write to a device leads to each mapping that reads it. Since a device
+  may report what it was sent under another address, such as a state
+  and a command topic, also over another protocol, a write to a device
+  also leads to each mapping that reads from the same asset: the same
+  AID submodel, over any of its interfaces. This holds for the plan's own
+  device sinks and for every device on the way. The plan leaves that value out,
   so the other sources' changes are still written, and is `failing` with
   an error that names the element and the plan that wrote it until no
-  source's last value is such a loop. This covers loops through the AAS
-  across AIMCs that run on the same replica.
+  source's last value is such a loop. A chain without a
+  cycle is passed on, such as one AIMC that writes a sensor's value to
+  the AAS and another that writes it on to a fan, as long as the sensor
+  and the fan are not described by one AID. This covers loops through the
+  AAS across AIMCs that run on the same replica, also those that pass
+  through other devices on the way.
 * Other loops are not detected: across AIMCs on different replicas,
-  through devices across AIMCs, through a collection that another AIMC
-  writes into, between the two HTTP or MQTT property definitions of one
-  datapoint, and through the physics of the plant. In a mapping without
+  through devices alone across AIMCs, through a collection that another
+  AIMC writes into, between an address that is read and another that is
+  written, such as a state and a command topic, when the loop does not
+  pass through the AAS or the two are in different AIDs, and through the
+  physics of the plant. In a mapping without
   order, the device writer skips a value that equals the last one written
   to the sink, and
   `devices.writes.maxPerSecond` limits each device endpoint, so such a
@@ -477,7 +489,8 @@ open question of #1.
   sequences with a refusal in the middle, coalescing, the
   rate limit, retries of idempotent writes, no retry of POST after an
   unclear failure, no retry of a refused write, the ownership check, and
-  the runtime loop guard, with a fake lookup of DataLink's AAS writes.
+  the runtime loop guard, with a fake lookup of DataLink's AAS writes and
+  the running plans that close the loop or only feed the plan.
   The type rule and nested properties have no plan tests of their own,
   and `actions` none since DataLink does not run them.
 * The simulators learn writes: `internal/modbussim` functions 05, 06, 15
