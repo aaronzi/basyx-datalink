@@ -43,8 +43,11 @@ edits the two submodels, and DataLink picks up each change.
 > [!WARNING]
 > DataLink is at an early stage (version 0.x). Expect breaking changes between
 > releases, and test it carefully before you rely on it in production.
-> DataLink is in milestone 4 of the [design](docs/design.md#milestones): a
-> Helm chart and an entry in the BaSyx starter kit come next.
+> DataLink has reached the last milestone of the
+> [design](docs/design.md#milestones): the `basyx` Helm chart in
+> [eclipse-basyx/charts](https://github.com/eclipse-basyx/charts) and the
+> [BaSyx starter kit](https://github.com/eclipse-basyx/basyx-starter-kit)
+> run it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/mapping-editor-dark.webp">
@@ -60,10 +63,10 @@ edits the two submodels, and DataLink picks up each change.
 - **Many protocols.** HTTP, MQTT, Modbus TCP and OPC UA devices, with
   subscriptions where the protocol has them and shared polling otherwise,
   and AAS elements as sources. OPC UA channels can be signed and encrypted.
-- **Writes to assets.** A mapping can also write AAS values to a device,
-  once the operator allows it per AID interface and origin. Only changes
-  are written, refused writes show in the mapping's state, and each write
-  is logged.
+- **Writes to assets.** A mapping can also write values to a device, from
+  the AAS or from other devices, once the operator allows it per AID
+  interface and origin. The values at a mapping's start are not sent,
+  refused writes show in the mapping's state, and each write is logged.
 - **Lua transformations.** Each mapping can compute its targets from its
   sources in a Lua 5.1 sandbox with a time limit and bounded stacks.
 - **Changes within seconds.** With `events.source` set, DataLink follows
@@ -123,14 +126,14 @@ configuration.
 ### Container image
 
 Each release publishes `eclipsebasyx/datalink` for `linux/amd64`,
-`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `0.1.0`.
-The highest release of a line is also tagged `0.1`, and the highest release
+`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `0.2.0`.
+The highest release of a line is also tagged `0.2`, and the highest release
 overall `latest`. Prereleases get only their own tag. The image runs as a
 non-root user and takes the configuration file with `-config`. The admin API
 listens on port 8081:
 
 ```bash
-docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:0.1.0 -config /etc/datalink/datalink.yaml
+docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:0.2.0 -config /etc/datalink/datalink.yaml
 ```
 
 The [configuration](docs/design.md#configuration) section of the design
@@ -147,8 +150,8 @@ hands the results to the writer, which coalesces them and writes them to the
 AAS. A shared endpoint pool owns the connections to the assets, through the
 allowlist. The event source reports changes to submodels, and DataLink
 recompiles and restarts the plans they affect. A plan that writes to
-devices reads its AAS sources on these events and hands changed results to
-the device writer, which writes them through the same pool. The
+devices reads its AAS sources on these events and, when a source changed,
+hands the results to the device writer, which writes them through the same pool. The
 [design document](docs/design.md) explains each step and the boundaries of
 trust.
 
@@ -207,13 +210,13 @@ describes, not in a public issue. The image is signed keyless with cosign by
 the release workflow of its tag:
 
 ```bash
-cosign verify eclipsebasyx/datalink:0.1.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.1.0
+cosign verify eclipsebasyx/datalink:0.2.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.2.0
 ```
 
 Its SBOM and build provenance are attached as attestations:
 
 ```bash
-docker buildx imagetools inspect eclipsebasyx/datalink:0.1.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect eclipsebasyx/datalink:0.2.0 --format '{{ json .SBOM }}'
 ```
 
 ## License

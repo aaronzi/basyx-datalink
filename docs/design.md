@@ -1467,7 +1467,7 @@ Foundation in the change that first uses it.
 paho, go-amqp and franz-go are the libraries BaSyx Go uses for the same
 brokers, and go-oidc the one it verifies tokens with. HTTP, Vault's API
 and the Kubernetes Leases use `net/http`. Modbus TCP needs only the four read
-functions, a few lines of framing, so DataLink implements them rather than
+and four write functions, a few lines of framing, so DataLink implements them rather than
 adding a library, and dials through the allowlist like HTTP and MQTT.
 
 ## Testing
