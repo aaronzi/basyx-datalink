@@ -298,7 +298,12 @@ func (r *Runner) readAAS(ctx context.Context) {
 				// retry as dirty and keeps the backoff.
 				r.mu.Lock()
 				defer r.mu.Unlock()
-				maps.Copy(r.dirty, r.failed)
+				for sm, cause := range r.failed {
+					// A newer event that waits keeps its cause.
+					if _, ok := r.dirty[sm]; !ok {
+						r.dirty[sm] = cause
+					}
+				}
 				r.failed = nil
 				if !r.reading && len(r.dirty) > 0 && ctx.Err() == nil {
 					r.reading = true
