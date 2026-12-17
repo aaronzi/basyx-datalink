@@ -6,7 +6,10 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-17)
+
+DataLink writes values from the AAS to assets. The design is in
+[Writing to Assets](docs/writing-to-assets.md).
 
 * DataLink writes to assets. A mapping whose sinks are AID property
   definitions writes its results to the device: HTTP PUT, POST or PATCH,

@@ -43,8 +43,11 @@ edits the two submodels, and DataLink picks up each change.
 > [!WARNING]
 > DataLink is at an early stage (version 0.x). Expect breaking changes between
 > releases, and test it carefully before you rely on it in production.
-> DataLink is in milestone 4 of the [design](docs/design.md#milestones): a
-> Helm chart and an entry in the BaSyx starter kit come next.
+> DataLink has reached the last milestone of the
+> [design](docs/design.md#milestones): the `basyx` Helm chart in
+> [eclipse-basyx/charts](https://github.com/eclipse-basyx/charts) and the
+> [BaSyx starter kit](https://github.com/eclipse-basyx/basyx-starter-kit)
+> run it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/mapping-editor-dark.webp">
@@ -123,14 +126,14 @@ configuration.
 ### Container image
 
 Each release publishes `eclipsebasyx/datalink` for `linux/amd64`,
-`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `0.1.0`.
-The highest release of a line is also tagged `0.1`, and the highest release
+`linux/arm64` and `linux/arm/v7`, tagged with its version, such as `0.2.0`.
+The highest release of a line is also tagged `0.2`, and the highest release
 overall `latest`. Prereleases get only their own tag. The image runs as a
 non-root user and takes the configuration file with `-config`. The admin API
 listens on port 8081:
 
 ```bash
-docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:0.1.0 -config /etc/datalink/datalink.yaml
+docker run -p 127.0.0.1:8081:8081 -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro eclipsebasyx/datalink:0.2.0 -config /etc/datalink/datalink.yaml
 ```
 
 The [configuration](docs/design.md#configuration) section of the design
@@ -207,13 +210,13 @@ describes, not in a public issue. The image is signed keyless with cosign by
 the release workflow of its tag:
 
 ```bash
-cosign verify eclipsebasyx/datalink:0.1.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.1.0
+cosign verify eclipsebasyx/datalink:0.2.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.2.0
 ```
 
 Its SBOM and build provenance are attached as attestations:
 
 ```bash
-docker buildx imagetools inspect eclipsebasyx/datalink:0.1.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect eclipsebasyx/datalink:0.2.0 --format '{{ json .SBOM }}'
 ```
 
 ## License
