@@ -162,6 +162,98 @@ devices:
 	}
 }
 
+// TestWritesChainThroughAAS: DataLink writes the PM-200's power, which it
+// wrote to the AAS itself, on to the setpoint of a fan, another asset, but
+// not back to the PM-200, which reports it over MQTT and would get it as a
+// command on another topic: a loop (#50).
+func TestWritesChainThroughAAS(t *testing.T) {
+	url := basyx(t, false, "", noProvider).url
+	waitForDemo(t, client.Server{HTTPClient: http.DefaultClient, BaseURL: url})
+	fan := &httpDevice{}
+	srv := httptest.NewServer(fan)
+	t.Cleanup(srv.Close)
+	broker := mqtttest.New(t, "")
+
+	// The PM-200 reports its power over MQTT and takes a setpoint on
+	// another topic.
+	aid := getJSON(t, http.DefaultClient, url, aidID)
+	setBase(aid, "InterfaceMQTT", "mqtt://"+broker.Addr)
+	addProperty(aid, "InterfaceMQTT", "power_total", map[string]string{"href": "pm200/setpoint", "mqv_controlPacket": "publish"})
+	putJSON(t, http.DefaultClient, url, aidID, aid)
+	// The fan is an asset of its own, with an AID of its own.
+	const fanID = "urn:test:sm:fan-aid"
+	fanAID := getJSON(t, http.DefaultClient, url, aidID)
+	fanAID["id"], fanAID["idShort"] = fanID, "FanInterfaces"
+	setBase(fanAID, "InterfaceHTTP", srv.URL+"/api/")
+	noSecurity(fanAID, "InterfaceHTTP")
+	addProperty(fanAID, "InterfaceHTTP", "voltage_l1", map[string]string{"href": "setpoint", "htv_methodName": "PUT"})
+	postSubmodel(t, url+"/submodels", fanAID)
+
+	// Two mappings from the power that the demo's MQTT mapping writes: to
+	// the fan, and back to the PM-200.
+	power := reference(operational, "Power", "Total")
+	aimc := getJSON(t, http.DefaultClient, url, aimcID)
+	mappings := aimc["submodelElements"].([]any)[0].(map[string]any)
+	first := mappings["value"].([]any)[0]
+	mappings["value"] = append(mappings["value"].([]any),
+		writeMapping(first, power, []sink{{"fan", reference(fanID, "InterfaceHTTP", "InteractionMetadata", "properties", "setpoint")}}),
+		writeMapping(first, power, []sink{{"pm200", reference(aidID, "InterfaceMQTT", "InteractionMetadata", "properties", "setpoint")}}))
+	putJSON(t, http.DefaultClient, url, aimcID, aimc)
+
+	out := startDataLink(t, fmt.Sprintf(`aas:
+  submodelRepository: %s
+allowlist:
+  - 127.0.0.1
+devices:
+  writes:
+    allow:
+      - aid: %s
+        interface: InterfaceHTTP
+        origin: %s
+        properties: [setpoint]
+        from: [%s]
+      - aid: %s
+        interface: InterfaceMQTT
+        origin: mqtt://%s
+        properties: [setpoint]
+        from: [%s]
+events:
+  source: feed
+  feed:
+    interval: 200ms
+  resync: 10m
+`, url, fanID, srv.URL, operational, aidID, broker.Addr, operational))
+	toFan, back := aimcID+"#4", aimcID+"#5"
+	out.waitFor(t, "plan started", toFan, 1)
+	out.waitFor(t, "plan started", back, 1)
+	deadline := time.Now().Add(20 * time.Second)
+	for broker.Count("pm200/000417/power") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the power topic is not subscribed")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The values at the start are taken silently.
+	time.Sleep(3 * time.Second)
+
+	broker.Publish("pm200/000417/power", "1500")
+	deadline = time.Now().Add(20 * time.Second)
+	for len(fan.got()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fan got nothing; log:\n%s", out.buf.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := fan.got(); !slices.Equal(got, []string{"PUT /api/setpoint application/json 1500"}) {
+		t.Errorf("fan %q", got)
+	}
+	out.waitFor(t, "plan failing", back, 1)
+	time.Sleep(2 * time.Second)
+	if got := broker.Published(); len(got) != 0 {
+		t.Errorf("the PM-200 got its own power back: %+v", got)
+	}
+}
+
 // patchSetpoint sets the value of the double Setpoint in the submodel.
 func patchSetpoint(t *testing.T, url, submodel, value string) {
 	t.Helper()
