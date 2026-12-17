@@ -259,6 +259,9 @@ func (r *Runner) readAAS(ctx context.Context) {
 		}
 		r.mu.Unlock()
 		failed := map[string]string{}
+		// The reads of one pass go to the runner together, so that one
+		// event is evaluated once, with all its values.
+		var got []update
 		for _, src := range r.plan.Sources {
 			cause, ok := dirty[src.Submodel]
 			if src.Device != nil || !ok {
@@ -273,8 +276,9 @@ func (r *Runner) readAAS(ctx context.Context) {
 			if err != nil {
 				failed[src.Submodel] = cause
 			}
-			r.send(update{source: src.ID, value: v, err: err, cause: cause})
+			got = append(got, update{source: src.ID, value: v, err: err, cause: cause})
 		}
+		r.send(got...)
 		// A failed read is tried again, from 1s doubling up to 30s, so
 		// that a change is not left until the next event. One retry waits
 		// at a time, for all failed submodels.
@@ -315,17 +319,19 @@ func (r *Runner) Stop() {
 }
 
 // send keeps the newest update per source and wakes the runner.
-func (r *Runner) send(u update) {
-	u.at = time.Now()
-	if src, ok := r.endpoints[u.source]; ok {
-		opt := src.ok
-		if u.err != nil {
-			opt = src.failed
-		}
-		reads.Add(context.Background(), 1, opt)
-	}
+func (r *Runner) send(us ...update) {
 	r.mu.Lock()
-	r.latest[u.source] = u
+	for _, u := range us {
+		u.at = time.Now()
+		if src, ok := r.endpoints[u.source]; ok {
+			opt := src.ok
+			if u.err != nil {
+				opt = src.failed
+			}
+			reads.Add(context.Background(), 1, opt)
+		}
+		r.latest[u.source] = u
+	}
 	r.mu.Unlock()
 	select {
 	case r.wake <- struct{}{}:
@@ -352,7 +358,10 @@ func (r *Runner) run(ctx context.Context) {
 	values := map[string]any{}
 	stale := map[string]error{}
 	state := ""
+	looping := map[string]bool{} // sources whose last value came from DataLink's own write
+	loopFailing := false         // the plan fails because of a loop
 	setState := func(s string, args ...any) {
+		loopFailing = false
 		if s != state {
 			state = s
 			r.log.Info("plan "+s, args...)
@@ -399,10 +408,12 @@ func (r *Runner) run(ctx context.Context) {
 			if writes && u.err == nil && u.value != nil {
 				if err := r.loopCheck(u); err != nil {
 					loop = err
+					looping[u.source] = true
 					seen[u.source] = true
 					reads[u.source] = u
 					continue
 				}
+				delete(looping, u.source)
 			}
 			// A read without a value counts as seen: the value that comes
 			// next is a change.
@@ -476,10 +487,13 @@ func (r *Runner) run(ctx context.Context) {
 				primeFirst()
 				r.devices.MarkLoop(&r.plan, loop)
 				setState("failing", "error", short(loop))
+				loopFailing = true
 				continue
 			case len(changed) == 0 && len(first) == 0 && !owed:
 				// Nothing new, such as an event for another element.
-				if !degraded(stale, setState) && state != "failing" {
+				// A loop ends when no source's last value is one, such as
+				// when a source is set back to its value from before.
+				if !degraded(stale, setState) && (state != "failing" || loopFailing && len(looping) == 0) {
 					setState("running")
 				}
 				continue

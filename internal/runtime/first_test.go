@@ -208,3 +208,18 @@ func TestWritePlanChangeBeforeFirstValue(t *testing.T) {
 		t.Errorf("sent %q", sender.sent)
 	}
 }
+
+// After a loop, a source set back to its value from before ends it, though
+// there is nothing to write.
+func TestWritePlanLoopClears(t *testing.T) {
+	r, push := loopBatches(t, &fakeDevices{fakeSinks: newSinks()})
+	push(update{source: "a", value: 1.0, cause: "start"}, update{source: "b", value: 1.0, cause: "start"})
+	push(update{source: "a", value: 7.0, cause: "e1"})
+	if st := r.Status(); st.State != "failing" {
+		t.Fatalf("after the loop: %+v", st)
+	}
+	push(update{source: "a", value: 1.0, cause: "e2"})
+	if st := r.Status(); st.State != "running" {
+		t.Errorf("%s: %s", st.State, st.Error)
+	}
+}
