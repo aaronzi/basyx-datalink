@@ -206,3 +206,52 @@ func TestWritePlanOneRetry(t *testing.T) {
 		t.Errorf("%d reads in 500ms of retries", n)
 	}
 }
+
+// splitSources fails every read of submodel "bad" and counts them.
+type splitSources struct {
+	fakeSources
+	mu    sync.Mutex
+	fails int
+}
+
+func (f *splitSources) Read(_ context.Context, src plan.Source) (any, error) {
+	if src.Submodel == "bad" {
+		f.mu.Lock()
+		f.fails++
+		f.mu.Unlock()
+		return nil, errors.New("forbidden")
+	}
+	return 1.0, nil
+}
+
+// Events for another submodel of the plan do not end the backoff of a
+// failing read.
+func TestWritePlanBackoffKept(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"bad", "good"},
+		Sources: []plan.Source{{ID: "a", Submodel: "bad", Path: "A"}, {ID: "b", Submodel: "good", Path: "B"}},
+		Sinks:   []plan.Sink{{ID: "a", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
+	}
+	defer func(first, longest time.Duration) { retryFirst, retryLongest = first, longest }(retryFirst, retryLongest)
+	retryFirst, retryLongest = 10*time.Millisecond, 320*time.Millisecond
+	sources := &splitSources{}
+	s := NewSupervisor(sources, newSinks(), quiet)
+	s.Devices = &fakeDevices{fakeSinks: newSinks()}
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	time.Sleep(700 * time.Millisecond) // the backoff reaches 320ms
+	sources.mu.Lock()
+	before := sources.fails
+	sources.mu.Unlock()
+	for i, stop := 0, time.Now().Add(1600*time.Millisecond); time.Now().Before(stop); i++ {
+		s.Trigger("good", fmt.Sprint("e", i))
+		time.Sleep(5 * time.Millisecond)
+	}
+	sources.mu.Lock()
+	n := sources.fails - before
+	sources.mu.Unlock()
+	// At 320ms, 1.6s has about 5 reads of the failing source.
+	if n > 10 {
+		t.Errorf("%d reads of the failing source in 1.6s; the backoff was reset", n)
+	}
+}

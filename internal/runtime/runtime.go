@@ -281,7 +281,11 @@ func (r *Runner) readAAS(ctx context.Context) {
 		r.mu.Lock()
 		switch {
 		case len(failed) == 0:
-			r.retry = 0
+			// A read of another submodel does not end the backoff of a
+			// failed one that waits for its retry.
+			if r.failed == nil && len(r.dirty) == 0 {
+				r.retry = 0
+			}
 		case r.failed != nil:
 			maps.Copy(r.failed, failed)
 		default:

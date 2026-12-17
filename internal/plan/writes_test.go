@@ -268,3 +268,16 @@ func TestDeviceSinkForms(t *testing.T) {
 		})
 	}
 }
+
+// Two entries for one interface and origin each allow their own properties.
+func TestWriteAllowTwoEntries(t *testing.T) {
+	a, b := mqttAllow, mqttAllow
+	a.Properties, b.Properties = []string{"power_total"}, []string{"energy_total"}
+	plans := compileWrites(t, writeOptions(a, b), func(env map[string]any) {
+		reverse(env, 0, false)
+		publish(env)
+	})
+	if f := plans[0].Findings; len(f) > 0 {
+		t.Errorf("findings %q", f)
+	}
+}

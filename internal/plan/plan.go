@@ -319,12 +319,18 @@ func checkWrites(p *Plan, m aimc.Mapping, options Options, fail func(string, ...
 	for _, sink := range p.Sinks {
 		d := sink.Device
 		var allow *WriteAllow
+		// The entry that allows the sink wins; else one at the device's
+		// origin, else any, for the finding.
 		for i, a := range options.Writes {
-			if a.AID == d.AIDSubmodelID && a.Interface == d.Interface {
+			if a.AID != d.AIDSubmodelID || a.Interface != d.Interface {
+				continue
+			}
+			at := WriteOrigin(a.Origin) == DeviceOrigin(d)
+			if allow == nil || at {
 				allow = &options.Writes[i]
-				if WriteOrigin(a.Origin) == DeviceOrigin(d) {
-					break
-				}
+			}
+			if at && (len(a.Properties) == 0 || slices.Contains(a.Properties, sink.IDShort)) {
+				break
 			}
 		}
 		switch {
