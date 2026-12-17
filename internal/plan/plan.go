@@ -187,15 +187,22 @@ func (s Source) submodel() string {
 // Graph links the nodes of plans for the loop checks: each source of a plan
 // to each of its sinks, and each AAS sink to the collections and lists above
 // it, which a source may read whole.
-type Graph map[string][]string
+type Graph struct {
+	next map[string][]string
+	// The nodes of the device sources, by AID interface.
+	devices map[string][]string
+}
 
 // NewGraph links the nodes of the plans.
 func NewGraph(plans []Plan) Graph {
-	g := Graph{}
+	g := Graph{next: map[string][]string{}, devices: map[string][]string{}}
 	for _, p := range plans {
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				g[src.Node] = append(g[src.Node], loopNode(sink.Submodel, sink.Path, sink.Device))
+				g.next[src.Node] = append(g.next[src.Node], loopNode(sink.Submodel, sink.Path, sink.Device))
+			}
+			if src.Device != nil {
+				g.devices[iface(src.Device)] = append(g.devices[iface(src.Device)], src.Node)
 			}
 		}
 		for _, sink := range p.Sinks {
@@ -204,7 +211,7 @@ func NewGraph(plans []Plan) Graph {
 				if i <= 0 {
 					break
 				}
-				g[node(sink.Submodel, at, nil)] = append(g[node(sink.Submodel, at, nil)], node(sink.Submodel, at[:i], nil))
+				g.next[node(sink.Submodel, at, nil)] = append(g.next[node(sink.Submodel, at, nil)], node(sink.Submodel, at[:i], nil))
 				at = at[:i]
 			}
 		}
@@ -213,11 +220,23 @@ func NewGraph(plans []Plan) Graph {
 }
 
 // Leads tells whether a sink of p leads to the AAS element through the
-// mappings of the graph's plans.
+// mappings of the graph's plans. A device may report what it was sent under
+// another address, such as a state and a command topic, so a device sink
+// also leads to what the sources of its AID interface feed.
 func (g Graph) Leads(p *Plan, submodel, path string) bool {
+	to := node(submodel, path, nil)
 	return slices.ContainsFunc(p.Sinks, func(sink Sink) bool {
-		return g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), node(submodel, path, nil))
+		from := []string{loopNode(sink.Submodel, sink.Path, sink.Device)}
+		if sink.Device != nil {
+			from = append(from, g.devices[iface(sink.Device)]...)
+		}
+		return slices.ContainsFunc(from, func(n string) bool { return g.reaches(n, to) })
 	})
+}
+
+// iface names the AID interface of a device property.
+func iface(d *aid.Property) string {
+	return d.AIDSubmodelID + "\x00" + d.Interface
 }
 
 func (g Graph) reaches(from, to string) bool {
@@ -228,7 +247,7 @@ func (g Graph) reaches(from, to string) bool {
 		if n == to {
 			return true
 		}
-		for _, m := range g[n] {
+		for _, m := range g.next[n] {
 			if !seen[m] {
 				seen[m] = true
 				todo = append(todo, m)

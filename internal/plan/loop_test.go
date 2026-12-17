@@ -41,9 +41,14 @@ func TestWriteLoopCollection(t *testing.T) {
 // Leads follows the mappings of all running plans, across AIMCs: a write
 // plan's value is a loop only if its device sinks lead back to the element.
 func TestGraphLeads(t *testing.T) {
-	// An HTTP device is named by its URL.
+	// An HTTP property is named by its URL; "Fan/state" is the property
+	// state of the device Fan, its AID interface.
 	dev := func(name string) *aid.Property {
-		return &aid.Property{Binding: aid.BindingHTTP, Href: "http://" + name + ".local/value"}
+		device, property, ok := strings.Cut(name, "/")
+		if !ok {
+			property = "value"
+		}
+		return &aid.Property{AIDSubmodelID: "aid", Interface: device, Binding: aid.BindingHTTP, Href: "http://" + device + ".local/" + property}
 	}
 	// read plan: device node to element
 	read := func(device, path string) plan.Plan {
@@ -78,6 +83,9 @@ func TestGraphLeads(t *testing.T) {
 		{"cycle through another device", []plan.Plan{relay("Fan", "Heater"), read("Heater", "Temperature"), fan}, "Temperature", true},
 		{"cycle through a collection", []plan.Plan{read("Fan", "Temperature.Value"), fan}, "Temperature", true},
 		{"no plan writes the element", []plan.Plan{fan}, "Temperature", false},
+		// The fan reports its speed under another address than it is set.
+		{"state and command of one device", []plan.Plan{read("Fan/state", "Temperature"), fan}, "Temperature", true},
+		{"through the device's state", []plan.Plan{read("Fan/state", "Speed"), write("Speed", "Heater"), read("Heater", "Temperature")}, "Temperature", true},
 	} {
 		if got := plan.NewGraph(c.plans).Leads(&fan, "op", c.path); got != c.want {
 			t.Errorf("%s: Leads is %v", c.name, got)

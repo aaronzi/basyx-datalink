@@ -73,7 +73,7 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 func feeder(node, submodel, path string) plan.Plan {
 	return plan.Plan{
 		ID: "aimc#9", Fingerprint: "fp9",
-		Sources: []plan.Source{{ID: "in", Device: &aid.Property{Binding: aid.BindingHTTP, Href: node}, Node: node}},
+		Sources: []plan.Source{{ID: "in", Device: &aid.Property{AIDSubmodelID: "aid", Interface: node, Binding: aid.BindingHTTP, Href: node}, Node: node}},
 		Sinks:   []plan.Sink{{ID: "in", Submodel: submodel, Path: path}},
 	}
 }
@@ -84,7 +84,7 @@ func TestWritePlanPassesOnChain(t *testing.T) {
 	p := plan.Plan{
 		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm"},
 		Sources: []plan.Source{{ID: "speed", Submodel: "sm", Path: "Temperature"}},
-		Sinks:   []plan.Sink{{ID: "speed", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://fan.local/speed", Method: "PUT"}}},
+		Sinks:   []plan.Sink{{ID: "speed", Device: &aid.Property{AIDSubmodelID: "aid", Interface: "Fan", Binding: aid.BindingHTTP, Href: "http://fan.local/speed", Method: "PUT"}}},
 	}
 	sources := &byPath{fakeSources: &fakeSources{}, values: map[string]float64{"Temperature": 20}}
 	devices := &fakeDevices{fakeSinks: newSinks()}

@@ -13,9 +13,13 @@ SPDX-License-Identifier: MIT
   back to that element through the plans running on the replica. Before,
   it refused every value DataLink had written, also in a chain without a
   cycle, such as a sensor's value written to the AAS by one AIMC and to a
-  fan by another (#50). A loop through the AAS that runs through a plan
-  on another replica is no longer stopped, which the old check did
-  whenever the AAS write was this replica's.
+  fan by another (#50). A device sink also leads back to what the
+  sources of its AID interface read, since a device may report what it
+  was sent under another address, such as a state and a command topic.
+  So a chain between two datapoints of one AID interface is still held
+  back. A loop through the AAS that runs through a plan on another
+  replica is no longer stopped, which the old check did whenever the AAS
+  write was this replica's.
 * The loop checks name an HTTP property by its URL and an MQTT property
   by its broker and topic, as they name Modbus registers and OPC UA nodes
   by their address. The property definitions that read and write one URL
