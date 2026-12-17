@@ -425,10 +425,31 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		r.latest = map[string]update{}
 		r.mu.Unlock()
+		// primeFirst takes the batch's first values silently, with the values
+		// from before the batch, so that a change or a loop in the same
+		// batch does not send them.
+		primeFirst := func() {
+			if len(first) == 0 {
+				return
+			}
+			primed := before
+			for _, id := range first {
+				primed[id] = values[id]
+			}
+			for id := range stale {
+				delete(primed, id)
+			}
+			if err := r.prime(ctx, primed); err != nil {
+				r.log.Debug("priming the first values failed", "error", short(err))
+			}
+		}
 		silent := false
 		if writes {
 			switch {
 			case loop != nil:
+				// The other sources' changes are written with the next batch.
+				primeFirst()
+				owed = owed || len(changed) > 0
 				r.devices.MarkLoop(&r.plan, loop)
 				setState("failing", "error", short(loop))
 				continue
@@ -441,18 +462,7 @@ func (r *Runner) run(ctx context.Context) {
 			case len(changed) == 0 && !owed:
 				silent = true
 			case len(first) > 0:
-				// First values that come with a change are taken silently
-				// first, so that only the change is written.
-				primed := before
-				for _, id := range first {
-					primed[id] = values[id]
-				}
-				for id := range stale {
-					delete(primed, id)
-				}
-				if err := r.prime(ctx, primed); err != nil {
-					r.log.Debug("priming the first values failed", "error", short(err))
-				}
+				primeFirst()
 			}
 		}
 		// Sources without a value yet, or failing ones, are left out, so the

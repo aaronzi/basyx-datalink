@@ -230,6 +230,14 @@ func (w *Devices) enqueue(key string, j *job) {
 		w.queues[key] = q
 	}
 	if q.running {
+		// A replaced job's pending values that no newer job took are gone.
+		if old := q.waiting; old != nil {
+			for _, sink := range old.writes {
+				if st := old.state.sinks[sink.ID]; st != nil && st.pending == old {
+					st.status.Pending, st.pending = nil, nil
+				}
+			}
+		}
 		q.waiting = j
 		select {
 		case q.newer <- struct{}{}:
@@ -285,6 +293,20 @@ func (w *Devices) process(q *queue, j *job) {
 func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 	d := sink.Device
 	value := j.values[sink.ID]
+	// A value that the write before this one, still on its way when the
+	// job was queued, already wrote is not written again.
+	if !j.plan.Ordered {
+		w.mu.Lock()
+		st := j.state.sinks[sink.ID]
+		same := st != nil && st.last == Canonical(value)
+		if same && st.pending == j {
+			st.status.Pending, st.pending = nil, nil
+		}
+		w.mu.Unlock()
+		if same {
+			return true
+		}
+	}
 	for attempt := 1; ; attempt++ {
 		ctx, cancel := context.WithTimeout(j.state.ctx, 15*time.Second)
 		req, err := w.send.Prepare(ctx, d, value)

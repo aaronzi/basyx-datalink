@@ -341,3 +341,36 @@ func TestDevicesUnknownNotRepeated(t *testing.T) {
 	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
 	settle(t, f, "http://device.local/a=1")
 }
+
+// A waiting sequence replaced by a newer one leaves no pending value of its own.
+func TestDevicesReplacedOrderedJob(t *testing.T) {
+	f := &fakeDevice{block: make(chan struct{}), started: make(chan struct{}, 10)}
+	w := newDevices(f)
+	p := writePlan(true, "setpoint", "trigger")
+	_ = w.Write(context.Background(), p, map[string]any{"setpoint": 1.0, "trigger": true})
+	<-f.started                                                                            // the first sequence sends setpoint
+	_ = w.Write(context.Background(), p, map[string]any{"setpoint": 2.0, "trigger": true}) // waits
+	_ = w.Write(context.Background(), p, map[string]any{"setpoint": 3.0})                  // replaces it
+	close(f.block)
+	settle(t, f, "http://device.local/setpoint=1", "http://device.local/trigger=true", "http://device.local/setpoint=3")
+	if st := w.Status(p)["trigger"]; st.Pending != nil {
+		t.Errorf("trigger pending %v", st.Pending.Value)
+	}
+}
+
+// A value equal to the one on its way, queued after another, is not written twice.
+func TestDevicesSameValueAfterReplace(t *testing.T) {
+	f := &fakeDevice{block: make(chan struct{}), started: make(chan struct{}, 10)}
+	w := newDevices(f)
+	p := writePlan(false, "a")
+	w.Prime(p, map[string]any{"a": 1.0})
+	_ = w.Write(context.Background(), p, map[string]any{"a": 5.0})
+	<-f.started                                                    // 5 is on its way
+	_ = w.Write(context.Background(), p, map[string]any{"a": 6.0}) // waits
+	_ = w.Write(context.Background(), p, map[string]any{"a": 5.0}) // replaces 6
+	close(f.block)
+	settle(t, f, "http://device.local/a=5")
+	if st := w.Status(p)["a"]; st.Pending != nil {
+		t.Errorf("pending %v", st.Pending.Value)
+	}
+}

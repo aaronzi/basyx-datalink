@@ -39,8 +39,8 @@ const (
 )
 
 // publishIdle is how long an MQTT connection for writes stays open without
-// a write. A variable for tests.
-var publishIdle = time.Minute
+// a write.
+const publishIdle = time.Minute
 
 // Request is what writing a value to a device sends. Its exported fields,
 // which have no credentials, are for the status, dry runs and the log.
