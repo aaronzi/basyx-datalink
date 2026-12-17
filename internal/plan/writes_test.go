@@ -281,3 +281,44 @@ func TestWriteAllowTwoEntries(t *testing.T) {
 		t.Errorf("findings %q", f)
 	}
 }
+
+// Two entries for one interface and origin, each for its own source submodel.
+func TestWriteAllowTwoFrom(t *testing.T) {
+	a, b := mqttAllow, mqttAllow
+	a.From = []string{"urn:other:line-2"}
+	plans := compileWrites(t, writeOptions(a, b), func(env map[string]any) {
+		reverse(env, 0, false)
+		publish(env)
+	})
+	if f := plans[0].Findings; len(f) > 0 {
+		t.Errorf("findings %q", f)
+	}
+}
+
+// A mapping that reads holding register 3000 and writes it, through two
+// property definitions as modv_function needs, is a loop.
+func TestWriteLoopSameRegister(t *testing.T) {
+	plans := compileWrites(t, writeOptions(plan.WriteAllow{AID: aidID, Interface: "InterfaceMODBUS", Origin: "modbus+tcp://pm-200.local:502", From: []string{aidID}}), func(env map[string]any) {
+		props := dig(env, "submodels", 0, "submodelElements", "InterfaceMODBUS", "value", "InteractionMetadata", "value", "properties").(map[string]any)
+		var c map[string]any
+		b, _ := json.Marshal(dig(props, "value", "current_l1"))
+		_ = json.Unmarshal(b, &c)
+		c["idShort"] = "current_l1_set"
+		props["value"] = append(props["value"].([]any), c)
+		set(forms(env, "InterfaceMODBUS", "current_l1_set"), "modv_function", "writeMultipleHoldingRegisters")
+		m := mapping(env, 2).(map[string]any)
+		sources := dig(m, "value", "Sources").(map[string]any)
+		sources["value"] = sources["value"].([]any)[:1]
+		sinks := dig(m, "value", "Sinks").(map[string]any)
+		sinks["value"] = sinks["value"].([]any)[:1]
+		var ref map[string]any
+		b, _ = json.Marshal(dig(sources["value"].([]any)[0], "value", "Source", "value"))
+		_ = json.Unmarshal(b, &ref)
+		keys := ref["keys"].([]any)
+		keys[len(keys)-1].(map[string]any)["value"] = "current_l1_set"
+		dig(sinks["value"].([]any)[0], "value", "Sink").(map[string]any)["value"] = ref
+	})
+	if f := strings.Join(plans[2].Findings, "\n"); !strings.Contains(f, "a loop") {
+		t.Errorf("findings %q", f)
+	}
+}

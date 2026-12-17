@@ -318,7 +318,13 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			// DataLink refuses a value that does not fit before sending it.
 			out = endpoint.Outcome{Result: endpoint.Refused, Err: err}
 		default:
-			if !w.wait(j.state.ctx, plan.DeviceOrigin(d)+modbusUnit(d)) {
+			// A newer value replaces one that waits for its slot, unless
+			// it belongs to a sequence.
+			var newer chan struct{}
+			if !j.plan.Ordered {
+				newer = q.newer
+			}
+			if !w.wait(j.state.ctx, plan.DeviceOrigin(d)+modbusUnit(d), newer) {
 				cancel()
 				return false
 			}
@@ -368,8 +374,9 @@ func modbusUnit(d *aid.Property) string {
 	return ""
 }
 
-// wait waits for the endpoint's next slot of the rate limit.
-func (w *Devices) wait(ctx context.Context, endpointKey string) bool {
+// wait waits for the endpoint's next slot of the rate limit. It tells
+// false if ctx ends or newer signals first.
+func (w *Devices) wait(ctx context.Context, endpointKey string, newer chan struct{}) bool {
 	w.mu.Lock()
 	at := time.Now()
 	if next := w.next[endpointKey]; next.After(at) {
@@ -380,6 +387,12 @@ func (w *Devices) wait(ctx context.Context, endpointKey string) bool {
 	select {
 	case <-time.After(time.Until(at)):
 		return true
+	case <-newer:
+		select {
+		case newer <- struct{}{}:
+		default:
+		}
+		return false
 	case <-ctx.Done():
 		return false
 	}

@@ -89,7 +89,7 @@ type Source struct {
 	Path     string
 	Interval time.Duration // 0 for a pushed source
 	Sampling time.Duration // how often the server samples a pushed OPC UA source
-	Node     string        // the submodel ID and path of the element, for the loop check
+	Node     string        // the element, or the device address, for the loop check
 }
 
 // Sink is a resolved sink: a Property of a submodel, or an AID property
@@ -134,6 +134,39 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 	return plans, nil
 }
 
+// node names an element for the cycle check. A Modbus coil or register and
+// an OPC UA node are named by their address on the device: with
+// modv_function, a read and a write of one register are two definitions.
+// shortcut: Modbus by start address, not by overlapping ranges; compare
+// ranges if AIDs read and write parts of one value.
+func node(submodel, path string, d *aid.Property) string {
+	switch {
+	case d != nil && d.Modbus != nil:
+		m := d.Modbus
+		table := "holding"
+		switch m.Function {
+		case aid.ReadCoils, aid.WriteSingleCoil, aid.WriteMultipleCoils:
+			table = "coil"
+		case aid.ReadDiscreteInputs:
+			table = "discrete"
+		case aid.ReadInputRegisters:
+			table = "input"
+		}
+		return fmt.Sprintf("modbus://%s/%d/%s/%d", m.Host, m.Unit, table, m.Address)
+	case d != nil && d.OPCUA != nil:
+		return d.OPCUA.Endpoint + "#" + d.OPCUA.NodeID
+	}
+	return submodel + "/" + path
+}
+
+// submodel is the submodel a source reads: the AID's for a device.
+func (s Source) submodel() string {
+	if s.Device != nil {
+		return s.Device.AIDSubmodelID
+	}
+	return s.Submodel
+}
+
 // checkCycles makes a plan that writes to devices invalid if it is part of
 // a cycle of the AIMC's mappings: each links each of its sources to each of
 // its sinks, by element. All plans of an AIMC run on one replica, so the
@@ -143,7 +176,7 @@ func checkCycles(plans []Plan) {
 	for _, p := range plans {
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				next[src.Node] = append(next[src.Node], sink.Submodel+"/"+sink.Path)
+				next[src.Node] = append(next[src.Node], node(sink.Submodel, sink.Path, sink.Device))
 			}
 		}
 	}
@@ -172,7 +205,7 @@ func checkCycles(plans []Plan) {
 	edges:
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				if reaches(sink.Submodel+"/"+sink.Path, src.Node) {
+				if reaches(node(sink.Submodel, sink.Path, sink.Device), src.Node) {
 					p.Findings = append(p.Findings, fmt.Sprintf("sink %q leads back to source %q through the mappings of the AIMC, a loop", sink.ID, src.ID))
 					break edges
 				}
@@ -319,17 +352,28 @@ func checkWrites(p *Plan, m aimc.Mapping, options Options, fail func(string, ...
 	for _, sink := range p.Sinks {
 		d := sink.Device
 		var allow *WriteAllow
-		// The entry that allows the sink wins; else one at the device's
-		// origin, else any, for the finding.
+		// The entry that allows the sink wins; else the one that comes
+		// closest, for the finding: at the device's origin, then listing
+		// the property, then listing the sources' submodels.
+		best := -1
 		for i, a := range options.Writes {
 			if a.AID != d.AIDSubmodelID || a.Interface != d.Interface {
 				continue
 			}
-			at := WriteOrigin(a.Origin) == DeviceOrigin(d)
-			if allow == nil || at {
-				allow = &options.Writes[i]
+			rank := 0
+			if WriteOrigin(a.Origin) == DeviceOrigin(d) {
+				rank = 1
+				if len(a.Properties) == 0 || slices.Contains(a.Properties, sink.IDShort) {
+					rank = 2
+					if !slices.ContainsFunc(p.Sources, func(src Source) bool { return !slices.Contains(a.From, src.submodel()) }) {
+						rank = 3
+					}
+				}
 			}
-			if at && (len(a.Properties) == 0 || slices.Contains(a.Properties, sink.IDShort)) {
+			if rank > best {
+				allow, best = &options.Writes[i], rank
+			}
+			if rank == 3 {
 				break
 			}
 		}
@@ -345,11 +389,7 @@ func checkWrites(p *Plan, m aimc.Mapping, options Options, fail func(string, ...
 			continue
 		}
 		for _, src := range p.Sources {
-			sm := src.Submodel
-			if src.Device != nil {
-				sm = src.Device.AIDSubmodelID
-			}
-			if !slices.Contains(allow.From, sm) {
+			if sm := src.submodel(); !slices.Contains(allow.From, sm) {
 				fail("source %q: devices.writes.allow does not list submodel %s in from for interface %s", src.ID, sm, d.Interface)
 			}
 		}
@@ -451,7 +491,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 	}
 	interval = max(interval, options.MinimumPolling)
 
-	src := Source{ID: id, Node: target.SubmodelID + "/" + target.Path()}
+	src := Source{ID: id, Node: node(target.SubmodelID, target.Path(), device)}
 	switch {
 	case !isDevice:
 		if _, _, err := target.Resolve(sm); err != nil {

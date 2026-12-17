@@ -202,8 +202,9 @@ another reads B and writes A. The rules:
 * At compile time, the mappings of one AIMC must not form a cycle that
   contains a write plan. The nodes are AAS elements and AID property
   definitions, and each mapping links each of its sources to each of its
-  sinks, whatever the transformation does with them. A Modbus or OPC UA
-  property that is a source and a sink is one node, so a mapping that
+  sinks, whatever the transformation does with them. A Modbus register or
+  coil and an OPC UA node are one node by their address on the device, also
+  when two property definitions read and write them, so a mapping that
   reads and writes the same register is a cycle. All plans of an AIMC are
   compiled together and run on one replica, so the check does not depend
   on other AIMCs.

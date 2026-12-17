@@ -374,3 +374,16 @@ func TestDevicesSameValueAfterReplace(t *testing.T) {
 		t.Errorf("pending %v", st.Pending.Value)
 	}
 }
+
+// A newer value replaces one that waits for the rate limit.
+func TestDevicesNewerReplacesRateLimited(t *testing.T) {
+	f := &fakeDevice{}
+	w := NewDevices(f, 2, slog.New(slog.NewTextHandler(io.Discard, nil))) // 500 ms apart
+	p := writePlan(false, "a")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	time.Sleep(50 * time.Millisecond)
+	_ = w.Write(context.Background(), p, map[string]any{"a": 2.0}) // waits for its slot
+	time.Sleep(50 * time.Millisecond)
+	_ = w.Write(context.Background(), p, map[string]any{"a": 3.0})
+	settle(t, f, "http://device.local/a=1", "http://device.local/a=3")
+}
