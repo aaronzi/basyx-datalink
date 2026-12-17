@@ -342,10 +342,10 @@ BaSyx extension. In such a mapping:
   the list, also those whose value did not change, since the sequence is
   one whole.
 * Each write waits for the one before it to be written (or sent, for MQTT
-  with QoS 0). If one is refused, fails or ends unknown, the rest of the
-  sequence is dropped and the plan is `failing`. A write that failed
-  before reaching the device is retried as above, and the sequence goes
-  on from it.
+  with QoS 0). If one is refused or ends unknown, the rest of the
+  sequence is dropped and the plan is `failing`. A write that failed is
+  retried as above, and the sequence goes on from it; a newer evaluation
+  during the retries drops the rest.
 * A newer evaluation waits until the running sequence ends, and replaces
   an evaluation that waits.
 * Two sinks may point to the same property, so a pulse, such as setting
