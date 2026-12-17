@@ -15,7 +15,9 @@ SPDX-License-Identifier: MIT
   written to the AAS by one AIMC and to a fan by another (#50). A loop
   through the AAS between the read and the write property definition of
   one HTTP or MQTT datapoint is no longer stopped: the two definitions
-  are different nodes, as in the compile time check.
+  are different nodes, as in the compile time check. Nor is a loop
+  through the AAS that runs through a plan on another replica, which
+  the old check stopped whenever the AAS write was this replica's.
 
 ## 0.2.0 (2026-12-17)
 

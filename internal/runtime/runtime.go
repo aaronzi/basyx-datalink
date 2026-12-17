@@ -685,7 +685,7 @@ func (r *Runner) loopCheck(u update) error {
 			continue
 		}
 		if planID, ok := r.wrote(src.Submodel, src.Path, u.value); ok {
-			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s, and the plan's device sinks lead back to it; DataLink does not pass its own AAS writes back to a device",
+			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s, and this plan's device sinks lead back to the element; DataLink does not pass its own AAS writes back to a device",
 				src.ID, src.Submodel, src.Path, planID)
 		}
 	}
