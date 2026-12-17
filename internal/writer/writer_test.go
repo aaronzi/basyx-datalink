@@ -490,4 +490,12 @@ func TestWroteTo(t *testing.T) {
 	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); !ok {
 		t.Error("dropped by Forget, while the plan restarts")
 	}
+	w.Retain([]plan.Plan{{ID: p.ID, Fingerprint: "fp2", Sinks: []plan.Sink{sink}}})
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); !ok {
+		t.Error("dropped while a running plan writes the element")
+	}
+	w.Retain(nil)
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); ok {
+		t.Error("kept after no plan writes the element")
+	}
 }

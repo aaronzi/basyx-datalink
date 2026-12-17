@@ -761,6 +761,9 @@ type Supervisor struct {
 	// AAS writer's loop check. Set them before Apply.
 	Devices Devices
 	WroteTo func(submodel, path string, value any) (planID string, ok bool)
+	// Retain keeps WroteTo's answers for the elements the running plans
+	// write to and drops the rest.
+	Retain func(running []plan.Plan)
 
 	mu      sync.Mutex         // for the status while Apply runs
 	runners map[string]*Runner // by fingerprint
@@ -851,6 +854,9 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 	s.mu.Lock()
 	for fp := range stop {
 		delete(s.runners, fp)
+	}
+	if s.Retain != nil {
+		s.Retain(slices.Collect(maps.Values(want)))
 	}
 	for fp, p := range want {
 		if _, ok := s.runners[fp]; !ok {

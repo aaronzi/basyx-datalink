@@ -175,8 +175,28 @@ func (w *Writer) Forget(p *plan.Plan) {
 			delete(w.refused, k)
 		}
 	}
-	// The elements it wrote stay until the next write to them: a plan that
-	// restarts has not written yet, and its last values still loop back.
+	// The elements it wrote stay until Retain: a plan that restarts has not
+	// written yet, and its last values still loop back.
+}
+
+// Retain drops the elements written by plans that stopped, unless one of
+// the running plans writes to them.
+func (w *Writer) Retain(running []plan.Plan) {
+	keep := map[string]bool{}
+	for _, p := range running {
+		for _, sink := range p.Sinks {
+			if sink.Device == nil {
+				keep[sink.Submodel+"\x00"+sink.Path] = true
+			}
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for e := range w.elements {
+		if !keep[e] {
+			delete(w.elements, e)
+		}
+	}
 }
 
 // WroteTo tells whether the value is the one this writer last wrote to the

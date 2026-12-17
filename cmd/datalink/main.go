@@ -151,7 +151,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	supervisor := runtime.NewSupervisor(pool, w, log)
 	devices := writer.NewDevices(pool, cfg.Devices.Writes.MaxPerSecond, log)
 	devices.Owns = owned(replicas)
-	supervisor.Devices, supervisor.WroteTo = devices, w.WroteTo
+	supervisor.Devices, supervisor.WroteTo, supervisor.Retain = devices, w.WroteTo, w.Retain
 	if cfg.Metrics.Listen != "" {
 		_, stopMetrics, err := serveMetrics(cfg.Metrics.Listen, supervisor.Status, log)
 		if err != nil {
