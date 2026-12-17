@@ -47,7 +47,7 @@ func TestWritesToDevices(t *testing.T) {
 	}
 
 	// The setpoint, in a submodel of its own.
-	postJSON(t, url+"/submodels", map[string]any{
+	postSubmodel(t, url+"/submodels", map[string]any{
 		"modelType": "Submodel", "id": setpointsID, "idShort": "Setpoints",
 		"submodelElements": []any{map[string]any{"modelType": "Property", "idShort": "Setpoint", "valueType": "xs:double", "value": "1"}},
 	})
@@ -186,7 +186,7 @@ func child(list any, idShort string) map[string]any {
 	panic("no " + idShort)
 }
 
-func postJSON(t *testing.T, url string, v any) {
+func postSubmodel(t *testing.T, url string, v any) {
 	t.Helper()
 	b, _ := json.Marshal(v)
 	resp, err := http.Post(url, "application/json", bytes.NewReader(b))
