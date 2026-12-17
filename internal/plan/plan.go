@@ -167,48 +167,66 @@ func (s Source) submodel() string {
 	return s.Submodel
 }
 
-// checkCycles makes a plan that writes to devices invalid if it is part of
-// a cycle of the AIMC's mappings: each links each of its sources to each of
-// its sinks, by element. All plans of an AIMC run on one replica, so the
-// check needs no other AIMC.
-func checkCycles(plans []Plan) {
-	next := map[string][]string{}
+// Graph links the nodes of plans for the loop checks: each source of a plan
+// to each of its sinks, and each AAS sink to the collections and lists above
+// it, which a source may read whole.
+type Graph map[string][]string
+
+// NewGraph links the nodes of the plans.
+func NewGraph(plans []Plan) Graph {
+	g := Graph{}
 	for _, p := range plans {
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				next[src.Node] = append(next[src.Node], node(sink.Submodel, sink.Path, sink.Device))
+				g[src.Node] = append(g[src.Node], node(sink.Submodel, sink.Path, sink.Device))
 			}
 		}
-		// A write to an AAS element also changes the collections and lists
-		// above it, which a source may read whole.
 		for _, sink := range p.Sinks {
 			for at := sink.Path; sink.Device == nil; {
 				i := strings.LastIndexAny(at, ".[")
 				if i <= 0 {
 					break
 				}
-				next[node(sink.Submodel, at, nil)] = append(next[node(sink.Submodel, at, nil)], node(sink.Submodel, at[:i], nil))
+				g[node(sink.Submodel, at, nil)] = append(g[node(sink.Submodel, at, nil)], node(sink.Submodel, at[:i], nil))
 				at = at[:i]
 			}
 		}
 	}
-	reaches := func(from, to string) bool {
-		seen, todo := map[string]bool{from: true}, []string{from}
-		for len(todo) > 0 {
-			n := todo[len(todo)-1]
-			todo = todo[:len(todo)-1]
-			if n == to {
-				return true
-			}
-			for _, m := range next[n] {
-				if !seen[m] {
-					seen[m] = true
-					todo = append(todo, m)
-				}
+	return g
+}
+
+// Leads tells whether a sink of p leads to the AAS element through the
+// mappings of the graph's plans.
+func (g Graph) Leads(p *Plan, submodel, path string) bool {
+	return slices.ContainsFunc(p.Sinks, func(sink Sink) bool {
+		return g.reaches(node(sink.Submodel, sink.Path, sink.Device), node(submodel, path, nil))
+	})
+}
+
+func (g Graph) reaches(from, to string) bool {
+	seen, todo := map[string]bool{from: true}, []string{from}
+	for len(todo) > 0 {
+		n := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if n == to {
+			return true
+		}
+		for _, m := range g[n] {
+			if !seen[m] {
+				seen[m] = true
+				todo = append(todo, m)
 			}
 		}
-		return false
 	}
+	return false
+}
+
+// checkCycles makes a plan that writes to devices invalid if it is part of
+// a cycle of the AIMC's mappings: each links each of its sources to each of
+// its sinks, by element. All plans of an AIMC run on one replica, so the
+// check needs no other AIMC.
+func checkCycles(plans []Plan) {
+	g := NewGraph(plans)
 	for i := range plans {
 		p := &plans[i]
 		if !p.Writes() {
@@ -217,7 +235,7 @@ func checkCycles(plans []Plan) {
 	edges:
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				if reaches(node(sink.Submodel, sink.Path, sink.Device), src.Node) {
+				if g.reaches(node(sink.Submodel, sink.Path, sink.Device), src.Node) {
 					p.Findings = append(p.Findings, fmt.Sprintf("sink %q leads back to source %q through the mappings of the AIMC, a loop", sink.ID, src.ID))
 					break edges
 				}

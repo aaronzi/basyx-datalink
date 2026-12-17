@@ -6,6 +6,17 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## Unreleased
+
+* A write plan passes on a value that another AIMC wrote to the AAS,
+  unless the plan's device sinks lead back to that element through the
+  plans running on the replica. Before, it refused every value DataLink
+  had written, also in a chain without a cycle, such as a sensor's value
+  written to the AAS by one AIMC and to a fan by another (#50). A loop
+  through the AAS between the read and the write property definition of
+  one HTTP or MQTT datapoint is no longer stopped: the two definitions
+  are different nodes, as in the compile time check.
+
 ## 0.2.0 (2026-12-17)
 
 DataLink writes values to assets, from the AAS or from other devices; see
