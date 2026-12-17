@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"strings"
@@ -162,6 +163,15 @@ func TestDryRunTransformation(t *testing.T) {
 	}
 	if len(sources.read) != 3 || sources.read[0].Device == nil {
 		t.Errorf("read %+v", sources.read)
+	}
+}
+
+// A NaN from a device comes as text, so the answer can be encoded.
+func TestDryRunNaN(t *testing.T) {
+	tester, mappings := demo(t, &fakeSources{values: map[string]any{"voltage_l1": math.NaN(), "voltage_l2": 231.0, "voltage_l3": 229.0}})
+	res := tester.DryRun(context.Background(), mappings[1], nil)
+	if _, err := json.Marshal(res); err != nil || values(res.Sources)["voltage_l1"].Value != "NaN" {
+		t.Errorf("%v %+v", err, res.Sources)
 	}
 }
 

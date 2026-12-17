@@ -44,7 +44,7 @@ type Loop struct {
 	Log      *slog.Logger
 	// Trigger, if set, gets every update event, for the plans that write
 	// to devices and read their AAS sources on events.
-	Trigger func(submodel, eventID string)
+	Trigger func(submodel, cause string)
 
 	plans   map[string][]plan.Plan // by AIMC ID
 	readers map[string][]string    // submodel ID to the AIMCs whose plans read it
@@ -122,7 +122,7 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 				continue
 			}
 			if e.Type == events.SubmodelUpdated && l.Trigger != nil {
-				l.Trigger(e.Subject, e.ID)
+				l.Trigger(e.Subject, "event "+e.ID)
 			}
 			// The feed and Kafka read from a minute before the start, so
 			// older events are replays and not lag.

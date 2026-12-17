@@ -55,11 +55,11 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	sources.set("A", 7) // from DataLink's own AAS write
-	s.Trigger("sm", "e1")
+	s.Trigger("sm", "event e1")
 	waitFor(t, "the loop", func() bool { _, loops, _ := devices.counts(); return loops == 1 })
 
 	sources.set("B", 2) // a person changes B
-	s.Trigger("sm2", "e2")
+	s.Trigger("sm2", "event e2")
 	waitFor(t, "the write of b", func() bool { return devices.get("b") == 2.0 })
 	time.Sleep(20 * time.Millisecond)
 	// The fake records every value; the real writer skips the unchanged 1.

@@ -42,7 +42,7 @@ func TestWritePlanOneEventOneEvaluation(t *testing.T) {
 	// One PUT of the submodel: position 200, offset -100; the target stays 100.
 	sources.set("Position", 200)
 	sources.set("Offset", -100)
-	s.Trigger("sm", "e1")
+	s.Trigger("sm", "event e1")
 	time.Sleep(200 * time.Millisecond)
 	sender.mu.Lock()
 	defer sender.mu.Unlock()

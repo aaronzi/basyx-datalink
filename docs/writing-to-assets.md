@@ -271,7 +271,7 @@ serialization with the reads.
 
 OPC UA: DataLink reads the node's DataType once, keeps it until it restarts, and converts
 the value to it: Boolean, the integer types with a range check, Float,
-Double and String. Other data types fail the write. Any Good status, such as Good_Clamped, is written.
+Double and String. A write to a node of another data type is refused. Any Good status, such as Good_Clamped, is written.
 `Bad_NotWritable`, `Bad_UserAccessDenied`, `Bad_TypeMismatch`,
 `Bad_OutOfRange` and `Bad_WriteNotSupported` are refused; a timeout or a
 lost session is a failure. Whether the server lets DataLink write is up to

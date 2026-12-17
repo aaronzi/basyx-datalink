@@ -565,13 +565,10 @@ func (w *Devices) Status(p *plan.Plan) map[string]DeviceStatus {
 	return out
 }
 
-// encodable gives the value as JSON can encode it: as text if it can not.
+// encodable gives the value as JSON can encode it.
 func encodable(v *Timed) *Timed {
 	if v == nil {
 		return nil
 	}
-	if _, err := json.Marshal(v.Value); err != nil {
-		return &Timed{fmt.Sprint(v.Value), v.At}
-	}
-	return v
+	return &Timed{endpoint.JSONValue(v.Value), v.At}
 }

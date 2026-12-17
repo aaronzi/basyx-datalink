@@ -313,7 +313,7 @@ func read(tester Tester, running chan struct{}, log *slog.Logger) http.Handler {
 		defer cancel()
 		value, err := tester.Read(ctx, ref)
 		if err == nil {
-			reply(w, http.StatusOK, map[string]any{"value": value})
+			reply(w, http.StatusOK, map[string]any{"value": endpoint.JSONValue(value)})
 			return
 		}
 		log.Info("read failed", "error", err)

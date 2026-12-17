@@ -82,15 +82,15 @@ func TestWritePlanFollowsEvents(t *testing.T) {
 	sources.mu.Lock()
 	sources.value = 6
 	sources.mu.Unlock()
-	s.Trigger("other", "e0") // not followed
-	s.Trigger("sm", "e1")
+	s.Trigger("other", "event e0") // not followed
+	s.Trigger("sm", "event e1")
 	waitFor(t, "the write", func() bool { return devices.get("out") == 6.0 })
 	if devices.causes[0] != "event e1" || sources.readCount() != 2 {
 		t.Errorf("cause %q, %d reads", devices.causes, sources.readCount())
 	}
 
 	// The same value again is no change.
-	s.Trigger("sm", "e2")
+	s.Trigger("sm", "event e2")
 	waitFor(t, "the read", func() bool { return sources.readCount() == 3 })
 	time.Sleep(50 * time.Millisecond)
 	if _, _, writes := devices.counts(); writes != 1 {
@@ -101,7 +101,7 @@ func TestWritePlanFollowsEvents(t *testing.T) {
 	sources.mu.Lock()
 	sources.value = 7
 	sources.mu.Unlock()
-	s.Trigger("sm", "e3")
+	s.Trigger("sm", "event e3")
 	waitFor(t, "the loop", func() bool { _, loops, _ := devices.counts(); return loops == 1 })
 	if _, _, writes := devices.counts(); writes != 1 {
 		t.Fatalf("%d writes", writes)
@@ -140,7 +140,7 @@ func TestWritePlanStartReads(t *testing.T) {
 		set(sources, 5, nil)
 		waitFor(t, "priming after the retry", func() bool { primed, _, _ := devices.counts(); return primed == 1 })
 		set(sources, 6, nil)
-		s.Trigger("sm", "e1")
+		s.Trigger("sm", "event e1")
 		waitFor(t, "the write", func() bool { return devices.get("out") == 6.0 })
 	})
 
@@ -156,7 +156,7 @@ func TestWritePlanStartReads(t *testing.T) {
 		sources.full = true
 		sources.mu.Unlock()
 		set(sources.fakeSources, 5, nil)
-		s.Trigger("sm", "e1")
+		s.Trigger("sm", "event e1")
 		waitFor(t, "the write", func() bool { return devices.get("out") == 5.0 })
 		if primed, _, _ := devices.counts(); primed != 0 {
 			t.Errorf("primed %d times", primed)
@@ -196,7 +196,7 @@ func TestWritePlanOneRetry(t *testing.T) {
 	s.Apply(context.Background(), []plan.Plan{p})
 	for i := range 20 {
 		time.Sleep(5 * time.Millisecond)
-		s.Trigger("sm", fmt.Sprint("e", i))
+		s.Trigger("sm", fmt.Sprint("event e", i))
 	}
 	time.Sleep(300 * time.Millisecond)
 	before := sources.readCount()
@@ -244,7 +244,7 @@ func TestWritePlanBackoffKept(t *testing.T) {
 	before := sources.fails
 	sources.mu.Unlock()
 	for i, stop := 0, time.Now().Add(1600*time.Millisecond); time.Now().Before(stop); i++ {
-		s.Trigger("good", fmt.Sprint("e", i))
+		s.Trigger("good", fmt.Sprint("event e", i))
 		time.Sleep(5 * time.Millisecond)
 	}
 	sources.mu.Lock()

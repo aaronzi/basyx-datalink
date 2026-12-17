@@ -28,8 +28,8 @@ func TestWritePlanLoopErrorOfLoopingSource(t *testing.T) {
 	t.Cleanup(r.Stop)
 	push := pushTo(r)
 	push(update{source: "a", value: 1.0, cause: "start"}, update{source: "b", value: 1.0, cause: "start"})
-	push(update{source: "a", value: 7.0, cause: "e1"})
-	push(update{source: "b", value: 7.0, cause: "e2"})
+	push(update{source: "a", value: 7.0, cause: "event e1"})
+	push(update{source: "b", value: 7.0, cause: "event e2"})
 	push(update{source: "b", value: 1.0, cause: "e3"})
 	if st := r.Status(); st.State != "failing" || !strings.Contains(st.Error, `source "a"`) {
 		t.Errorf("%s: %s", st.State, st.Error)
@@ -49,8 +49,8 @@ func TestWritePlanOwedCause(t *testing.T) {
 	push := pushTo(r)
 	push(update{source: "a", value: 1.0, cause: "start"}, update{source: "b", value: 1.0, cause: "start"}, update{source: "d", value: 10.0})
 	push(update{source: "d", err: errors.New("device down")})
-	push(update{source: "a", value: 2.0, cause: "e1"}, update{source: "b", value: 1.0, cause: "e1"})
-	push(update{source: "a", value: 2.0, cause: "e2"}, update{source: "b", value: 1.0, cause: "e2"}, update{source: "d", value: 10.0})
+	push(update{source: "a", value: 2.0, cause: "event e1"}, update{source: "b", value: 1.0, cause: "event e1"})
+	push(update{source: "a", value: 2.0, cause: "event e2"}, update{source: "b", value: 1.0, cause: "event e2"}, update{source: "d", value: 10.0})
 	devices.mu.Lock()
 	defer devices.mu.Unlock()
 	if devices.get("out") != 12.0 || len(devices.causes) == 0 || devices.causes[len(devices.causes)-1] != "event e1" {
@@ -73,7 +73,7 @@ func TestWritePlanCausesPerSource(t *testing.T) {
 	push(update{source: "a", value: 1.0, cause: "start"}, update{source: "d", value: 10.0})
 	push(update{source: "d", err: errors.New("device down")})
 	for i := range 5 {
-		push(update{source: "a", value: float64(i + 2), cause: fmt.Sprintf("e%d", i)})
+		push(update{source: "a", value: float64(i + 2), cause: fmt.Sprintf("event e%d", i)})
 	}
 	push(update{source: "d", value: 10.0})
 	push(update{source: "a", value: 9.0, cause: "start"})

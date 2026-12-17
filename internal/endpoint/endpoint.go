@@ -625,3 +625,13 @@ func convert(v any, typ string) (any, error) {
 	}
 	return v, nil
 }
+
+// JSONValue gives a value as JSON can encode it. A device can deliver NaN
+// or infinity as a float without a type in the AID, which JSON has not;
+// they come as text, as would anything else JSON refuses.
+func JSONValue(v any) any {
+	if _, err := json.Marshal(v); err != nil {
+		return fmt.Sprint(v)
+	}
+	return v
+}

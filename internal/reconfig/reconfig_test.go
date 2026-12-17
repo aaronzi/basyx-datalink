@@ -133,10 +133,10 @@ func startAs(t *testing.T, f *fake, resync time.Duration, m members.Set) *harnes
 		Resync:   resync,
 		Debounce: 20 * time.Millisecond,
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Trigger: func(submodel, eventID string) {
+		Trigger: func(submodel, cause string) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			h.trigger = append(h.trigger, submodel+"/"+eventID)
+			h.trigger = append(h.trigger, submodel+"/"+cause)
 		},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -714,7 +714,7 @@ func TestUpdatesTrigger(t *testing.T) {
 	h.wait(2)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !slices.Equal(h.trigger, []string{"urn:operational-data/1", "/lost events"}) {
+	if !slices.Equal(h.trigger, []string{"urn:operational-data/event 1", "/lost events"}) {
 		t.Errorf("triggered %q", h.trigger)
 	}
 }

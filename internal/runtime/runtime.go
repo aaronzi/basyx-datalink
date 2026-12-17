@@ -11,7 +11,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
@@ -173,10 +173,8 @@ func (r *Runner) Status() Status {
 	// or infinity, which a device can send as a float without a type in the
 	// AID; one of them would fail the whole answer.
 	for id, v := range st.SourceValues {
-		if _, err := json.Marshal(v.Value); err != nil {
-			v.Value = fmt.Sprint(v.Value)
-			st.SourceValues[id] = v
-		}
+		v.Value = endpoint.JSONValue(v.Value)
+		st.SourceValues[id] = v
 	}
 	return st
 }
@@ -444,7 +442,7 @@ func (r *Runner) run(ctx context.Context) {
 					if u.cause == "" || u.cause == "start" {
 						causes[u.source] = "source " + u.source
 					} else {
-						causes[u.source] = "event " + u.cause
+						causes[u.source] = u.cause
 					}
 				}
 				seen[u.source] = true
@@ -862,14 +860,15 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 }
 
 // Trigger makes the plans that write to devices and follow the submodel
-// read their AAS sources in it, after an update event.
-func (s *Supervisor) Trigger(submodel, eventID string) {
+// read their AAS sources in it, after an update event. The cause, such as
+// "event <id>", is logged with the writes it leads to.
+func (s *Supervisor) Trigger(submodel, cause string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.runners {
 		for _, sm := range r.plan.Follows {
 			if submodel == "" || sm == submodel {
-				r.trigger(r.ctx, sm, eventID)
+				r.trigger(r.ctx, sm, cause)
 			}
 		}
 	}

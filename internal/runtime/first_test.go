@@ -63,7 +63,7 @@ func TestWritePlanLoopAtStart(t *testing.T) {
 	sources.mu.Lock()
 	sources.value = 8
 	sources.mu.Unlock()
-	s.Trigger("sm", "e1")
+	s.Trigger("sm", "event e1")
 	waitFor(t, "the read", func() bool { return sources.readCount() == 2 })
 	time.Sleep(100 * time.Millisecond)
 	_, _, writes := devices.counts()

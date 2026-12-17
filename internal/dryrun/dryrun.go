@@ -136,10 +136,11 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 
 	// As in a plan, sources without a value are left out.
 	fresh := map[string]any{}
-	for _, s := range res.Sources {
+	for i, s := range res.Sources {
 		if s.Error == "" && s.Value != nil {
 			fresh[s.ID] = s.Value
 		}
+		res.Sources[i].Value = endpoint.JSONValue(s.Value)
 	}
 	var writes map[string]any
 	if len(fresh) > 0 {
