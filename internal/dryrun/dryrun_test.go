@@ -6,6 +6,7 @@ package dryrun
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,7 +85,10 @@ func (f *fakeSources) Prepare(_ context.Context, d *aid.Property, v any) (*endpo
 	if f.prepare == nil {
 		return nil, errors.New("not written in this test")
 	}
-	return f.prepare(d, v), nil
+	if r := f.prepare(d, v); r != nil {
+		return r, nil
+	}
+	return nil, errors.New("refused")
 }
 
 // Send is not part of Sources; a dry run that found it and wrote would fail.
@@ -295,8 +299,48 @@ func TestDryRunDeviceSink(t *testing.T) {
 	sources := &fakeSources{prepare: func(d *aid.Property, v any) *endpoint.Request {
 		return &endpoint.Request{Binding: d.Binding, Target: d.Href, Node: d.OPCUA.NodeID, DataType: "Double", Payload: fmt.Sprint(v)}
 	}}
-	// The OPC UA mapping turned around: the AAS's Temperature to the device.
-	tester, mappings := demoWith(t, sources, func(env map[string]any) {
+	tester, mappings := demoWith(t, sources, turnAround(t, false))
+	tester.Options.Writes = []plan.WriteAllow{{AID: "urn:studio:test:sm:asset-interfaces:aid", Interface: "InterfaceOPCUA",
+		Origin: "opc.tcp://pm-200.local:4840", From: []string{"urn:studio:test:sm:asset-interfaces:operational-data"}}}
+	tester.Options.Events = true
+	res := tester.DryRun(context.Background(), mappings[3], map[string]any{"temperature": 42.5})
+	sink := values(res.Sinks)["temperature"]
+	if len(res.Findings) > 0 || res.Error != "" || sink.Value != 42.5 || sink.Request == nil ||
+		sink.Request.Payload != "42.5" || sink.Request.Node != "ns=2;s=Device.Temperature" {
+		t.Fatalf("%+v %+v", res, sink.Request)
+	}
+	if len(sources.read) != 0 {
+		t.Errorf("read %+v", sources.read)
+	}
+}
+
+// In order, a refused sink ends the sequence, as in the writer.
+func TestDryRunOrderedRefusal(t *testing.T) {
+	calls := 0
+	sources := &fakeSources{prepare: func(d *aid.Property, v any) *endpoint.Request {
+		if calls++; calls == 1 {
+			return nil
+		}
+		return &endpoint.Request{Binding: d.Binding, Payload: fmt.Sprint(v)}
+	}}
+	tester, mappings := demoWith(t, sources, turnAround(t, true))
+	tester.Options.Writes = []plan.WriteAllow{{AID: "urn:studio:test:sm:asset-interfaces:aid", Interface: "InterfaceOPCUA",
+		Origin: "opc.tcp://pm-200.local:4840", From: []string{"urn:studio:test:sm:asset-interfaces:operational-data"}}}
+	tester.Options.Events = true
+	res := tester.DryRun(context.Background(), mappings[3], map[string]any{"temperature": 42.5})
+	if len(res.Findings) > 0 || len(res.Sinks) != 2 {
+		t.Fatalf("%+v", res)
+	}
+	first, second := res.Sinks[0], res.Sinks[1]
+	if first.Error != "refused" || second.Request != nil || !strings.Contains(second.Error, "sequence ends at sink "+first.ID) || calls != 1 {
+		t.Errorf("%+v %+v, %d prepared", first, second, calls)
+	}
+}
+
+// turnAround turns the demo's OPC UA mapping around: the AAS's Temperature
+// to the device; ordered, the sink twice with orderRelevant.
+func turnAround(t *testing.T, ordered bool) func(env map[string]any) {
+	return func(env map[string]any) {
 		m := env["submodels"].([]any)[1].(map[string]any)["submodelElements"].([]any)[0].(map[string]any)["value"].([]any)[3].(map[string]any)
 		parts := map[string]map[string]any{}
 		for _, e := range m["value"].([]any) {
@@ -315,17 +359,20 @@ func TestDryRunDeviceSink(t *testing.T) {
 		}
 		src, sink := ref("Sources", "Source"), ref("Sinks", "Sink")
 		src["value"], sink["value"] = sink["value"], src["value"]
-	})
-	tester.Options.Writes = []plan.WriteAllow{{AID: "urn:studio:test:sm:asset-interfaces:aid", Interface: "InterfaceOPCUA",
-		Origin: "opc.tcp://pm-200.local:4840", From: []string{"urn:studio:test:sm:asset-interfaces:operational-data"}}}
-	tester.Options.Events = true
-	res := tester.DryRun(context.Background(), mappings[3], map[string]any{"temperature": 42.5})
-	sink := values(res.Sinks)["temperature"]
-	if len(res.Findings) > 0 || res.Error != "" || sink.Value != 42.5 || sink.Request == nil ||
-		sink.Request.Payload != "42.5" || sink.Request.Node != "ns=2;s=Device.Temperature" {
-		t.Fatalf("%+v %+v", res, sink.Request)
-	}
-	if len(sources.read) != 0 {
-		t.Errorf("read %+v", sources.read)
+		if ordered {
+			var again map[string]any
+			b, _ := json.Marshal(parts["Sinks"]["value"].([]any)[0])
+			_ = json.Unmarshal(b, &again)
+			for _, e := range again["value"].([]any) {
+				if e := e.(map[string]any); e["idShort"] == "SinkId" {
+					e["value"] = "again"
+				}
+			}
+			parts["Sinks"]["value"] = append(parts["Sinks"]["value"].([]any), again)
+			parts["Sinks"]["orderRelevant"] = true
+			lua := `function aimc_main(s) return { temperature = s.temperature, again = s.temperature } end`
+			parts["Transformation"]["value"] = base64.StdEncoding.EncodeToString([]byte(lua))
+			m["value"] = []any{parts["Transformation"], parts["Sources"], parts["Sinks"]}
+		}
 	}
 }

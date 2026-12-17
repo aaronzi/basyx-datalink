@@ -156,6 +156,7 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 		}
 	}
 	misfit := false
+	ended := "" // the sink at which an ordered sequence ends
 	for i, sink := range p.Sinks {
 		res.Sinks[i].ID = sink.ID
 		v, ok := writes[sink.ID]
@@ -163,10 +164,18 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 			continue
 		}
 		if sink.Device != nil {
-			// Device sinks are written each on its own.
+			// Device sinks are written each on its own; in order, a
+			// refusal ends the sequence, as in the writer.
+			if ended != "" {
+				res.Sinks[i].Error = fmt.Sprintf("not sent: the sequence ends at sink %s", ended)
+				continue
+			}
 			req, err := t.Sources.Prepare(ctx, sink.Device, v)
 			if err != nil {
 				res.Sinks[i].Error = message(err)
+				if p.Ordered {
+					ended = sink.ID
+				}
 			} else {
 				res.Sinks[i].Value, res.Sinks[i].Request = v, req
 			}

@@ -746,7 +746,8 @@ components:
             does not fit an AAS sink means that no sink would be written;
             then the others have no value. A device sink has the value and
             the request, or why DataLink would refuse the value; device
-            sinks are written each on its own.
+            sinks are written each on its own, and with orderRelevant a
+            refusal ends the sequence, so the sinks after it are not sent.
         error:
           type: string
           description: >-
