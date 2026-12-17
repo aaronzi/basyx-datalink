@@ -358,15 +358,10 @@ func (r *Runner) run(ctx context.Context) {
 	values := map[string]any{}
 	stale := map[string]error{}
 	state := ""
+	evalErr := ""                // the last evaluation's error, until one succeeds
 	looping := map[string]bool{} // sources whose last value came from DataLink's own write
 	loopErr := ""                // the last loop's error
-	loopFailing := false         // the plan fails because of a loop
 	setState := func(s string, args ...any) {
-		loopFailing = false
-		// The plan stays failing while a source's last value is a loop.
-		if s == "running" && len(looping) > 0 {
-			s, args, loopFailing = "failing", []any{"error", loopErr}, true
-		}
 		if s != state {
 			state = s
 			r.log.Info("plan "+s, args...)
@@ -387,6 +382,18 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		r.mu.Unlock()
 	}
+	// settle sets the state from what holds, in this order: an evaluation
+	// error, a loop, a stale source.
+	settle := func() {
+		switch {
+		case evalErr != "":
+			setState("failing", "error", evalErr)
+		case len(looping) > 0:
+			setState("failing", "error", loopErr)
+		case !degraded(stale, setState):
+			setState("running")
+		}
+	}
 	reads := map[string]update{}  // since the evaluation before, for its span
 	seen := map[string]bool{}     // sources that delivered a value since the start
 	owed := false                 // a change waits for a source without a value
@@ -401,6 +408,7 @@ func (r *Runner) run(ctx context.Context) {
 		// Values that arrived meanwhile fold into one evaluation.
 		var changed, first []string
 		var loop error
+		newLoop := false // a source that was no loop is one now
 		var causes []string
 		var before map[string]any // the values before this batch, for priming
 		if writes {
@@ -412,7 +420,7 @@ func (r *Runner) run(ctx context.Context) {
 			// so that a change of another source does not send it either.
 			if writes && u.err == nil && u.value != nil {
 				if err := r.loopCheck(u); err != nil {
-					loop = err
+					loop, newLoop = err, newLoop || !looping[u.source]
 					looping[u.source] = true
 					seen[u.source] = true
 					reads[u.source] = u
@@ -486,8 +494,9 @@ func (r *Runner) run(ctx context.Context) {
 		// submodel, and one that stays a loop must not hold them back.
 		if loop != nil {
 			loopErr = short(loop)
+		}
+		if newLoop {
 			r.devices.MarkLoop(&r.plan, loop)
-			setState("running")
 		}
 		silent := false
 		if writes {
@@ -496,9 +505,7 @@ func (r *Runner) run(ctx context.Context) {
 				// Nothing new, such as an event for another element. A loop
 				// ends when no source's last value is one, such as when a
 				// source is set back to its value from before.
-				if !degraded(stale, setState) && (state != "failing" || loopFailing) {
-					setState("running")
-				}
+				settle()
 				continue
 			case len(changed) == 0 && !owed:
 				silent = true
@@ -537,8 +544,8 @@ func (r *Runner) run(ctx context.Context) {
 			// Most likely a transformation that reads a source without a fresh
 			// value, as the demo's do: nothing is written until it has one.
 			r.log.Debug("waiting for sources", "error", short(err))
-			if !degraded(stale, setState) && loopFailing {
-				setState("running") // ends the loop, or keeps it
+			if state != "" || len(looping) > 0 || len(stale) > 0 {
+				settle()
 			}
 			outcome, result = resultWaiting, "waiting"
 			// The change is written once the missing source has a value.
@@ -546,7 +553,8 @@ func (r *Runner) run(ctx context.Context) {
 				owe()
 			}
 		case err != nil:
-			setState("failing", "error", short(err))
+			evalErr = short(err)
+			settle()
 			outcome, result = resultError, "error"
 			span.SetStatus(codes.Error, short(err))
 			var transformErr *transformError
@@ -554,10 +562,8 @@ func (r *Runner) run(ctx context.Context) {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
-			owed, owedBefore = false, nil
-			if !degraded(stale, setState) {
-				setState("running")
-			}
+			owed, owedBefore, evalErr = false, nil, ""
+			settle()
 		}
 		if len(fresh) > 0 {
 			evaluations.Record(ctx, took, outcome)
@@ -664,7 +670,7 @@ func (r *Runner) loopCheck(u update) error {
 			continue
 		}
 		if planID, ok := r.wrote(src.Submodel, src.Path, u.value); ok {
-			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s, a loop; nothing is written to the device",
+			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s, a loop; this value is not written to the device",
 				src.ID, src.Submodel, src.Path, planID)
 		}
 	}

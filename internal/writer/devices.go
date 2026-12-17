@@ -480,13 +480,17 @@ func short(s string) string {
 }
 
 // MarkLoop marks the plan's sinks with a loop: a source's value came from
-// DataLink's own write to the AAS, so nothing is written.
+// DataLink's own write to the AAS, so that value is not written. A sink
+// whose write failed keeps its failure.
 func (w *Devices) MarkLoop(p *plan.Plan, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.state(p)
 	now := time.Now()
 	for _, st := range s.sinks {
+		if !st.failing.IsZero() {
+			continue
+		}
 		// The runner keeps the plan failing until a value is no loop.
 		st.status.Result, st.status.ResultAt, st.status.Error, st.status.Answer = Loop, now, short(err.Error()), ""
 	}

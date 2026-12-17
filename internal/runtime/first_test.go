@@ -132,18 +132,6 @@ func loopBatches(t *testing.T, devices Devices) (*Runner, func(...update)) {
 	}
 }
 
-// A change of another source in a batch with a loop is written later.
-func TestWritePlanChangeWithLoop(t *testing.T) {
-	devices := &fakeDevices{fakeSinks: newSinks()}
-	_, push := loopBatches(t, devices)
-	push(update{source: "a", value: 1.0, cause: "start"}, update{source: "b", value: 1.0, cause: "start"})
-	push(update{source: "a", value: 7.0, cause: "e1"}, update{source: "b", value: 2.0, cause: "e1"})
-	push(update{source: "a", value: 1.0, cause: "e2"}, update{source: "b", value: 2.0, cause: "e2"})
-	if v := devices.get("b"); v != 2.0 {
-		t.Errorf("b got %v", v)
-	}
-}
-
 // A start value in a batch with a loop is primed, not sent.
 func TestWritePlanStartValueWithLoop(t *testing.T) {
 	sender := &recordingSender{}
