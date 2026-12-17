@@ -189,20 +189,24 @@ func (s Source) submodel() string {
 // it, which a source may read whole.
 type Graph struct {
 	next map[string][]string
-	// The nodes of the device sources, by AID submodel: by asset.
-	devices map[string][]string
+	// For the run time check: each device sink to the device sources of its
+	// asset's AID, over any of its interfaces, since a device may report
+	// what it was sent under another address, such as a state and a command
+	// topic.
+	same map[string][]string
 }
 
 // NewGraph links the nodes of the plans.
 func NewGraph(plans []Plan) Graph {
-	g := Graph{next: map[string][]string{}, devices: map[string][]string{}}
+	g := Graph{next: map[string][]string{}, same: map[string][]string{}}
+	sources := map[string][]string{} // device source nodes by AID
 	for _, p := range plans {
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
 				g.next[src.Node] = append(g.next[src.Node], loopNode(sink.Submodel, sink.Path, sink.Device))
 			}
 			if src.Device != nil {
-				g.devices[src.Device.AIDSubmodelID] = append(g.devices[src.Device.AIDSubmodelID], src.Node)
+				sources[src.Device.AIDSubmodelID] = append(sources[src.Device.AIDSubmodelID], src.Node)
 			}
 		}
 		for _, sink := range p.Sinks {
@@ -216,26 +220,30 @@ func NewGraph(plans []Plan) Graph {
 			}
 		}
 	}
+	for _, p := range plans {
+		for _, sink := range p.Sinks {
+			if sink.Device != nil {
+				n := loopNode(sink.Submodel, sink.Path, sink.Device)
+				g.same[n] = append(g.same[n], sources[sink.Device.AIDSubmodelID]...)
+			}
+		}
+	}
 	return g
 }
 
 // Leads tells whether a sink of p leads to the AAS element through the
-// mappings of the graph's plans. A device may report what it was sent under
-// another address, such as a state and a command topic, so a device sink
-// also leads to what the sources of its asset's AID feed, over any of its
-// interfaces.
+// mappings of the graph's plans, where a write to a device also leads to
+// what is read from its asset.
 func (g Graph) Leads(p *Plan, submodel, path string) bool {
 	to := node(submodel, path, nil)
 	return slices.ContainsFunc(p.Sinks, func(sink Sink) bool {
-		from := []string{loopNode(sink.Submodel, sink.Path, sink.Device)}
-		if sink.Device != nil {
-			from = append(from, g.devices[sink.Device.AIDSubmodelID]...)
-		}
-		return slices.ContainsFunc(from, func(n string) bool { return g.reaches(n, to) })
+		return g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), to, true)
 	})
 }
 
-func (g Graph) reaches(from, to string) bool {
+// reaches tells whether from leads to to, with same through the links of
+// each device sink to its asset's sources.
+func (g Graph) reaches(from, to string, same bool) bool {
 	seen, todo := map[string]bool{from: true}, []string{from}
 	for len(todo) > 0 {
 		n := todo[len(todo)-1]
@@ -243,7 +251,11 @@ func (g Graph) reaches(from, to string) bool {
 		if n == to {
 			return true
 		}
-		for _, m := range g.next[n] {
+		next := g.next[n]
+		if same {
+			next = slices.Concat(next, g.same[n])
+		}
+		for _, m := range next {
 			if !seen[m] {
 				seen[m] = true
 				todo = append(todo, m)
@@ -267,7 +279,7 @@ func checkCycles(plans []Plan) {
 	edges:
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				if g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), src.Node) {
+				if g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), src.Node, false) {
 					p.Findings = append(p.Findings, fmt.Sprintf("sink %q leads back to source %q through the mappings of the AIMC, a loop", sink.ID, src.ID))
 					break edges
 				}

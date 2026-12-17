@@ -89,11 +89,18 @@ func TestGraphLeads(t *testing.T) {
 			Sources: []plan.Source{{ID: "in", Device: &aid.Property{AIDSubmodelID: "aid:Fan", Interface: "InterfaceMQTT", Binding: aid.BindingMQTT, Base: "mqtt://broker.local", Href: "fan/state"}, Node: "mqtt://broker.local:1883#fan/state"}},
 			Sinks:   []plan.Sink{{ID: "out", Submodel: "op", Path: "Temperature"}},
 		}, fan}, "Temperature", true},
-		{"through the device's state", []plan.Plan{read("Fan/state", "Speed"), write("Speed", "Heater"), read("Heater", "Temperature")}, "Temperature", true},
+		{"state and command of a device on the way", []plan.Plan{relay("Fan/state", "Heater/set"), read("Heater/state", "Temperature"), fan}, "Temperature", true},
+		{"through the device's state", []plan.Plan{read("Fan/state", "Speed"), write("Speed", "Heater"), read("Heater", "Temperature"), fan}, "Temperature", true},
 	} {
 		if got := plan.NewGraph(c.plans).Leads(&fan, "op", c.path); got != c.want {
 			t.Errorf("%s: Leads is %v", c.name, got)
 		}
+	}
+	// Two devices that report under another address than they are set.
+	fanSet, heaterSet := write("FanSpeed", "Fan/set"), write("HeaterSetpoint", "Heater/set")
+	g := plan.NewGraph([]plan.Plan{fanSet, read("Fan/state", "HeaterSetpoint"), heaterSet, read("Heater/state", "FanSpeed")})
+	if !g.Leads(&fanSet, "op", "FanSpeed") || !g.Leads(&heaterSet, "op", "HeaterSetpoint") {
+		t.Error("the loop through two devices' state and command is not found")
 	}
 }
 

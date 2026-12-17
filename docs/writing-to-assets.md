@@ -217,9 +217,10 @@ another reads B and writes A. The rules:
   running on the replica, of all AIMCs, linked as at compile time; a
   write to a device leads to each mapping that reads it. Since a device
   may report what it was sent under another address, such as a state
-  and a command topic, also over another protocol, a device sink also
-  leads to each mapping that reads from the same asset: the same AID
-  submodel, over any of its interfaces. The plan leaves that value out,
+  and a command topic, also over another protocol, a write to a device
+  also leads to each mapping that reads from the same asset: the same
+  AID submodel, over any of its interfaces. This holds for the plan's own
+  device sinks and for every device on the way. The plan leaves that value out,
   so the other sources' changes are still written, and is `failing` with
   an error that names the element and the plan that wrote it until no
   source's last value is such a loop. A chain without a
