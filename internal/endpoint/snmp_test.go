@@ -56,7 +56,7 @@ func TestReadSNMP(t *testing.T) {
 	agent.Set("1.3.6.1.4.1.1.4.0", gosnmp.Counter64, uint64(1)<<60, false)
 	agent.Set("1.3.6.1.4.1.1.5.0", gosnmp.OctetString, []byte(" 21.5\x00\x00"), false)
 	agent.Set("1.3.6.1.4.1.1.6.0", gosnmp.OctetString, []byte("switch\x00"), false)
-	agent.Set("1.3.6.1.2.1.1.1.0", gosnmp.OctetString, []byte("rev1\r\nboot2\tok"), false) // tab and line breaks are text
+	agent.Set("1.3.6.1.2.1.1.1.0", gosnmp.OctetString, []byte("rev1\r\nboot2\tok"), false)                    // tab and line breaks are text
 	agent.Set("1.3.6.1.2.1.2.2.1.6.1", gosnmp.OctetString, []byte{0x00, 0x1b, 0x21, 0x3a, 0x4f, 0x5c}, false) // a MAC address that is valid UTF-8
 	agent.Set("1.3.6.1.2.1.4.20.1.1.10", gosnmp.IPAddress, "10.0.0.7", false)
 	pool := snmpPool(t, agent.Addr)
