@@ -8,9 +8,7 @@ SPDX-License-Identifier: MIT
 
 Status: implemented, except actions (step 6 of the
 [order of work](#order-of-work)), with the decisions of the maintainer
-(see [Decisions](#decisions)). The integration tests cover Modbus writes
-with the feed; the other bindings are tested against the simulators, and
-the failover test has no write plan yet.
+(see [Decisions](#decisions)).
 
 DataLink 0.1.0 maps in one direction: from the asset, or from the AAS, to
 an AAS element. The compiler refuses a sink that is not a Property in a
@@ -487,14 +485,16 @@ open question of #1.
   non-writable nodes, `internal/mqtttest` records publishes and can refuse
   them.
 * Integration tests (testcontainers): BaSyx Go with the feed; the test
-  PATCHes a source Property and checks the register in the Modbus
-  simulator, the node in the OPC UA simulator, the method and body at the
-  HTTP mock, and the message on Mosquitto with its QoS and retain flag.
-  Refusals from each show in `GET /mappings` and the metrics. The same
-  with the MQTT, AMQP and Kafka event sources. A dry run of a write plan
-  sends no request to any of them.
-* The failover test of milestone 4 adds a write plan: after the owner is
-  killed, the change is written once or not at all, never twice.
+  PATCHes a source Property, which one mapping writes to the register of
+  the Modbus simulator, the node of the OPC UA simulator, an HTTP
+  endpoint and a topic of the MQTT test broker, all in the test's
+  process. The value at the start is not written, and a refusal of the
+  Modbus device leaves the others written. The other event sources and
+  dry runs of write plans are not covered there.
+* The failover test has a mapping that writes to an HTTP endpoint in the
+  test's process. The replica that runs it is stopped, and later frozen;
+  after each, the other replica writes the next change, and the device
+  gets every change exactly once.
 
 ## Order of Work
 

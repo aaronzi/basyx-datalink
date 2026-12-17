@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,12 +19,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 )
 
 // TestFailover runs two replicas of DataLink in a Kubernetes cluster, as
-// the Helm chart does, and takes away one that runs mappings, once by a
-// graceful stop and once frozen, as after a crash or a hang: the other
-// replica takes its AIMCs over. It needs kubectl for a cluster whose nodes
+// the Helm chart does, and takes away the one that runs the mapping that
+// writes to a device, once by a graceful stop and once frozen, as after a
+// crash or a hang: the other replica takes its AIMCs over, and the device
+// gets each change once or not at all, never twice. It needs kubectl for a cluster whose nodes
 // are containers on the Docker network "kind", and the image of DataLink
 // there, named by DATALINK_IMAGE:
 //
@@ -49,6 +53,50 @@ func TestFailover(t *testing.T) {
 	postJSON(t, st.url, failoverSubmodel(failover, aimcs))
 	for i := range aimcs {
 		postJSON(t, st.url, failoverAIMC(t, fmt.Sprintf("%s:aimc:%d", failover, i), failover, i))
+	}
+
+	// The device, an HTTP endpoint in this process that the pods reach
+	// through the gateway of the nodes' network, and an AID of its own.
+	device := &httpDevice{}
+	l, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: device, ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	var gateway string
+	for g := range strings.FieldsSeq(docker(t, "network", "inspect", "kind", "-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}")) {
+		if !strings.Contains(g, ":") {
+			gateway = g
+		}
+	}
+	origin := fmt.Sprintf("http://%s:%d", gateway, l.Addr().(*net.TCPAddr).Port)
+	waitForDemo(t, client.Server{HTTPClient: http.DefaultClient, BaseURL: st.url})
+	aid := getJSON(t, http.DefaultClient, st.url, aidID)
+	aid["id"] = failover + ":aid"
+	aid["submodelElements"] = []any{child(aid["submodelElements"], "InterfaceHTTP")}
+	setBase(aid, "InterfaceHTTP", origin+"/api/")
+	addProperty(aid, "InterfaceHTTP", "voltage_l1", map[string]string{"href": "setpoint", "htv_methodName": "PUT"})
+	postJSON(t, st.url, aid)
+	setpoints := failover + ":setpoints"
+	postJSON(t, st.url, map[string]any{"modelType": "Submodel", "id": setpoints, "idShort": "Setpoints",
+		"submodelElements": []any{map[string]any{"modelType": "Property", "idShort": "Setpoint", "valueType": "xs:double", "value": "0"}}})
+	write := failover + ":aimc:write"
+	postJSON(t, st.url, failoverWriteAIMC(t, write, reference(setpoints, "Setpoint"),
+		reference(failover+":aid", "InterfaceHTTP", "InteractionMetadata", "properties", "setpoint")))
+	writePlan := write + "#0"
+	// written sets the setpoint and waits until the device has it.
+	written := func(t *testing.T, value string, within time.Duration) {
+		t.Helper()
+		patchSetpoint(t, st.url, setpoints, value)
+		deadline := time.Now().Add(within)
+		for !slices.Contains(device.got(), "PUT /api/setpoint application/json "+value) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the device did not get %s within %s: %q", value, within, device.got())
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
 	}
 	set := func(t *testing.T, value string) {
 		t.Helper()
@@ -82,11 +130,12 @@ func TestFailover(t *testing.T) {
 	ns := fmt.Sprintf("datalink-failover-%d", time.Now().UnixNano())
 	kubectl(t, nil, "create", "namespace", ns)
 	t.Cleanup(func() { _ = exec.Command("kubectl", "delete", "namespace", ns, "--wait=false").Run() })
-	kubectl(t, strings.NewReader(fmt.Sprintf(failoverManifests, ns, ip, image)), "apply", "-f", "-")
+	kubectl(t, strings.NewReader(fmt.Sprintf(failoverManifests, ns, ip, image, gateway, origin, failover+":aid", setpoints)), "apply", "-f", "-")
 	kubectl(t, nil, "-n", ns, "rollout", "status", "deployment/datalink", "--timeout=3m")
 
 	set(t, "a")
 	arrived(t, "a", time.Minute)
+	written(t, "1", time.Minute)
 	// owners gives the AIMC plans each replica runs now, from its log.
 	owners := func(t *testing.T) map[string][]string {
 		t.Helper()
@@ -119,13 +168,34 @@ func TestFailover(t *testing.T) {
 		return strings.Fields(kubectl(t, nil, "-n", ns, "get", "leases", "-l", "basyx.eclipse.org/datalink=datalink", "-o", "jsonpath={.items[*].metadata.name}"))
 	}
 
+	// victim gives the replica that runs the mapping that writes to the
+	// device.
 	victim := func(t *testing.T) string {
 		t.Helper()
-		for pod := range owners(t) {
-			return pod
+		for pod, plans := range owners(t) {
+			if slices.Contains(plans, writePlan) {
+				return pod
+			}
 		}
-		t.Fatal("no replica runs an AIMC")
+		t.Fatal("no replica runs the mapping that writes to the device")
 		return ""
+	}
+	// movedFrom waits until another replica than the pod runs the mapping
+	// that writes to the device.
+	movedFrom := func(t *testing.T, pod string) {
+		t.Helper()
+		deadline := time.Now().Add(time.Minute)
+		for {
+			for other, plans := range owners(t) {
+				if other != pod && slices.Contains(plans, writePlan) {
+					return
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the mapping that writes to the device did not leave %s", pod)
+			}
+			time.Sleep(time.Second)
+		}
 	}
 
 	t.Run("a stopped replica's AIMCs move within 20 s", func(t *testing.T) {
@@ -145,6 +215,8 @@ func TestFailover(t *testing.T) {
 		set(t, "b")
 		arrived(t, "b", 20*time.Second-time.Since(start))
 		t.Logf("all values arrived %s after the stop", time.Since(start).Round(time.Second))
+		movedFrom(t, pod)
+		written(t, "2", 20*time.Second)
 	})
 
 	t.Run("a frozen replica's AIMCs move within 45 s", func(t *testing.T) {
@@ -159,6 +231,7 @@ func TestFailover(t *testing.T) {
 		}
 		set(t, "c")
 		arrived(t, "c", time.Minute)
+		written(t, "3", 20*time.Second)
 		pod := victim(t)
 		// SIGSTOP on the node: the replica neither renews nor deletes its
 		// Lease, as after a crash or a hang, and the pod stays, so no
@@ -171,6 +244,8 @@ func TestFailover(t *testing.T) {
 		set(t, "d")
 		arrived(t, "d", 45*time.Second)
 		t.Logf("all values arrived %s after the freeze", time.Since(start).Round(time.Second))
+		movedFrom(t, pod)
+		written(t, "4", 20*time.Second)
 		deadline = time.Now().Add(time.Minute)
 		for slices.Contains(leases(t), "datalink."+pod) {
 			if time.Now().After(deadline) {
@@ -179,10 +254,22 @@ func TestFailover(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 	})
+
+	// Each change reached the device once: the replica that took the
+	// mapping over took the value it found without writing it.
+	time.Sleep(3 * time.Second)
+	want := []string{}
+	for _, v := range []string{"1", "2", "3", "4"} {
+		want = append(want, "PUT /api/setpoint application/json "+v)
+	}
+	if got := device.got(); !slices.Equal(got, want) {
+		t.Errorf("the device got %q, want each value once: %q", got, want)
+	}
 }
 
 // failoverManifests are DataLink with two replicas and the Role the chart
-// gives them. Arguments: the namespace, BaSyx Go's address and the image.
+// gives them. Arguments: the namespace, BaSyx Go's address, the image, the
+// device's address and origin, its AID and the submodel that may drive it.
 const failoverManifests = `apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -229,6 +316,16 @@ data:
       resync: 10m
     replicas:
       lease: kubernetes
+    allowlist:
+      - %[4]s
+    devices:
+      writes:
+        allow:
+          - aid: %[6]s
+            interface: InterfaceHTTP
+            origin: %[5]s
+            properties: [setpoint]
+            from: [%[7]s]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -327,6 +424,30 @@ func failoverAIMC(t *testing.T, id, submodel string, n int) map[string]any {
 	list["value"] = []any{mapping}
 	aimc["id"] = id
 	return aimc
+}
+
+// failoverWriteAIMC has one mapping, from the source to the device sink,
+// both with the ID setpoint.
+func failoverWriteAIMC(t *testing.T, id string, source, to map[string]any) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/pm-200.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct{ Submodels []map[string]any }
+	if err := json.Unmarshal(b, &env); err != nil {
+		t.Fatal(err)
+	}
+	for _, sm := range env.Submodels {
+		if sm["id"] == aimcID {
+			list := sm["submodelElements"].([]any)[0].(map[string]any)
+			list["value"] = []any{writeMapping(list["value"].([]any)[0], source, []sink{{"setpoint", to}})}
+			sm["id"] = id
+			return sm
+		}
+	}
+	t.Fatal("no AIMC in the demo")
+	return nil
 }
 
 func postJSON(t *testing.T, base string, sm map[string]any) {
