@@ -457,7 +457,10 @@ func WriteOrigin(raw string) string {
 // for a dry run. It has no fingerprint.
 func CompileOne(element types.ISubmodelElement, get Getter, options Options) Plan {
 	p, _ := compile("dry-run", aimc.ParseMapping(0, element), get, options)
-	return p
+	// A loop within the mapping, as Compile finds it.
+	plans := []Plan{p}
+	checkCycles(plans)
+	return plans[0]
 }
 
 // SourceOf resolves a reference to an AID property or an AAS element as a

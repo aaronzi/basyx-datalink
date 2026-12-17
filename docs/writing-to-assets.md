@@ -221,8 +221,9 @@ another reads B and writes A. The rules:
 * Other loops are not detected: across AIMCs on different replicas,
   through devices across AIMCs, through a collection that another AIMC
   writes into, between the two HTTP or MQTT property definitions of one
-  datapoint, and through the physics of the plant. The device writer skips
-  a value that equals the last one written to the sink, and
+  datapoint, and through the physics of the plant. In a mapping without
+  order, the device writer skips a value that equals the last one written
+  to the sink, and
   `devices.writes.maxPerSecond` limits each device endpoint, so such a
   loop writes at that rate and shows in the metrics and the status.
 

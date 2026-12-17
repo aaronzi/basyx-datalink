@@ -9,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aimc"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
@@ -51,7 +54,17 @@ func publish(env map[string]any) {
 
 func compileWrites(t *testing.T, options plan.Options, change func(env map[string]any)) []plan.Plan {
 	t.Helper()
-	sm, get := demo(t, func(s string) string {
+	sm, get := demoWrites(t, change)
+	plans, err := plan.Compile(sm, get, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plans
+}
+
+func demoWrites(t *testing.T, change func(env map[string]any)) (types.ISubmodel, plan.Getter) {
+	t.Helper()
+	return demo(t, func(s string) string {
 		var env map[string]any
 		if err := json.Unmarshal([]byte(s), &env); err != nil {
 			t.Fatal(err)
@@ -60,11 +73,6 @@ func compileWrites(t *testing.T, options plan.Options, change func(env map[strin
 		b, _ := json.Marshal(env)
 		return string(b)
 	})
-	plans, err := plan.Compile(sm, get, options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return plans
 }
 
 func writeOptions(allow ...plan.WriteAllow) plan.Options {
@@ -312,7 +320,8 @@ func TestWriteAllowTwoFrom(t *testing.T) {
 // A mapping that reads holding register 3000 and writes it, through two
 // property definitions as modv_function needs, is a loop.
 func TestWriteLoopSameRegister(t *testing.T) {
-	plans := compileWrites(t, writeOptions(plan.WriteAllow{AID: aidID, Interface: "InterfaceMODBUS", Origin: "modbus+tcp://pm-200.local:502", From: []string{aidID}}), func(env map[string]any) {
+	opts := writeOptions(plan.WriteAllow{AID: aidID, Interface: "InterfaceMODBUS", Origin: "modbus+tcp://pm-200.local:502", From: []string{aidID}})
+	change := func(env map[string]any) {
 		props := dig(env, "submodels", 0, "submodelElements", "InterfaceMODBUS", "value", "InteractionMetadata", "value", "properties").(map[string]any)
 		var c map[string]any
 		b, _ := json.Marshal(dig(props, "value", "current_l1"))
@@ -331,8 +340,14 @@ func TestWriteLoopSameRegister(t *testing.T) {
 		keys := ref["keys"].([]any)
 		keys[len(keys)-1].(map[string]any)["value"] = "current_l1_set"
 		dig(sinks["value"].([]any)[0], "value", "Sink").(map[string]any)["value"] = ref
-	})
-	if f := strings.Join(plans[2].Findings, "\n"); !strings.Contains(f, "a loop") {
+	}
+	if f := strings.Join(compileWrites(t, opts, change)[2].Findings, "\n"); !strings.Contains(f, "a loop") {
 		t.Errorf("findings %q", f)
+	}
+	// A dry run finds it too.
+	sm, get := demoWrites(t, change)
+	mappings, _ := aimc.Parse(sm)
+	if f := strings.Join(plan.CompileOne(mappings[2].Element, get, opts).Findings, "\n"); !strings.Contains(f, "a loop") {
+		t.Errorf("dry run findings %q", f)
 	}
 }

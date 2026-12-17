@@ -487,7 +487,7 @@ func TestWroteTo(t *testing.T) {
 		t.Error("4 was not written")
 	}
 	w.Forget(p)
-	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); ok {
-		t.Error("kept after Forget")
+	if _, ok := w.WroteTo("urn:sm", "Power.Total", 3.0); !ok {
+		t.Error("dropped by Forget, while the plan restarts")
 	}
 }

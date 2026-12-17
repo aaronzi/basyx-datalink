@@ -71,8 +71,8 @@ type Writer struct {
 }
 
 type elementWrite struct {
-	planID, fingerprint, lexical string
-	valueType                    types.DataTypeDefXSD
+	planID, lexical string
+	valueType       types.DataTypeDefXSD
 }
 
 type written struct {
@@ -175,11 +175,8 @@ func (w *Writer) Forget(p *plan.Plan) {
 			delete(w.refused, k)
 		}
 	}
-	for e, v := range w.elements {
-		if v.fingerprint == p.Fingerprint {
-			delete(w.elements, e)
-		}
-	}
+	// The elements it wrote stay until the next write to them: a plan that
+	// restarts has not written yet, and its last values still loop back.
 }
 
 // WroteTo tells whether the value is the one this writer last wrote to the
@@ -336,7 +333,7 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	if err == nil {
 		w.last[k] = it.lexical
 		w.written[k] = written{it.lexical, time.Now()}
-		w.elements[it.sink.Submodel+"\x00"+it.sink.Path] = elementWrite{it.planID, k.plan, it.lexical, it.sink.ValueType}
+		w.elements[it.sink.Submodel+"\x00"+it.sink.Path] = elementWrite{it.planID, it.lexical, it.sink.ValueType}
 		delete(w.failures, k)
 		delete(w.held, k)
 		delete(w.failed, k)
