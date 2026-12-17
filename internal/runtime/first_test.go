@@ -50,7 +50,7 @@ func TestWritePlanLoopAtStart(t *testing.T) {
 	p := plan.Plan{
 		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm"},
 		Sources: []plan.Source{{ID: "out", Submodel: "sm", Path: "Setpoint"}},
-		Sinks:   []plan.Sink{{ID: "out", Submodel: "aid", Path: "Out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
+		Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
 	}
 	sources := &fakeSources{value: 7}
 	devices := &fakeDevices{fakeSinks: newSinks()}
@@ -58,7 +58,7 @@ func TestWritePlanLoopAtStart(t *testing.T) {
 	s.Devices = devices
 	s.WroteTo = func(_, _ string, v any) (string, bool) { return "aimc#9", v == 7.0 }
 	defer s.StopAll()
-	s.Apply(context.Background(), []plan.Plan{p, feeder("aid/Out", "sm", "Setpoint")})
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://device.local/x", "sm", "Setpoint")})
 	waitFor(t, "the loop", func() bool { _, loops, _ := devices.counts(); return loops == 1 })
 	sources.mu.Lock()
 	sources.value = 8

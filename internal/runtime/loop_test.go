@@ -40,7 +40,7 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 	p := plan.Plan{
 		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm", "sm2"},
 		Sources: []plan.Source{{ID: "a", Submodel: "sm", Path: "A"}, {ID: "b", Submodel: "sm2", Path: "B"}},
-		Sinks:   []plan.Sink{{ID: "a", Submodel: "aid", Path: "a", Device: dev("a")}, {ID: "b", Submodel: "aid", Path: "b", Device: dev("b")}},
+		Sinks:   []plan.Sink{{ID: "a", Device: dev("a")}, {ID: "b", Device: dev("b")}},
 	}
 	sources := &byPath{fakeSources: &fakeSources{}, values: map[string]float64{"A": 1, "B": 1}}
 	devices := &fakeDevices{fakeSinks: newSinks()}
@@ -50,7 +50,7 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 		return "aimc#9", path == "A" && v == 7.0 // DataLink's read plan wrote 7 to A
 	}
 	defer s.StopAll()
-	s.Apply(context.Background(), []plan.Plan{p, feeder("aid/a", "sm", "A")})
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://device.local/a", "sm", "A")})
 	waitFor(t, "priming", func() bool { primed, _, _ := devices.counts(); return primed >= 1 })
 	time.Sleep(50 * time.Millisecond)
 
@@ -68,8 +68,8 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 	}
 }
 
-// feeder is DataLink's read plan aimc#9: it reads the device node and
-// writes the value to the AAS element.
+// feeder is DataLink's read plan aimc#9: it reads the device node, an HTTP
+// URL, and writes the value to the AAS element.
 func feeder(node, submodel, path string) plan.Plan {
 	return plan.Plan{
 		ID: "aimc#9", Fingerprint: "fp9",
@@ -84,7 +84,7 @@ func TestWritePlanPassesOnChain(t *testing.T) {
 	p := plan.Plan{
 		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm"},
 		Sources: []plan.Source{{ID: "speed", Submodel: "sm", Path: "Temperature"}},
-		Sinks:   []plan.Sink{{ID: "speed", Submodel: "aid", Path: "Fan", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://fan.local/speed", Method: "PUT"}}},
+		Sinks:   []plan.Sink{{ID: "speed", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://fan.local/speed", Method: "PUT"}}},
 	}
 	sources := &byPath{fakeSources: &fakeSources{}, values: map[string]float64{"Temperature": 20}}
 	devices := &fakeDevices{fakeSinks: newSinks()}
@@ -94,7 +94,7 @@ func TestWritePlanPassesOnChain(t *testing.T) {
 		return "aimc#9", path == "Temperature" && v == 25.0 // aimc#9 wrote the sensor's 25
 	}
 	defer s.StopAll()
-	s.Apply(context.Background(), []plan.Plan{p, feeder("aid/Sensor", "sm", "Temperature")})
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://sensor.local/temperature", "sm", "Temperature")})
 	waitFor(t, "priming", func() bool { primed, _, _ := devices.counts(); return primed >= 1 })
 
 	sources.set("Temperature", 25)

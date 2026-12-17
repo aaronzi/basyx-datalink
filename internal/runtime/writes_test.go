@@ -62,7 +62,7 @@ func TestWritePlanFollowsEvents(t *testing.T) {
 	p := plan.Plan{
 		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm"},
 		Sources: []plan.Source{{ID: "out", Submodel: "sm", Path: "Setpoint"}},
-		Sinks:   []plan.Sink{{ID: "out", Submodel: "aid", Path: "Out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
+		Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
 	}
 	sources := &fakeSources{value: 5}
 	devices := &fakeDevices{fakeSinks: newSinks()}
@@ -100,7 +100,7 @@ func TestWritePlanFollowsEvents(t *testing.T) {
 
 	// A value DataLink wrote to the AAS from the device the plan writes to
 	// is a loop: nothing is written.
-	s.Apply(context.Background(), []plan.Plan{p, feeder("aid/Out", "sm", "Setpoint")})
+	s.Apply(context.Background(), []plan.Plan{p, feeder("http://device.local/x", "sm", "Setpoint")})
 	sources.mu.Lock()
 	sources.value = 7
 	sources.mu.Unlock()

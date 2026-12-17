@@ -159,6 +159,23 @@ func node(submodel, path string, d *aid.Property) string {
 	return submodel + "/" + path
 }
 
+// loopNode names an element for the loop checks: as node, but an HTTP
+// property by its URL and an MQTT property by its broker and topic, so that
+// the definitions that read and write one datapoint are one node.
+// shortcut: URLs and brokers are compared as written, apart from MQTT's
+// default port; normalize them if one device is named in two ways.
+func loopNode(submodel, path string, d *aid.Property) string {
+	switch {
+	case d != nil && d.Binding == aid.BindingHTTP:
+		return d.Href
+	case d != nil && d.Binding == aid.BindingMQTT:
+		if u, err := aid.MQTTBroker(d.Base); err == nil {
+			return "mqtt://" + u.Host + "#" + d.Href
+		}
+	}
+	return node(submodel, path, d)
+}
+
 // submodel is the submodel a source reads: the AID's for a device.
 func (s Source) submodel() string {
 	if s.Device != nil {
@@ -178,7 +195,7 @@ func NewGraph(plans []Plan) Graph {
 	for _, p := range plans {
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				g[src.Node] = append(g[src.Node], node(sink.Submodel, sink.Path, sink.Device))
+				g[src.Node] = append(g[src.Node], loopNode(sink.Submodel, sink.Path, sink.Device))
 			}
 		}
 		for _, sink := range p.Sinks {
@@ -199,7 +216,7 @@ func NewGraph(plans []Plan) Graph {
 // mappings of the graph's plans.
 func (g Graph) Leads(p *Plan, submodel, path string) bool {
 	return slices.ContainsFunc(p.Sinks, func(sink Sink) bool {
-		return g.reaches(node(sink.Submodel, sink.Path, sink.Device), node(submodel, path, nil))
+		return g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), node(submodel, path, nil))
 	})
 }
 
@@ -235,7 +252,7 @@ func checkCycles(plans []Plan) {
 	edges:
 		for _, src := range p.Sources {
 			for _, sink := range p.Sinks {
-				if g.reaches(node(sink.Submodel, sink.Path, sink.Device), src.Node) {
+				if g.reaches(loopNode(sink.Submodel, sink.Path, sink.Device), src.Node) {
 					p.Findings = append(p.Findings, fmt.Sprintf("sink %q leads back to source %q through the mappings of the AIMC, a loop", sink.ID, src.ID))
 					break edges
 				}
@@ -524,7 +541,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 	}
 	interval = max(interval, options.MinimumPolling)
 
-	src := Source{ID: id, Node: node(target.SubmodelID, target.Path(), device)}
+	src := Source{ID: id, Node: loopNode(target.SubmodelID, target.Path(), device)}
 	switch {
 	case !isDevice:
 		if _, _, err := target.Resolve(sm); err != nil {

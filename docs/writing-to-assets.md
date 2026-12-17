@@ -202,10 +202,11 @@ another reads B and writes A. The rules:
   definitions, and each mapping links each of its sources to each of its
   sinks, whatever the transformation does with them. A Modbus register or
   coil and an OPC UA node are one node by their address on the device,
-  also when two property definitions read and write them, so a mapping
-  that reads and writes the same register is a cycle. A write to an AAS
-  element also reaches the collections and lists above it, which a source
-  may read whole. All plans of an AIMC are compiled together and run on
+  an HTTP property by its URL and an MQTT property by its broker and
+  topic, also when two property definitions read and write them, so a
+  mapping that reads and writes the same register, URL or topic is a
+  cycle. A write to an AAS element also reaches the collections and
+  lists above it, which a source may read whole. All plans of an AIMC are compiled together and run on
   one replica, so the check does not depend on other AIMCs.
 * At run time, DataLink never writes a value back to a device that it
   derived from that device: the AAS writer, which keeps the last value
@@ -224,8 +225,9 @@ another reads B and writes A. The rules:
   that pass through other devices on the way.
 * Other loops are not detected: across AIMCs on different replicas,
   through devices alone across AIMCs, through a collection that another
-  AIMC writes into, between the two HTTP or MQTT property definitions of
-  one datapoint, and through the physics of the plant. In a mapping without
+  AIMC writes into, between an HTTP URL or MQTT topic that is read and
+  another that is written, such as a state and a command topic of one
+  datapoint, and through the physics of the plant. In a mapping without
   order, the device writer skips a value that equals the last one written
   to the sink, and
   `devices.writes.maxPerSecond` limits each device endpoint, so such a
