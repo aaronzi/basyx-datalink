@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,3 +54,26 @@ func TestDevicesStatusNaN(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A write is logged with the endpoint that reads of the device are counted
+// with: tcp:// stays tcp:// for MQTT.
+func TestDevicesLogEndpoint(t *testing.T) {
+	var mu sync.Mutex
+	var log strings.Builder
+	p := &plan.Plan{ID: "aimc#0", Fingerprint: "fp", Sinks: []plan.Sink{{ID: "a", Device: &aid.Property{
+		Binding: aid.BindingMQTT, Base: "tcp://broker.local:1883", Href: "x"}}}}
+	w := NewDevices(&fakeDevice{}, 1000, slog.New(slog.NewTextHandler(writerFunc(func(b []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return log.Write(b) }), nil)))
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	for deadline := time.Now().Add(5 * time.Second); w.Status(p)["a"].Result == "" && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got := log.String(); !strings.Contains(got, "endpoint=tcp://broker.local ") {
+		t.Errorf("log %s", got)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }

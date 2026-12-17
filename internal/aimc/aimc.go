@@ -44,9 +44,9 @@ type Mapping struct {
 	Lua            string        // the Transformation, "" if none
 	Sources        []Source
 	Sinks          []Sink
-	// Ordered is orderRelevant of the Sinks list. DataLink writes the sinks
-	// of a mapping that writes to devices in their order if it is true, a
-	// BaSyx extension: the template sets it to false.
+	// Ordered is orderRelevant of the Sinks list, true if it is missing.
+	// DataLink writes the sinks of a mapping that writes to devices in their
+	// order if it is true, a BaSyx extension: the template sets it to false.
 	Ordered  bool
 	Findings []string // problems that make the mapping invalid
 
@@ -120,8 +120,9 @@ func ParseMapping(index int, element types.ISubmodelElement) Mapping {
 
 	sinkIDs := map[string]bool{}
 	sinkList := aasutil.Child(children, sinks, "Sinks")
-	if l, ok := sinkList.(types.ISubmodelElementList); ok && l.OrderRelevant() != nil {
-		m.Ordered = *l.OrderRelevant()
+	if l, ok := sinkList.(types.ISubmodelElementList); ok {
+		// Missing, orderRelevant is true in the metamodel.
+		m.Ordered = l.OrderRelevantOrDefault()
 	}
 	for i, s := range aasutil.Children(sinkList) {
 		c := aasutil.Children(s)

@@ -24,7 +24,8 @@ SPDX-License-Identifier: MIT
   request each device sink would send, without sending it. The admin API
   is 0.7.0.
 * The metric `datalink_device_writes_total{endpoint,result}` counts device
-  writes, and each one is logged at info level with its value.
+  writes, with the same `endpoint` as `datalink_reads_total`, and each one
+  is logged at info level with its value.
 * The `endpoint` label of `datalink_reads_total` leaves out Modbus's
   default port 502, as it does for the other protocols:
   `modbus+tcp://pm-200.local:502` is now `modbus+tcp://pm-200.local`.

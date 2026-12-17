@@ -333,8 +333,9 @@ The device writer works like the AAS writer of
 
 Some devices need writes in order, such as "write the setpoint, then set
 the trigger bit". A mapping asks for that with `orderRelevant` set to true
-on its Sinks list; the template sets it to false (IDTA 02027, Table 7),
-so this is part of the BaSyx extension. In such a mapping:
+on its Sinks list, or left out, since the metamodel's default is true; the
+template sets it to false (IDTA 02027, Table 7), so this is part of the
+BaSyx extension. In such a mapping:
 
 * An evaluation that sends writes every sink it returns, in the order of
   the list, also those whose value did not change, since the sequence is
