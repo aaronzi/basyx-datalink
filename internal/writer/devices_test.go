@@ -98,7 +98,11 @@ func TestDevicesSkipUnchanged(t *testing.T) {
 	settle(t, f, "http://device.local/b=3")
 	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 3.0})
 	settle(t, f, "http://device.local/b=3")
+	// The result is recorded after the send; under load that takes a while.
 	st := w.Status(p)
+	for deadline := time.Now().Add(5 * time.Second); (st["b"].Result != endpoint.Written || st["b"].Pending != nil) && time.Now().Before(deadline); st = w.Status(p) {
+		time.Sleep(time.Millisecond)
+	}
 	if st["b"].Result != endpoint.Written || st["b"].Pending != nil || st["a"].Last == nil || st["a"].Result != "" {
 		t.Fatalf("%+v", st)
 	}

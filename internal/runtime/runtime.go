@@ -358,9 +358,8 @@ func (r *Runner) run(ctx context.Context) {
 	values := map[string]any{}
 	stale := map[string]error{}
 	state := ""
-	evalErr := ""                // the last evaluation's error, until one succeeds
-	looping := map[string]bool{} // sources whose last value came from DataLink's own write
-	loopErr := ""                // the last loop's error
+	evalErr := ""                  // the last evaluation's error, until one succeeds
+	looping := map[string]string{} // sources whose last value came from DataLink's own write, with the error
 	setState := func(s string, args ...any) {
 		if s != state {
 			state = s
@@ -389,7 +388,7 @@ func (r *Runner) run(ctx context.Context) {
 		case evalErr != "":
 			setState("failing", "error", evalErr)
 		case len(looping) > 0:
-			setState("failing", "error", loopErr)
+			setState("failing", "error", looping[slices.Min(slices.Collect(maps.Keys(looping)))])
 		case !degraded(stale, setState):
 			setState("running")
 		}
@@ -398,6 +397,7 @@ func (r *Runner) run(ctx context.Context) {
 	seen := map[string]bool{}     // sources that delivered a value since the start
 	owed := false                 // a change waits for a source without a value
 	var owedBefore map[string]any // while owed, the values before the change, for priming
+	var owedCauses []string       // while owed, the causes of the change
 	for {
 		select {
 		case <-ctx.Done():
@@ -420,8 +420,9 @@ func (r *Runner) run(ctx context.Context) {
 			// so that a change of another source does not send it either.
 			if writes && u.err == nil && u.value != nil {
 				if err := r.loopCheck(u); err != nil {
-					loop, newLoop = err, newLoop || !looping[u.source]
-					looping[u.source] = true
+					_, was := looping[u.source]
+					loop, newLoop = err, newLoop || !was
+					looping[u.source] = short(err)
 					seen[u.source] = true
 					reads[u.source] = u
 					continue
@@ -439,15 +440,14 @@ func (r *Runner) run(ctx context.Context) {
 					}
 				case u.value != nil && (!had || writer.Canonical(old) != writer.Canonical(u.value)):
 					changed = append(changed, u.source)
+					// The cause of a write is what changed a source.
+					if u.cause == "" {
+						causes = append(causes, "source "+u.source)
+					} else if u.cause != "start" {
+						causes = append(causes, "event "+u.cause)
+					}
 				}
 				seen[u.source] = true
-			}
-			if writes && u.err == nil && u.value != nil {
-				if u.cause != "" && u.cause != "start" {
-					causes = append(causes, "event "+u.cause)
-				} else if u.cause == "" {
-					causes = append(causes, "source "+u.source)
-				}
 			}
 			apply(u, values, stale, r.status.SourceValues)
 			reads[u.source] = u
@@ -463,6 +463,7 @@ func (r *Runner) run(ctx context.Context) {
 				}
 			}
 			owed = true
+			owedCauses = append(owedCauses, causes...)
 		}
 		// primeFirst takes the batch's first values silently, with the values
 		// from before the batch, so that a change or a loop in the same
@@ -492,9 +493,6 @@ func (r *Runner) run(ctx context.Context) {
 		// The loop's value is left out of the values, so the other sources'
 		// changes are still written: an event reads all sources of its
 		// submodel, and one that stays a loop must not hold them back.
-		if loop != nil {
-			loopErr = short(loop)
-		}
 		if newLoop {
 			r.devices.MarkLoop(&r.plan, loop)
 		}
@@ -531,8 +529,9 @@ func (r *Runner) run(ctx context.Context) {
 			case silent:
 				err = r.prime(evalCtx, fresh)
 			case writes:
-				slices.Sort(causes)
-				err = r.evaluate(writer.WithCause(evalCtx, strings.Join(slices.Compact(causes), ", ")), fresh)
+				all := append(slices.Clone(owedCauses), causes...)
+				slices.Sort(all)
+				err = r.evaluate(writer.WithCause(evalCtx, strings.Join(slices.Compact(all), ", ")), fresh)
 			default:
 				err = r.evaluate(evalCtx, fresh)
 			}
@@ -567,7 +566,7 @@ func (r *Runner) run(ctx context.Context) {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
-			owed, owedBefore, evalErr = false, nil, ""
+			owed, owedBefore, owedCauses, evalErr = false, nil, nil, ""
 			settle()
 		}
 		if len(fresh) > 0 {
