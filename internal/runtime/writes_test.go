@@ -7,6 +7,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -177,4 +178,31 @@ func (f *fakeEmpty) Read(ctx context.Context, src plan.Source) (any, error) {
 		return nil, nil
 	}
 	return v, err
+}
+
+// Failed reads of many events wait for one retry, not one each.
+func TestWritePlanOneRetry(t *testing.T) {
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp", Follows: []string{"sm"},
+		Sources: []plan.Source{{ID: "out", Submodel: "sm", Path: "Setpoint"}},
+		Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
+	}
+	defer func(lo, hi time.Duration) { retryMin, retryMax = lo, hi }(retryMin, retryMax)
+	retryMin, retryMax = 10*time.Millisecond, 50*time.Millisecond
+	sources := &fakeSources{err: errors.New("forbidden")}
+	s := NewSupervisor(sources, newSinks(), quiet)
+	s.Devices = &fakeDevices{fakeSinks: newSinks()}
+	defer s.StopAll()
+	s.Apply(context.Background(), []plan.Plan{p})
+	for i := range 20 {
+		time.Sleep(5 * time.Millisecond)
+		s.Trigger("sm", fmt.Sprint("e", i))
+	}
+	time.Sleep(300 * time.Millisecond)
+	before := sources.readCount()
+	time.Sleep(500 * time.Millisecond)
+	// One retry every 50ms reads about 10 times.
+	if n := sources.readCount() - before; n > 20 {
+		t.Errorf("%d reads in 500ms of retries", n)
+	}
 }

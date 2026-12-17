@@ -92,6 +92,10 @@ func (l *Loop) Run(ctx context.Context, in <-chan events.Event, lost <-chan stru
 		case <-lost:
 			l.Log.Debug("events may be missing; running a full discovery")
 			full.Reset(0)
+			// Write plans read their sources again, for changes in the gap.
+			if l.Trigger != nil {
+				l.Trigger("", "lost events")
+			}
 		case <-changed:
 			l.moved(ctx)
 			full.Reset(0)

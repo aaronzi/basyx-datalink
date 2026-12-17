@@ -72,6 +72,7 @@ type sinkState struct {
 	written *Timed // the value last written, and when
 	status  DeviceStatus
 	failing time.Time // since when its writes fail
+	pending *job      // the job of status.Pending
 }
 
 // DeviceStatus is the state of a device sink, for the admin API.
@@ -189,7 +190,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 	}
 	s := w.state(p)
 	now := time.Now()
-	var writes []plan.Sink
+	ordered := &job{plan: p, state: s, values: values, cause: cause, span: span}
 	for _, sink := range p.Sinks {
 		v, ok := values[sink.ID]
 		if !ok {
@@ -197,20 +198,25 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 		}
 		st := s.sinks[sink.ID]
 		st.status.Last = &Timed{v, now}
-		if !p.Ordered && st.last == Canonical(v) && st.status.Pending == nil {
+		// The value to compare with is the one on its way, if there is one.
+		last := st.last
+		if st.status.Pending != nil {
+			last = Canonical(st.status.Pending.Value)
+		}
+		if !p.Ordered && last == Canonical(v) {
 			continue
 		}
-		st.status.Pending = &Timed{v, now}
-		writes = append(writes, sink)
-	}
-	if p.Ordered {
-		if len(writes) > 0 {
-			w.enqueue(p.Fingerprint, &job{plan: p, state: s, writes: writes, values: values, cause: cause, span: span})
+		j := ordered
+		if !p.Ordered {
+			j = &job{plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
+			w.enqueue(p.Fingerprint+"\x00"+sink.ID, j)
+		} else {
+			ordered.writes = append(ordered.writes, sink)
 		}
-		return nil
+		st.status.Pending, st.pending = &Timed{v, now}, j
 	}
-	for _, sink := range writes {
-		w.enqueue(p.Fingerprint+"\x00"+sink.ID, &job{plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span})
+	if p.Ordered && len(ordered.writes) > 0 {
+		w.enqueue(p.Fingerprint, ordered)
 	}
 	return nil
 }
@@ -370,14 +376,13 @@ func (w *Devices) sendSpan(ctx context.Context, j *job, sink plan.Sink, req *end
 }
 
 // dropPending clears the pending values of sinks that the job will not
-// write, unless a newer job put another value there.
+// write, unless a newer job put its value there.
 func (w *Devices) dropPending(j *job, sinks []plan.Sink) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, sink := range sinks {
-		if st := j.state.sinks[sink.ID]; st != nil && st.status.Pending != nil &&
-			Canonical(st.status.Pending.Value) == Canonical(j.values[sink.ID]) {
-			st.status.Pending = nil
+		if st := j.state.sinks[sink.ID]; st != nil && st.pending == j {
+			st.status.Pending, st.pending = nil, nil
 		}
 	}
 }
@@ -420,10 +425,8 @@ func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value an
 	if out.Result != endpoint.Written && out.Result != endpoint.Sent && st.failing.IsZero() {
 		st.failing = now
 	}
-	if out.Result != endpoint.Failed {
-		if p := st.status.Pending; p != nil && Canonical(p.Value) == Canonical(value) {
-			st.status.Pending = nil
-		}
+	if out.Result != endpoint.Failed && st.pending == j {
+		st.status.Pending, st.pending = nil, nil
 	}
 }
 

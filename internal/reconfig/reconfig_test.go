@@ -709,9 +709,12 @@ func TestUpdatesTrigger(t *testing.T) {
 	h.in <- events.Event{ID: "1", Type: events.SubmodelUpdated, Subject: "urn:operational-data"}
 	h.in <- events.Event{ID: "2", Type: events.SubmodelCreated, Subject: "urn:other"}
 	h.quiet(1)
+	// After lost events, write plans read all their sources again.
+	h.lost <- struct{}{}
+	h.wait(2)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !slices.Equal(h.trigger, []string{"urn:operational-data/1"}) {
+	if !slices.Equal(h.trigger, []string{"urn:operational-data/1", "/lost events"}) {
 		t.Errorf("triggered %q", h.trigger)
 	}
 }

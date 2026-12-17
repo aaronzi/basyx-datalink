@@ -256,3 +256,56 @@ func TestDevicesLoop(t *testing.T) {
 		t.Errorf("failure %s", sink)
 	}
 }
+
+// A value equal to the one in flight is not written again.
+func TestDevicesSameValueInFlight(t *testing.T) {
+	f := &fakeDevice{block: make(chan struct{}), started: make(chan struct{}, 10)}
+	w := newDevices(f)
+	p := writePlan(false, "a", "b")
+	w.Prime(p, map[string]any{"a": 1.0, "b": 6.0})
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": 7.0}) // b changed
+	<-f.started                                                              // b=7 in flight
+	_ = w.Write(context.Background(), p, map[string]any{"a": 2.0, "b": 7.0}) // a changed, b same
+	<-f.started                                                              // a=2
+	f.block <- struct{}{}
+	f.block <- struct{}{}
+	go func() {
+		for range f.started {
+			f.block <- struct{}{}
+		}
+	}()
+	// The sinks are written each on its own, in any order; b=7 only once.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.got()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	got := f.got()
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"http://device.local/a=2", "http://device.local/b=7"}) {
+		t.Fatalf("sent %q", got)
+	}
+}
+
+// A sequence replaced by a newer one leaves the newer one's pending values.
+func TestDevicesOrderedPendingOfNewer(t *testing.T) {
+	failed := endpoint.Outcome{Result: endpoint.Failed, Err: errors.New("down")}
+	f := &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/a": {failed}}, started: make(chan struct{}, 10)}
+	w := newDevices(f)
+	w.backoff = time.Second
+	p := writePlan(true, "a", "b")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0, "b": true})
+	<-f.started // a=1 fails, then waits for the retry
+	time.Sleep(20 * time.Millisecond)
+	f.mu.Lock()
+	f.block = make(chan struct{})
+	f.mu.Unlock()
+	_ = w.Write(context.Background(), p, map[string]any{"a": 2.0, "b": true})
+	<-f.started // the newer sequence writes a=2, blocked
+	time.Sleep(20 * time.Millisecond)
+	st := w.Status(p)["b"]
+	close(f.block)
+	if st.Pending == nil {
+		t.Errorf("b=true waits behind a=2, but its pending value is gone")
+	}
+}

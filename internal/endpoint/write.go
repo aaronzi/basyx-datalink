@@ -605,15 +605,30 @@ func (p *Pool) sendOPCUA(ctx context.Context, d *aid.Property, r *Request) Outco
 	})
 	var code ua.StatusCode
 	switch {
-	case err != nil && errors.As(err, &code) && !unreachable(err):
+	case err != nil && errors.As(err, &code) && refusal(code):
 		return refused(code.Error(), fmt.Errorf("%s: %w", d.Href, err))
 	case err != nil:
 		return failed(fmt.Errorf("%s: %w", d.Href, err), reached)
 	}
-	if status := got.(ua.StatusCode); status != ua.StatusOK {
+	switch status := got.(ua.StatusCode); {
+	case status == ua.StatusOK:
+		return Outcome{Result: Written, Reached: true}
+	case refusal(status):
 		return refused(status.Error(), fmt.Errorf("%s: %w", d.Href, status))
+	default:
+		// Such as Bad_NoCommunication from a gateway: tried again.
+		return failed(fmt.Errorf("%s: %w", d.Href, status), true)
 	}
-	return Outcome{Result: Written, Reached: true}
+}
+
+// refusal tells the OPC UA status codes that refuse the write for good.
+func refusal(code ua.StatusCode) bool {
+	switch code {
+	case ua.StatusBadNotWritable, ua.StatusBadUserAccessDenied, ua.StatusBadTypeMismatch,
+		ua.StatusBadOutOfRange, ua.StatusBadWriteNotSupported:
+		return true
+	}
+	return false
 }
 
 // publisher is an MQTT connection for writes, closed after publishIdle

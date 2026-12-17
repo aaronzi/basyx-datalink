@@ -133,7 +133,8 @@ type Runner struct {
 	wrote   func(submodel, path string, value any) (planID string, ok bool)
 	dirty   map[string]string
 	reading bool
-	retry   time.Duration // before the next read of a submodel whose read failed
+	retry   time.Duration     // before the next read of a submodel whose read failed
+	failed  map[string]string // submodels to read again when the retry fires, with their causes
 }
 
 // Status is the state of a plan, for the admin API.
@@ -231,6 +232,9 @@ func start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, de
 	return r
 }
 
+// The backoff of failed AAS reads of write plans; tests shorten it.
+var retryMin, retryMax = time.Second, 30 * time.Second
+
 // trigger reads the plan's AAS sources in the submodel, after the read
 // running now if there is one.
 func (r *Runner) trigger(ctx context.Context, submodel, cause string) {
@@ -272,15 +276,23 @@ func (r *Runner) readAAS(ctx context.Context) {
 			r.send(update{source: src.ID, value: v, err: err, cause: cause})
 		}
 		// A failed read is tried again, from 1s doubling up to 30s, so
-		// that a change is not left until the next event.
+		// that a change is not left until the next event. One retry waits
+		// at a time, for all failed submodels.
 		r.mu.Lock()
-		if len(failed) == 0 {
+		switch {
+		case len(failed) == 0:
 			r.retry = 0
-		} else {
-			r.retry = min(30*time.Second, max(time.Second, 2*r.retry))
-			wait := r.retry
-			time.AfterFunc(wait, func() {
-				for sm, cause := range failed {
+		case r.failed != nil:
+			maps.Copy(r.failed, failed)
+		default:
+			r.failed = failed
+			r.retry = min(retryMax, max(retryMin, 2*r.retry))
+			time.AfterFunc(r.retry, func() {
+				r.mu.Lock()
+				again := r.failed
+				r.failed = nil
+				r.mu.Unlock()
+				for sm, cause := range again {
 					if ctx.Err() == nil {
 						r.trigger(ctx, sm, cause)
 					}
@@ -372,6 +384,15 @@ func (r *Runner) run(ctx context.Context) {
 		var causes []string
 		r.mu.Lock()
 		for _, u := range r.latest {
+			// A value from DataLink's own write is left out of the values,
+			// so that a change of another source does not send it either.
+			if writes && u.err == nil && u.value != nil {
+				if err := r.loopCheck(u); err != nil {
+					loop = err
+					reads[u.source] = u
+					continue
+				}
+			}
 			// A read without a value counts as seen: the value that comes
 			// next is a change.
 			if writes && u.err == nil {
@@ -387,9 +408,6 @@ func (r *Runner) run(ctx context.Context) {
 				seen[u.source] = true
 			}
 			if writes && u.err == nil && u.value != nil {
-				if err := r.loopCheck(u); err != nil {
-					loop = err
-				}
 				if u.cause != "" && u.cause != "start" {
 					causes = append(causes, "event "+u.cause)
 				} else if u.cause == "" {
@@ -760,8 +778,10 @@ func (s *Supervisor) Trigger(submodel, eventID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.runners {
-		if slices.Contains(r.plan.Follows, submodel) {
-			r.trigger(r.ctx, submodel, eventID)
+		for _, sm := range r.plan.Follows {
+			if submodel == "" || sm == submodel {
+				r.trigger(r.ctx, sm, eventID)
+			}
 		}
 	}
 }
