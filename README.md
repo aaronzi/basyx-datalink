@@ -60,7 +60,7 @@ edits the two submodels, and DataLink picks up each change.
   are AID 1.2 interfaces, stored next to the shells they belong to. DataLink
   finds them in a submodel repository or through the AAS and submodel
   registries.
-- **Many protocols.** HTTP, MQTT, Modbus TCP and OPC UA devices, with
+- **Many protocols.** HTTP, MQTT, Modbus TCP, OPC UA and SNMP devices, with
   subscriptions where the protocol has them and shared polling otherwise,
   and AAS elements as sources. OPC UA channels can be signed and encrypted.
 - **Writes to assets.** A mapping can also write values to a device, from

@@ -220,6 +220,10 @@ func start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, de
 			r.log.Warn("this plan writes over an OPC UA channel without security; anyone on the network path can change the writes",
 				"sink", sink.ID, "endpoint", o.OPCUA.Endpoint)
 		}
+		if o := sink.Device; o != nil && o.SNMP != nil {
+			r.log.Warn("this plan writes over SNMPv1 or SNMPv2c, which send the community in clear text; anyone on the network path can read it and change the writes",
+				"sink", sink.ID, "agent", o.SNMP.Host)
+		}
 	}
 	go r.run(ctx)
 	if p.Writes() {

@@ -461,12 +461,17 @@ func (c *Config) check() error {
 		if err := secrets.CheckOrigin(b.Origin); err != nil {
 			problems = append(problems, fmt.Sprintf("credentials[%d]: %v", i, err))
 		}
-		for _, s := range []struct {
-			name   string
-			secret secrets.Secret
-		}{{"username", b.Username}, {"password", b.Password}} {
-			if !s.secret.Set() || s.secret.Check() != nil {
-				problems = append(problems, fmt.Sprintf("credentials[%d].%s needs one of env, file or vault", i, s.name))
+		// A psk scheme's key, such as SNMP's community, or a user name and password.
+		names, values := []string{"username", "password"}, []secrets.Secret{b.Username, b.Password}
+		if b.Key.Set() {
+			if b.Username.Set() || b.Password.Set() {
+				problems = append(problems, fmt.Sprintf("credentials[%d] needs either key or username and password", i))
+			}
+			names, values = []string{"key"}, []secrets.Secret{b.Key}
+		}
+		for j, v := range values {
+			if !v.Set() || v.Check() != nil {
+				problems = append(problems, fmt.Sprintf("credentials[%d].%s needs one of env, file or vault", i, names[j]))
 			}
 		}
 	}

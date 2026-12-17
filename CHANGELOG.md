@@ -8,6 +8,12 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* SNMP devices (AID 1.2): a source reads an OID with GET over SNMPv1 or
+  SNMPv2c and is polled, and a device sink sets it with SET when
+  `devices.writes.allow` allows the interface. The community string is
+  the new `key` of the credential binding of the property's `psk` scheme;
+  with `nosec`, DataLink sends `public`. Traps and SNMPv3 are not
+  supported (#42).
 * A write plan passes on a value that another mapping, of the same or
   another AIMC, wrote to the AAS, unless the plan's device sinks lead
   back to that element through the plans running on the replica. Before,

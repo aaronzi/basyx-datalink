@@ -32,6 +32,11 @@ credentials:
     origin: http://pm-200.local:8080
     username: { env: PM200_USER }
     password: { file: /run/secrets/pm200 }
+  - aid: urn:aid
+    interface: InterfaceSNMP
+    scheme: psk_sc
+    origin: snmp://switch.local
+    key: { env: SWITCH_COMMUNITY }
 `), 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +54,7 @@ credentials:
 	if c.Polling.Default != 7*time.Second || c.Polling.Minimum != 100*time.Millisecond || c.Lua.CallStackSize != 64 {
 		t.Fatalf("got %+v", c)
 	}
-	if len(c.Allowlist) != 2 || c.Allowlist[1].Host != "broker.local" || c.Credentials[0].Password.File != "/run/secrets/pm200" {
+	if len(c.Allowlist) != 2 || c.Allowlist[1].Host != "broker.local" || c.Credentials[0].Password.File != "/run/secrets/pm200" || c.Credentials[1].Key.Env != "SWITCH_COMMUNITY" {
 		t.Fatalf("got %+v %+v", c.Allowlist, c.Credentials)
 	}
 }
@@ -253,6 +258,7 @@ func TestInvalidValues(t *testing.T) {
 		"replicas sharing a clientId": "aas:\n  submodelRepository: http://x\nevents:\n  source: mqtt\n  mqtt:\n    broker: mqtt://b\n    clientId: d\nreplicas: { lease: kubernetes }\n",
 		"origin without a scheme":     "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"pm-200.local:8080\", username: { env: U }, password: { env: P } }\n",
 		"origin with a path":          "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
+		"key and password":            "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"snmp://h\", key: { env: K }, password: { env: P } }\n",
 		"binding without origin":      "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
 		"unknown event source":        "aas:\n  submodelRepository: http://x\nevents:\n  source: nats\n",
 		"amqp without broker":         "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    address: /queues/q\n",

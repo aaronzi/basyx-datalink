@@ -155,6 +155,8 @@ func node(submodel, path string, d *aid.Property) string {
 		return fmt.Sprintf("modbus://%s/%d/%s/%d", m.Host, m.Unit, table, m.Address)
 	case d != nil && d.OPCUA != nil:
 		return d.OPCUA.Endpoint + "#" + d.OPCUA.NodeID
+	case d != nil && d.SNMP != nil:
+		return d.Href // snmp://host:port/OID
 	}
 	return submodel + "/" + path
 }
@@ -413,7 +415,7 @@ func checkDeviceSink(d *aid.Property) error {
 		return fmt.Errorf("a property of type %q can not be written; it must be boolean, integer, number or string", d.Type)
 	case d.Const != "":
 		return errors.New("a property with const can not be written")
-	case d.Binding != aid.BindingHTTP && d.Binding != aid.BindingMQTT && d.Binding != aid.BindingModbus && d.Binding != aid.BindingOPCUA:
+	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP}, d.Binding):
 		return fmt.Errorf("the %s binding is not supported yet", d.Binding)
 	}
 	return nil
@@ -576,7 +578,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 		}
 		src.Submodel, src.Path, src.Interval = target.SubmodelID, target.Path(), interval
 		return src, target, nil
-	case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus:
+	case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP:
 		src.Device, src.Interval = device, interval
 	case device.Binding == aid.BindingMQTT:
 		src.Device = device // pushed
@@ -605,10 +607,10 @@ func lookup(ref types.IReference, get Getter) (aasutil.Target, types.ISubmodel, 
 	return target, sm, nil
 }
 
-// checkSecurity accepts the schemes DataLink can apply yet. OPC UA's are
-// checked as the AID is read.
+// checkSecurity accepts the schemes DataLink can apply yet. OPC UA's and
+// SNMP's are checked as the AID is read.
 func checkSecurity(p *aid.Property) error {
-	if p.OPCUA != nil {
+	if p.OPCUA != nil || p.SNMP != nil {
 		return nil
 	}
 	for name, scheme := range p.Security {

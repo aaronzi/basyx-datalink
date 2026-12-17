@@ -23,6 +23,9 @@ type Binding struct {
 	Origin    string `yaml:"origin"`
 	Username  Secret `yaml:"username"`
 	Password  Secret `yaml:"password"`
+	// Key is the key of a psk scheme, such as SNMP's community string,
+	// instead of a user name and password.
+	Key Secret `yaml:"key"`
 }
 
 // Secret is a value from an environment variable, a file, such as a
@@ -86,27 +89,51 @@ type Store []Binding
 // URL the credential will be sent to; it must have the binding's origin, so
 // that whoever edits the AID can not redirect the credential.
 func (s Store) Basic(aid, itf, scheme, base string) (username, password string, err error) {
+	b, err := s.find(aid, itf, scheme, base)
+	if err != nil {
+		return "", "", err
+	}
+	if b.Key.Set() {
+		return "", "", fmt.Errorf("the credential for %s %s has a key, not a user name and password", itf, scheme)
+	}
+	if username, err = b.Username.Read(); err != nil {
+		return "", "", err
+	}
+	if password, err = b.Password.Read(); err != nil {
+		return "", "", err
+	}
+	return username, password, nil
+}
+
+// Key gives the key bound to a psk scheme, checked against base as Basic
+// does.
+func (s Store) Key(aid, itf, scheme, base string) (string, error) {
+	b, err := s.find(aid, itf, scheme, base)
+	if err != nil {
+		return "", err
+	}
+	if !b.Key.Set() {
+		return "", fmt.Errorf("the credential for %s %s has no key", itf, scheme)
+	}
+	return b.Key.Read()
+}
+
+func (s Store) find(aid, itf, scheme, base string) (Binding, error) {
 	for _, b := range s {
 		if b.AID != aid || b.Interface != itf || b.Scheme != scheme {
 			continue
 		}
 		if Origin(b.Origin) == "" || Origin(b.Origin) != Origin(base) {
-			return "", "", fmt.Errorf("the credential for %s %s is bound to %s, not to %s", itf, scheme, b.Origin, Origin(base))
+			return Binding{}, fmt.Errorf("the credential for %s %s is bound to %s, not to %s", itf, scheme, b.Origin, Origin(base))
 		}
-		if username, err = b.Username.Read(); err != nil {
-			return "", "", err
-		}
-		if password, err = b.Password.Read(); err != nil {
-			return "", "", err
-		}
-		return username, password, nil
+		return b, nil
 	}
-	return "", "", fmt.Errorf("no credential is bound to %s of interface %s in %s", scheme, itf, aid)
+	return Binding{}, fmt.Errorf("no credential is bound to %s of interface %s in %s", scheme, itf, aid)
 }
 
 // defaultPorts are left out of origins, so http://h and http://h:80 match.
 var defaultPorts = map[string]string{"http": "80", "https": "443", "mqtt": "1883", "tcp": "1883", "opc.tcp": "4840",
-	"modbus+tcp": "502", "modbus": "502"}
+	"modbus+tcp": "502", "modbus": "502", "snmp": "161"}
 
 // Origin gives scheme://host[:port] in lower case without a default port,
 // or "".

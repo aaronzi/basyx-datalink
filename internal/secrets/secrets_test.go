@@ -28,6 +28,26 @@ func TestBasic(t *testing.T) {
 	}
 }
 
+func TestKey(t *testing.T) {
+	t.Setenv("TEST_COMMUNITY", "plant-ro")
+	store := Store{
+		{AID: "urn:aid", Interface: "InterfaceSNMP", Scheme: "psk_sc", Origin: "snmp://switch.local", Key: Secret{Env: "TEST_COMMUNITY"}},
+		{AID: "urn:aid", Interface: "InterfaceSNMP", Scheme: "basic_sc", Origin: "snmp://switch.local", Username: Secret{Env: "TEST_COMMUNITY"}},
+	}
+	if key, err := store.Key("urn:aid", "InterfaceSNMP", "psk_sc", "snmp://switch.local:161/1.3.6.1.2.1.1.5.0"); err != nil || key != "plant-ro" {
+		t.Fatalf("got %q %v", key, err)
+	}
+	if _, err := store.Key("urn:aid", "InterfaceSNMP", "psk_sc", "snmp://other.local/1.3.6.1.2.1.1.5.0"); err == nil {
+		t.Error("the key was given to another origin")
+	}
+	if _, err := store.Key("urn:aid", "InterfaceSNMP", "basic_sc", "snmp://switch.local/1.3"); err == nil {
+		t.Error("a binding without a key gave one")
+	}
+	if _, _, err := store.Basic("urn:aid", "InterfaceSNMP", "psk_sc", "snmp://switch.local/1.3"); err == nil {
+		t.Error("a binding with a key gave an empty user name and password")
+	}
+}
+
 func TestDefaultPorts(t *testing.T) {
 	for a, b := range map[string]string{
 		"http://h":         "http://h:80/api",
@@ -35,6 +55,7 @@ func TestDefaultPorts(t *testing.T) {
 		"mqtt://broker":    "mqtt://broker:1883",
 		"opc.tcp://pm-200": "opc.tcp://PM-200:4840/ua",
 		"http://[::1]:80/": "http://[::1]",
+		"snmp://switch":    "snmp://switch:161/1.3.6.1.2.1.1.5.0",
 	} {
 		if Origin(a) != Origin(b) {
 			t.Errorf("%s and %s differ: %s, %s", a, b, Origin(a), Origin(b))

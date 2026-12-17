@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package endpoint reads the sources of plans: devices over HTTP, MQTT,
-// Modbus TCP and OPC UA through the allowlist, and AAS elements from the
+// Modbus TCP, OPC UA and SNMP through the allowlist, and AAS elements from the
 // repository or the endpoints of the registries. It owns the connections and shares them between plans.
 package endpoint
 
@@ -32,6 +32,7 @@ import (
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/gopcua/opcua/ua"
+	"github.com/gosnmp/gosnmp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -141,6 +142,8 @@ func (p *Pool) fetch(ctx context.Context, src plan.Source) (any, error) {
 		return p.fetchModbus(ctx, d)
 	case d.OPCUA != nil:
 		return p.fetchOPCUA(ctx, d)
+	case d.SNMP != nil:
+		return p.fetchSNMP(ctx, d)
 	default:
 		return p.fetchHTTP(ctx, d)
 	}
@@ -155,6 +158,8 @@ func decode(src plan.Source, raw any) (any, error) {
 		return decodeModbusValue(d, raw.([]byte))
 	case d.OPCUA != nil:
 		return opcuaValue(d, raw.(*ua.DataValue))
+	case d.SNMP != nil:
+		return snmpValue(d, raw.(gosnmp.SnmpPDU))
 	default:
 		a := raw.(*httpAnswer)
 		contentType := d.ContentType
@@ -176,6 +181,9 @@ func requestKey(src plan.Source) string {
 		return fmt.Sprintf("modbus\x00%s\x00%d\x00%d\x00%d\x00%d\x00%s", m.Host, m.Unit, m.Function, m.Address, m.Quantity, m.Timeout)
 	case d.OPCUA != nil:
 		return "opcua\x00" + d.OPCUA.Key() + "\x00" + d.OPCUA.NodeID
+	case d.SNMP != nil:
+		s := d.SNMP
+		return "snmp\x00" + d.Href + "\x00" + s.Version + "\x00" + d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + s.Community
 	default:
 		credential := ""
 		if name := basicScheme(d); name != "" {
