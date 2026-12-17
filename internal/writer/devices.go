@@ -377,24 +377,28 @@ func modbusUnit(d *aid.Property) string {
 // wait waits for the endpoint's next slot of the rate limit. It tells
 // false if ctx ends or newer signals first.
 func (w *Devices) wait(ctx context.Context, endpointKey string, newer chan struct{}) bool {
-	w.mu.Lock()
-	at := time.Now()
-	if next := w.next[endpointKey]; next.After(at) {
-		at = next
-	}
-	w.next[endpointKey] = at.Add(w.interval)
-	w.mu.Unlock()
-	select {
-	case <-time.After(time.Until(at)):
-		return true
-	case <-newer:
-		select {
-		case newer <- struct{}{}:
-		default:
+	// A slot is taken only when the write goes out, so that a wait that
+	// a newer value ends leaves the slot to it.
+	for {
+		w.mu.Lock()
+		now, next := time.Now(), w.next[endpointKey]
+		if !next.After(now) {
+			w.next[endpointKey] = now.Add(w.interval)
+			w.mu.Unlock()
+			return true
 		}
-		return false
-	case <-ctx.Done():
-		return false
+		w.mu.Unlock()
+		select {
+		case <-time.After(next.Sub(now)):
+		case <-newer:
+			select {
+			case newer <- struct{}{}:
+			default:
+			}
+			return false
+		case <-ctx.Done():
+			return false
+		}
 	}
 }
 

@@ -408,7 +408,7 @@ func checkWrites(p *Plan, m aimc.Mapping, options Options, fail func(string, ...
 	if !p.Ordered {
 		for i, a := range p.Sinks {
 			for _, b := range p.Sinks[i+1:] {
-				if a.Submodel == b.Submodel && a.Path == b.Path {
+				if node(a.Submodel, a.Path, a.Device) == node(b.Submodel, b.Path, b.Device) {
 					fail("sinks %q and %q write the same property, which needs orderRelevant on the Sinks list", a.ID, b.ID)
 				}
 			}

@@ -387,3 +387,18 @@ func TestDevicesNewerReplacesRateLimited(t *testing.T) {
 	_ = w.Write(context.Background(), p, map[string]any{"a": 3.0})
 	settle(t, f, "http://device.local/a=1", "http://device.local/a=3")
 }
+
+// Values that change faster than the rate limit are still written at its
+// pace, not held back until they stop changing.
+func TestDevicesRateLimitKeepsPace(t *testing.T) {
+	f := &fakeDevice{}
+	w := NewDevices(f, 10, slog.New(slog.NewTextHandler(io.Discard, nil))) // 100 ms apart
+	p := writePlan(false, "a")
+	for i := range 40 {
+		_ = w.Write(context.Background(), p, map[string]any{"a": float64(i)})
+		time.Sleep(30 * time.Millisecond)
+	}
+	if n := len(f.got()); n < 6 {
+		t.Errorf("%d writes in 1.2s at 10 per second", n)
+	}
+}
