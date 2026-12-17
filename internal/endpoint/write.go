@@ -263,7 +263,9 @@ func (p *Pool) sendHTTP(ctx context.Context, d *aid.Property, r *Request) Outcom
 	case code >= 200 && code <= 299:
 		return Outcome{Result: Written, Reached: true}
 	case code == 408 || code == 429 || code >= 500:
-		return Outcome{Result: Failed, Answer: answer, Err: fmt.Errorf("%s %s: %s", d.Method, r.Target, resp.Status), Reached: true}
+		// 408 and 429 say the device did not take the request, so even a
+		// POST may be sent again.
+		return Outcome{Result: Failed, Answer: answer, Err: fmt.Errorf("%s %s: %s", d.Method, r.Target, resp.Status), Reached: code >= 500}
 	default: // also redirects, which are not followed
 		return refused(answer, fmt.Errorf("%s %s: %s", d.Method, r.Target, resp.Status))
 	}
@@ -696,7 +698,7 @@ func (p *Pool) publish(ctx context.Context, d *aid.Property, r *Request) Outcome
 		Properties: &paho.PublishProperties{ContentType: r.ContentType}}
 	resp, err := pub.cm.Publish(ctx, msg)
 	switch {
-	case resp != nil && resp.ReasonCode >= 0x80:
+	case resp != nil && resp.ReasonCode >= 0x80 && err != nil:
 		answer := fmt.Sprintf("reason code 0x%02X", resp.ReasonCode)
 		if resp.Properties != nil && resp.Properties.ReasonString != "" {
 			answer += ": " + resp.Properties.ReasonString

@@ -233,21 +233,22 @@ func modbusWriteFunction(form []types.ISubmodelElement) (byte, error) {
 // checkWrite checks the quantity of a write function, and for a function
 // from modv_entity takes the single write for one coil or register. A
 // value of several registers goes in one request, so that the device never
-// holds half of it.
+// holds half of it. A value is one boolean or one typed number or string,
+// so DataLink writes one coil, and one raw register without modv_type.
 func (m *Modbus) checkWrite(fromFunction bool) error {
 	switch {
 	case !fromFunction && m.Quantity == 1 && m.Function == WriteMultipleCoils:
 		m.Function = WriteSingleCoil
 	case !fromFunction && m.Quantity == 1 && m.Function == WriteMultipleRegisters:
 		m.Function = WriteSingleRegister
-	case m.Quantity > 1 && m.Function == WriteSingleCoil:
-		return fmt.Errorf("writeSingleCoil writes one coil, not %d", m.Quantity)
+	case m.Quantity > 1 && m.Bits():
+		return fmt.Errorf("DataLink writes one coil, not %d", m.Quantity)
+	case m.Quantity > 1 && m.Type == "":
+		return fmt.Errorf("DataLink writes one register without modv_type, not %d", m.Quantity)
 	case m.Quantity > 1 && m.Function == WriteSingleRegister:
 		return fmt.Errorf("writeSingleHoldingRegister writes one register, not the %d of modv_type %s", m.Quantity, m.Type)
 	case m.Function == WriteMultipleRegisters && m.Quantity > 123:
 		return fmt.Errorf("one Modbus write takes at most 123 registers, not %d", m.Quantity)
-	case m.Function == WriteMultipleCoils && m.Quantity > 1968:
-		return fmt.Errorf("one Modbus write takes at most 1968 coils, not %d", m.Quantity)
 	}
 	return nil
 }

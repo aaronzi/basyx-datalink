@@ -424,14 +424,8 @@ func (c *Config) check() error {
 		if a.AID == "" || a.Interface == "" || a.Origin == "" || len(a.From) == 0 {
 			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d] needs aid, interface, origin and from", i))
 		}
-		u, err := url.Parse(a.Origin)
-		scheme := ""
-		if err == nil {
-			scheme = strings.ToLower(u.Scheme)
-		}
-		if a.Origin != "" && (err != nil || plan.WriteOrigin(a.Origin) == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil ||
-			!slices.Contains([]string{"http", "https", "mqtt", "tcp", "modbus+tcp", "modbus", "opc.tcp"}, scheme)) {
-			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d].origin %q must be scheme://host[:port] with http, https, mqtt, tcp, modbus+tcp, modbus or opc.tcp", i, a.Origin))
+		if err := secrets.CheckOrigin(a.Origin); a.Origin != "" && err != nil {
+			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d]: %v", i, err))
 		}
 	}
 	if c.Admin.Token.Check() != nil {

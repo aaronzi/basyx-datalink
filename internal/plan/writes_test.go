@@ -217,6 +217,20 @@ func TestDeviceSinkForms(t *testing.T) {
 				t.Errorf("%+v", d.Modbus)
 			}
 		}},
+		{"Modbus coils", "InterfaceMODBUS", "current_l1", func(env map[string]any) {
+			f := forms(env, "InterfaceMODBUS", "current_l1")
+			set(f, "modv_function", "")
+			set(f, "modv_entity", "Coil")
+			set(f, "modv_type", "")
+			set(f, "href", "3000?quantity=3")
+		}, "writes one coil, not 3", nil},
+		{"Modbus raw registers", "InterfaceMODBUS", "current_l1", func(env map[string]any) {
+			f := forms(env, "InterfaceMODBUS", "current_l1")
+			set(f, "modv_function", "")
+			set(f, "modv_entity", "HoldingRegister")
+			set(f, "modv_type", "")
+			set(f, "href", "3000?quantity=2")
+		}, "one register without modv_type, not 2", nil},
 		{"Modbus input register", "InterfaceMODBUS", "current_l1", func(env map[string]any) {
 			f := forms(env, "InterfaceMODBUS", "current_l1")
 			set(f, "modv_function", "")

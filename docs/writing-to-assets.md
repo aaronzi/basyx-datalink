@@ -250,10 +250,13 @@ form for `text/plain`, and has the content type of the form, else of the
 endpoint, else JSON. GET and DELETE give no write. `htv_headers` gives an
 invalid mapping, as for reads. Redirects are not followed, so a 3xx is
 refused like a 4xx. A 2xx is written; 408, 429 and 5xx are failures.
+408 and 429 say the device did not take the request, so a POST or PATCH
+is retried after them, too.
 
 Modbus: `modv_function` decides if it is set. With `modv_entity` alone,
-DataLink takes 05 for one coil, 15 for several, 06 for one register and 16
-for several. DiscreteInput and InputRegister can not be written and give
+DataLink takes 05 for a coil, 06 for one register and 16 for several. A
+value is one coil, or one register without `modv_type`; a sink with more
+gives an invalid mapping. DiscreteInput and InputRegister can not be written and give
 an invalid mapping, and so does `writeSingleHoldingRegister` with a type
 of more than one register: a 32-bit value goes in one request, so the
 device never holds half of it. Values are encoded with `modv_type` and the
@@ -264,7 +267,7 @@ is refused; 04 (device failure), 06 (busy) and no answer within
 `modv_timeout` are failures. Writes share the connection and its
 serialization with the reads.
 
-OPC UA: DataLink reads the node's DataType once per session and converts
+OPC UA: DataLink reads the node's DataType once, keeps it until it restarts, and converts
 the value to it: Boolean, the integer types with a range check, Float,
 Double and String. Other data types fail the write. Good is written.
 `Bad_NotWritable`, `Bad_UserAccessDenied`, `Bad_TypeMismatch`,
@@ -427,8 +430,9 @@ sink succeeds. For each device sink, the status lists:
 
 Metrics and traces:
 
-* `datalink_device_writes_total{endpoint,result}`, with the results above,
-  by the origin of the device's endpoint. `datalink_writes_total` keeps
+* `datalink_device_writes_total{endpoint,result}`, with the results above
+  except `loop`, which shows only in the status, by the origin of the
+  device's endpoint. `datalink_writes_total` keeps
   counting AAS writes only.
 * The `write` span gets the attribute `target` (`aas` or `device`) and,
   for a device, the endpoint and the result.

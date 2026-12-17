@@ -178,12 +178,19 @@ func TestWriteMQTT(t *testing.T) {
 	if _, o := write(t, pool, &refused, 1.0); o.Result != Refused || !strings.Contains(o.Answer, "0x87") {
 		t.Errorf("refused topic: %+v", o)
 	}
+	// A PUBCOMP with 0x92 comes after the broker took the message.
+	b.AnswerPubcomp(0x92)
+	exactly := *d
+	exactly.QoS, exactly.Href = 2, "pm200/mode"
+	if _, o := write(t, pool, &exactly, 2.0); o.Result != Written {
+		t.Errorf("PUBCOMP 0x92: %+v", o)
+	}
 	deadline := time.Now().Add(5 * time.Second)
-	for len(b.Published()) < 2 && time.Now().Before(deadline) {
+	for len(b.Published()) < 3 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	got := b.Published()
-	if len(got) != 2 || got[0] != (mqtttest.Message{Topic: "pm200/setpoint", Payload: "21.5", ContentType: "application/json", QoS: 1, Retain: true}) ||
+	if len(got) != 3 || got[0] != (mqtttest.Message{Topic: "pm200/setpoint", Payload: "21.5", ContentType: "application/json", QoS: 1, Retain: true}) ||
 		got[1].Payload != "22" || got[1].ContentType != "text/plain" || got[1].QoS != 0 {
 		t.Errorf("published %+v", got)
 	}
@@ -212,6 +219,10 @@ func TestWriteHTTP(t *testing.T) {
 	status = http.StatusServiceUnavailable
 	if _, o := write(t, pool, d, 1.0); o.Result != Failed || !o.Reached {
 		t.Errorf("503: %+v", o)
+	}
+	status = http.StatusTooManyRequests
+	if _, o := write(t, pool, d, 1.0); o.Result != Failed || o.Reached {
+		t.Errorf("429: %+v", o)
 	}
 	srv.Close()
 	if _, o := write(t, pool, d, 1.0); o.Result != Failed || o.Reached {

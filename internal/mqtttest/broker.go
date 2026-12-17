@@ -33,6 +33,7 @@ type Broker struct {
 	password   string // if set, CONNECTs with another one are refused
 	username   string // likewise
 	published  []Message
+	pubcomp    byte // the reason code of PUBCOMPs
 }
 
 // Message is a publication of the client.
@@ -114,6 +115,13 @@ func (b *Broker) Refuse(topic string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refused = topic
+}
+
+// AnswerPubcomp answers PUBRELs with the reason code from now on.
+func (b *Broker) AnswerPubcomp(code byte) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pubcomp = code
 }
 
 // Connects tells how many CONNECTs the broker accepted.
@@ -240,7 +248,9 @@ func (b *Broker) serve(conn net.Conn) {
 			}
 		case *packets.Pubrel:
 			ack := packets.NewControlPacket(packets.PUBCOMP)
-			ack.Content.(*packets.Pubcomp).PacketID = p.PacketID
+			b.mu.Lock()
+			ack.Content.(*packets.Pubcomp).PacketID, ack.Content.(*packets.Pubcomp).ReasonCode = p.PacketID, b.pubcomp
+			b.mu.Unlock()
 			b.write(ack)
 		case *packets.Pingreq:
 			b.write(packets.NewControlPacket(packets.PINGRESP))
