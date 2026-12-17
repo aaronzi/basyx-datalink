@@ -26,6 +26,7 @@ import (
 
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/gopcua/opcua/ua"
+	"github.com/gosnmp/gosnmp"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 )
@@ -46,15 +47,15 @@ const publishIdle = time.Minute
 // which have no credentials, are for the status, dry runs and the log.
 type Request struct {
 	Binding     string   `json:"binding"`
-	Target      string   `json:"target"` // the URL, Modbus target, OPC UA endpoint or MQTT broker
+	Target      string   `json:"target"` // the URL, Modbus target, OPC UA endpoint, MQTT broker or SNMP agent and OID
 	Method      string   `json:"method,omitempty"`
 	ContentType string   `json:"contentType,omitempty"`
 	Function    byte     `json:"function,omitempty"` // Modbus
 	Registers   []uint16 `json:"registers,omitempty"`
 	Coils       []bool   `json:"coils,omitempty"`
-	Node        string   `json:"node,omitempty"` // OPC UA
-	DataType    string   `json:"dataType,omitempty"`
-	Topic       string   `json:"topic,omitempty"` // MQTT
+	Node        string   `json:"node,omitempty"`     // OPC UA
+	DataType    string   `json:"dataType,omitempty"` // OPC UA, or the SNMP type
+	Topic       string   `json:"topic,omitempty"`    // MQTT
 	QoS         byte     `json:"qos,omitempty"`
 	Retain      bool     `json:"retain,omitempty"`
 	// Payload is the HTTP body or MQTT payload, or the value of an OPC UA
@@ -62,8 +63,9 @@ type Request struct {
 	Payload string `json:"payload,omitempty"`
 
 	body    []byte
-	pdu     []byte      // Modbus
-	variant *ua.Variant // OPC UA
+	pdu     []byte          // Modbus
+	variant *ua.Variant     // OPC UA
+	snmp    *gosnmp.SnmpPDU // SNMP
 }
 
 // Outcome is the result of a write.
@@ -78,7 +80,7 @@ type Outcome struct {
 
 // Prepare checks the value against the property definition and gives the
 // request that writes it, without sending it. For OPC UA it reads the
-// node's data type, once per pool.
+// node's data type, for SNMP the object's type, once per pool.
 func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Request, error) {
 	v, err := checkValue(d, value)
 	if err != nil {
@@ -90,6 +92,8 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 		err = r.modbus(d.Modbus, v)
 	case d.OPCUA != nil:
 		err = p.opcuaRequest(ctx, d, r, v)
+	case d.SNMP != nil:
+		err = p.prepareSNMP(ctx, d, r, v)
 	case d.Binding == aid.BindingMQTT:
 		r.QoS, r.Retain = d.QoS, d.Retain
 		r.ContentType, r.body, err = payload(d.ContentType, v)
@@ -134,6 +138,8 @@ func (p *Pool) Send(ctx context.Context, d *aid.Property, r *Request) Outcome {
 		return p.sendModbus(ctx, d, r)
 	case d.OPCUA != nil:
 		return p.sendOPCUA(ctx, d, r)
+	case d.SNMP != nil:
+		return p.sendSNMP(ctx, d, r)
 	case d.Binding == aid.BindingMQTT:
 		return p.publish(ctx, d, r)
 	default:

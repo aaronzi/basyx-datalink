@@ -31,6 +31,7 @@ const (
 	bindingMQTTID   = "http://www.w3.org/2011/mqtt"
 	bindingModbusID = "http://www.w3.org/2011/modbus"
 	bindingOPCUAID  = "http://opcfoundation.org/UA/WoT-Binding/"
+	bindingSNMPID   = semanticPrefix + "1/2/SNMP"
 )
 
 // The bindings DataLink knows.
@@ -39,6 +40,7 @@ const (
 	BindingMQTT   = "mqtt"
 	BindingModbus = "modbus"
 	BindingOPCUA  = "opcua"
+	BindingSNMP   = "snmp"
 )
 
 // IsAID tells whether the submodel is an AID of any version.
@@ -57,7 +59,8 @@ type Property struct {
 	// or mqtt://broker.local:1883.
 	Base string
 	// Href is the form's target. For HTTP, Modbus and OPC UA it is resolved
-	// against Base and has Base's origin; for MQTT it is the topic, without wildcards.
+	// against Base and has Base's origin; for MQTT it is the topic, without
+	// wildcards; for SNMP it is snmp://host:port/OID.
 	Href        string
 	Method      string // htv_methodName, for HTTP
 	ContentType string // of the form, else of the endpoint
@@ -65,6 +68,7 @@ type Property struct {
 	Retain      bool   // mqv_retain, for MQTT writes
 	Modbus      *Modbus
 	OPCUA       *OPCUA
+	SNMP        *SNMP
 
 	Type       string   // the JSON schema type: number, integer, boolean, string, object, array
 	Observable bool     // the top-level property's observable, which OPC UA subscribes to
@@ -217,6 +221,8 @@ func propertyAt(submodel types.ISubmodel, target aasutil.Target, write bool) (p 
 		err = p.resolveModbus(em, form, write)
 	case BindingOPCUA:
 		err = p.resolveOPCUA()
+	case BindingSNMP:
+		err = p.resolveSNMP(em, form, write)
 	}
 	if err != nil {
 		return nil, true, err
@@ -449,6 +455,8 @@ func bindingOf(itf types.ISubmodelElement) string {
 			return BindingModbus
 		case bindingOPCUAID:
 			return BindingOPCUA
+		case bindingSNMPID:
+			return BindingSNMP
 		case "https://www.w3.org/2019/wot/td":
 		default:
 			return v

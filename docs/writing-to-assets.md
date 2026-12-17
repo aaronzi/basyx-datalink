@@ -260,6 +260,7 @@ as the runner gets it today.
 | Modbus TCP | `modv_function` is a write function, or `modv_entity` is Coil or HoldingRegister | function 05, 06, 15 or 16 |
 | OPC UA | always; the binding has no operation term | Write service on the Value attribute of the node |
 | MQTT | `mqv_controlPacket` is `publish` | PUBLISH to the topic, with `mqv_qos` and `mqv_retain` |
+| SNMP | `snmpv_pduType` is `SetRequestPDU` or not set | SET of the OID, with the type the agent reports for it |
 
 HTTP: the body is the value as JSON for `application/json` and its lexical
 form for `text/plain`, and has the content type of the form, else of the
@@ -298,6 +299,23 @@ of such an interface.
 
 MQTT: the payload is encoded as for HTTP. The topic is the form's `href`
 as for subscriptions, and a topic with `+` or `#` gives an invalid mapping.
+
+SNMP: a SET must name the object's type, which the AID does not give.
+DataLink reads it with a GET once, keeps it until it restarts, and
+converts the value to it: INTEGER takes an integer of 32 bits, Gauge32,
+TimeTicks and Unsigned32 one from 0 to 2^32 - 1, and an OCTET STRING a
+string. Other types, such as the counters, which SMIv2 makes read-only,
+are refused. No object at the OID is refused too. The community is the
+key bound to the form's or endpoint's `psk` scheme, as for reads; agents
+commonly let a separate community write, such as `private`, so the AID
+can give the writable objects a form `security` of their own. An error
+status of the agent, such as `notWritable`, `noAccess`, `wrongType` or
+`wrongValue`, is refused; `genErr`, `tooBig`, `resourceUnavailable`,
+`commitFailed`, `undoFailed` and no answer within 5 seconds are failures.
+An agent drops a request with a community it does not know, so a wrong
+community shows as a failure without an answer, not as a refusal. SNMPv1
+and v2c send the community in clear text, so anyone on the network path
+can read it and change a write.
 With QoS 1 or 2, the broker's acknowledgement counts as written; MQTT 5
 reason codes from 0x80, such as 0x87 (not authorized), are refused. With
 QoS 0, the default of `mqv_qos`, there is no acknowledgement and the write
@@ -324,7 +342,7 @@ The device writer works like the AAS writer of
 * It keeps one pending value per device sink; a newer one replaces it.
   It skips a value equal to the last one written to that sink.
 * It limits writes per device endpoint (HTTP origin, MQTT broker, Modbus
-  host, port and unit, OPC UA endpoint) to
+  host, port and unit, OPC UA endpoint, SNMP agent) to
   `devices.writes.maxPerSecond`. The AAS writes keep their own limit.
 * A write that failed before any byte reached the device, such as a
   refused connection, the allowlist or an open circuit breaker, is
@@ -332,8 +350,8 @@ The device writer works like the AAS writer of
   a newer value arrives.
 * A write that may have reached the device and got no clear answer, such
   as a timeout after sending, is retried only if the operation is
-  idempotent: HTTP PUT, Modbus writes, the OPC UA Write service and MQTT
-  publishes. HTTP POST and PATCH are not retried. The plan is `failing`
+  idempotent: HTTP PUT, Modbus writes, the OPC UA Write service, MQTT
+  publishes and SNMP SETs. HTTP POST and PATCH are not retried. The plan is `failing`
   with the error that the outcome is unknown, until the next value.
 * A refused write is not retried. It is sent again only when the value
   changes, since a device refuses most values for good (out of range,
@@ -423,8 +441,8 @@ takes the values of its AAS sources in the request body, since it does not
 read AAS sources with DataLink's identity, reads its device sources once
 as dry runs do today, evaluates the mapping, and
 returns for each device sink the request it would send: method and URL,
-Modbus function, address and registers, OPC UA node and data type, or MQTT
-topic, QoS and retain, with the payload. It sends nothing and needs the
+Modbus function, address and registers, OPC UA node and data type, MQTT
+topic, QoS and retain, or SNMP agent, OID and type, with the payload. It sends nothing and needs the
 `datalink-device` role, as today. A one-off write endpoint is not part of
 this design; if it comes, it needs a role of its own, since holders of
 `datalink-device` may today reach devices only to read.
@@ -440,7 +458,8 @@ sink succeeds. For each device sink, the status lists:
 * the last value handed to the writer and when,
 * the last result and when: `written`, `sent` (MQTT QoS 0), `refused` with
   the device's answer (HTTP status and up to 1 KiB of the body, Modbus
-  exception code, OPC UA status code, MQTT reason code), `failed` with the
+  exception code, OPC UA status code, MQTT reason code, SNMP error
+  status), `failed` with the
   error, `unknown` after an unclear failure of a write that is not
   retried, or `loop` with the element and plan,
 * the pending value, if one waits for the rate limit or a retry.
@@ -496,14 +515,17 @@ open question of #1.
 * The simulators learn writes: `internal/modbussim` functions 05, 06, 15
   and 16 with configurable exceptions, `internal/opcuasim` writable and
   non-writable nodes, `internal/mqtttest` records publishes and can refuse
-  them.
+  them, and `internal/snmpsim` has writable and read-only objects and a
+  read and a write community.
 * Integration tests (testcontainers): BaSyx Go with the feed; the test
   PATCHes a source Property, which one mapping writes to the register of
   the Modbus simulator, the node of the OPC UA simulator, an HTTP
   endpoint and a topic of the MQTT test broker, all in the test's
   process. The value at the start is not written, and a refusal of the
-  Modbus device leaves the others written. The other event sources and
-  dry runs of write plans are not covered there.
+  Modbus device leaves the others written. Another test reads the agent
+  of `internal/snmpsim` into the AAS and sets an object of it, with the
+  community from a credential binding. The other event sources and dry
+  runs of write plans are not covered there.
 * The failover test has a mapping that writes to an HTTP endpoint in the
   test's process. The replica that runs it is stopped, and later frozen;
   after each, the other replica writes the next change, and the device

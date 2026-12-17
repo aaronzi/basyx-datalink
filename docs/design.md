@@ -75,7 +75,8 @@ Non-goals (in line with #1):
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
-* Protocols beyond HTTP, MQTT, Modbus TCP and OPC UA.
+* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA and SNMP. SNMP traps and
+  SNMPv3.
 
 ## Terms
 
@@ -116,7 +117,7 @@ Non-goals (in line with #1):
    │                                 └─────▲───────┘             │
    │                                       │ values              │
    │                      endpoint pool (HTTP, MQTT, Modbus,     │
-   │                      OPC UA, AAS) through the allowlist     │
+   │                      OPC UA, SNMP, AAS) through allowlist   │
    └───────────────────────────────────────┼─────────────────────┘
                                            ▼
                                         assets
@@ -192,6 +193,11 @@ credentials:
     username: { env: PM200_USER }
     password: { file: /run/secrets/pm200-password }   # such as a mounted Kubernetes secret
     # password: { vault: { path: datalink/pm-200, key: password } }   # from vault below
+  - aid: urn:example:sm:switch-7:aid
+    interface: InterfaceSNMP
+    scheme: psk_sc
+    origin: snmp://switch-7.plant.example.com
+    key: { env: SWITCH7_COMMUNITY }   # the community string of a psk scheme
 
 devices:
   writes:           # off until allow names an AID interface; see writing-to-assets.md
@@ -377,7 +383,7 @@ element is an AAS source.
 For a device source, the compiler takes from the AID:
 
 * the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
-  Modbus or OPC UA; any other gives an invalid mapping),
+  Modbus, OPC UA or SNMP; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
   endpoint's, as in WoT, if it refers to a scheme; the AID template has an
@@ -450,6 +456,23 @@ and issued token logins, other schemes such as `basic`, and two schemes of
 the same kind give an invalid mapping. Without `uav_channelsec`, DataLink
 connects with security policy None and an anonymous session.
 
+An SNMP interface (AID 1.2, section 2.24.7) has an `snmp` `base` with
+the agent's host and port, 161 by default. The `href` is the OID, such as
+`1.3.6.1.2.1.1.5.0`, with or without a leading dot or `/`, or
+`snmp://host:port/OID` at the base's agent. `protocolVersion` of
+`EndpointMetadata` is `SNMPv1` or `SNMPv2c`, the default; SNMPv3 gives an
+invalid mapping. The optional `snmpv_pduType` of the form, from the WoT
+SNMP binding in appendix E, must be `GetRequestPDU` for a source and
+`SetRequestPDU` for a sink; without it a form does both. A property of type
+`integer`, `number` or `string` can be read, or one without a type; SNMP
+has no booleans and no nested properties. The community string is the
+key bound to the property's `psk` scheme (see [Credentials](#credentials)),
+not the scheme's `identity`, which would put it in the AID. With only
+`nosec`, DataLink sends `public`, the common read-only community. Any
+other scheme, and two `psk` schemes, give an invalid mapping. A form's own
+`security` gives an object its own community, as AID 1.2 suggests for
+subtrees.
+
 ### Plans and Fingerprints
 
 The compiler produces one plan per valid mapping. A plan holds everything the
@@ -511,6 +534,7 @@ How a device source is read depends on the binding:
 | MQTT | none | subscribe (`mqv_controlPacket: subscribe`) |
 | Modbus TCP | polled | none |
 | OPC UA | polled if not `observable` | subscription if `observable` |
+| SNMP | polled with GET | none; traps are not supported |
 | AAS source | polled with `GET …/$value` | none in the MVP |
 
 The interval of a polled source is its `PollingInterval`, else the mapping's
@@ -562,6 +586,10 @@ binding, address and credential, and counts the plans that use them:
   or read, the device is dialed again only after a backoff from one second
   to 30 seconds, with jitter. Until then its reads fail at once with that
   error. A connection that no poll used for a minute is closed.
+* SNMP: none. Each request has a UDP socket of its own, which the
+  allowlist checks like a connection, and waits 5 seconds for the answer
+  without resending. Failures open the endpoint's circuit breaker, as for
+  HTTP and OPC UA.
 * OPC UA: one session per endpoint, security and login, with one
   subscription that carries the monitored items of all plans; a plan that
   subscribes to a node another plan already monitors reads its current
@@ -630,6 +658,11 @@ the one of the response or MQTT message, else JSON:
   integers only up to 2^53 - 1), `DateTime` to an RFC 3339 string,
   `ByteString` to base64, localized texts to their text, and arrays to
   arrays. A value whose status is not good is an error.
+* SNMP: integer types (INTEGER, Counter32, Gauge32, TimeTicks, Unsigned32,
+  Counter64) become numbers, an OCTET STRING becomes text and must be
+  UTF-8, an IpAddress and an OID become text; text is then parsed by
+  `type` as for `text/plain`. No object at the OID, or an error status of
+  the agent, is an error.
 
 A value that does not decode is an error of the source, not a value.
 
@@ -968,7 +1001,9 @@ takes a connection that we dial, and the Modbus TCP client is DataLink's
 own). gopcua takes a `net.Dialer` rather than a dial function, so the guard
 gives it one for the endpoint's host and port whose control hook checks the
 address each socket connects to: an address the allowed host name resolves
-to, or one in an allowed range. A library that can only dial on its own
+to, or one in an allowed range. gosnmp takes the same control hook for the
+UDP socket of each SNMP request, which connects to the agent's address
+alone, so answers from any other address are dropped. A library that can only dial on its own
 gets an IP literal that DataLink resolved and checked before.
 
 The allowlist covers mappings, dry runs, one-off reads and browsing alike,
@@ -987,12 +1022,16 @@ which scheme an interface uses, such as `basic_sc`, and DataLink looks up the
 credential by the AID submodel ID, the interface and the scheme name. The
 binding also names the origin the credential is for, as
 `scheme://host[:port]`. Origins are compared without the default ports 80,
-443, 1883 and 4840. If the AID's `base` points elsewhere, DataLink refuses to send
+443, 1883, 4840, 502 and 161 (`snmp`). If the AID's `base` points elsewhere, DataLink refuses to send
 the credential and the plan fails. The check runs on the URL of each request,
 which has the origin of `base` (see [Resolving References](#resolving-references)),
 and HTTP redirects are not followed: Go keeps the `Authorization` header on a
 redirect to another port of the same host. Without the origin, whoever can edit the AID could point the interface at an
 allowlisted host of their own and receive the password.
+
+A binding has a `username` and a `password` for `basic` and OPC UA's user
+name login, or a `key` for a `psk` scheme, such as SNMP's community string;
+not both.
 
 Every secret in the configuration, device credentials as well as broker
 passwords, OIDC client secrets and the admin token, comes from one of:
@@ -1430,12 +1469,13 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/mqtttest` | a minimal MQTT 5 broker for tests |
 | `internal/telemetrytest` | what the instruments and spans recorded, for tests |
 | `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
+| `internal/snmpsim` | a minimal SNMPv1 and SNMPv2c agent for tests, on gosnmp's codec |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API |
 | `internal/dryrun` | one-off reads and dry runs for the admin API |
 
-`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA and AAS reads in one
-package; Modbus and OPC UA have files of their own. The bindings share the
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, SNMP and AAS reads in
+one package; Modbus, OPC UA and SNMP have files of their own. The bindings share the
 pool, its lock and the value conversion, so splitting them into packages
 would mostly move that shared code around.
 
@@ -1458,6 +1498,7 @@ Foundation in the change that first uses it.
 | OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
+| SNMP | `github.com/gosnmp/gosnmp` | BSD-2-Clause | #42 |
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
 | Admin tokens | `github.com/coreos/go-oidc/v3` | Apache-2.0 | 3 |
 | Telemetry | `go.opentelemetry.io/otel` and exporters | Apache-2.0 | 4 |
@@ -1495,7 +1536,7 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   refuses one, and a proxy refuses one write with 401 to see DataLink get a
   new token and send it again. Entra ID, the third provider of the
   examples, needs a tenant and is not tested. The Modbus and OPC UA clients are tested
-  against `internal/modbussim` and `internal/opcuasim`, servers in the test
+  against `internal/modbussim`, `internal/opcuasim` and `internal/snmpsim`, servers in the test
   itself. A restarting or hanging device is a proxy in the test that cuts
   the connection or stops forwarding. They check the acceptance criteria
   of #1, such as values

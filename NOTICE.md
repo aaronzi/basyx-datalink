@@ -95,6 +95,11 @@ demo's simulator. The server uses Google's uuid (BSD-3-Clause):
 * https://github.com/gopcua/opcua
 * https://github.com/google/uuid
 
+GoSNMP (BSD-2-Clause), the SNMP client, whose message codec the test agent
+uses too:
+
+* https://github.com/gosnmp/gosnmp
+
 OpenTelemetry for Go (Apache-2.0) and its Prometheus exporter, and the
 Prometheus Go client libraries (Apache-2.0), for the metrics. The NOTICE
 files of the Prometheus libraries say: "This product includes software

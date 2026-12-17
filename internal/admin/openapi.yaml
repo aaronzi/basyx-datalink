@@ -497,12 +497,13 @@ components:
       properties:
         binding:
           type: string
-          description: http, mqtt, modbus or opcua.
+          description: http, mqtt, modbus, opcua or snmp.
         target:
           type: string
           description: >-
             The URL, the Modbus target (modbus+tcp://host:port/unit/address),
-            the OPC UA endpoint, or the MQTT broker, without credentials.
+            the OPC UA endpoint, the MQTT broker, or the SNMP agent and OID
+            (snmp://host:port/OID), without credentials.
         node:
           type: string
           description: OPC UA only. The node.
@@ -536,7 +537,7 @@ components:
           description: >-
             The device's answer to a refused write, up to 1 KiB: the HTTP
             status and body, the Modbus exception, the OPC UA status code,
-            or the MQTT reason code.
+            the MQTT reason code, or the SNMP error status.
         error:
           type: string
     WriteRequest:
@@ -568,7 +569,9 @@ components:
           type: string
         dataType:
           type: string
-          description: OPC UA only. The node's data type, such as Double.
+          description: >-
+            OPC UA and SNMP only. The node's data type, such as Double, or
+            the type of the SNMP object, such as Integer or OctetString.
         topic:
           type: string
         qos:
