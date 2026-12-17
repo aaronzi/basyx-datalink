@@ -441,7 +441,8 @@ Metrics and traces:
 
 Each device write is logged at info level as a record of what DataLink
 sent to which device: the plan, SinkId, endpoint, target, the value, the
-result, and the ID of the event or the source that caused it. Unlike other
+result, and the event or the source that caused it (`lost events` after
+DataLink missed events). Unlike other
 payloads, the value is logged above debug level; it is cut to 1 KiB, as
 error text is. A log is no tamper-proof audit trail by itself, so an
 installation that needs one ships these records to a store that is.

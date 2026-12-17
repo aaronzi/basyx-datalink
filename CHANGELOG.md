@@ -30,8 +30,8 @@ SPDX-License-Identifier: MIT
   `modbus+tcp://pm-200.local:502` is now `modbus+tcp://pm-200.local`.
   Dashboards and alerts that filter on the old value need the new one.
 * NaN and infinity from a device without a type in the AID show as text in
-  `GET /mappings`, `POST /dry-run` and `POST /read`, instead of an empty
-  answer.
+  `POST /dry-run` and `POST /read`, as they already did in
+  `GET /mappings`, instead of an empty answer.
 
 ## 0.1.0 (2026-12-16)
 
