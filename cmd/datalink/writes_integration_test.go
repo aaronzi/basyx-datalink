@@ -82,6 +82,7 @@ func TestWritesToDevices(t *testing.T) {
 	setBase(aid, "InterfaceMODBUS", "modbus+tcp://"+l.Addr().String()+"/1/")
 	addProperty(aid, "InterfaceMODBUS", "current_l1", map[string]string{"href": "4000?quantity=2", "modv_function": "writeMultipleHoldingRegisters"})
 	setBase(aid, "InterfaceHTTP", srv.URL+"/api/")
+	noSecurity(aid, "InterfaceHTTP")
 	addProperty(aid, "InterfaceHTTP", "voltage_l1", map[string]string{"href": "setpoint", "htv_methodName": "PUT"})
 	setBase(aid, "InterfaceMQTT", "mqtt://"+broker.Addr)
 	addProperty(aid, "InterfaceMQTT", "power_total", map[string]string{"href": "pm200/setpoint", "mqv_controlPacket": "publish"})
@@ -235,6 +236,20 @@ func setBase(aid map[string]any, iface, base string) {
 	for _, e := range child(child(aid["submodelElements"], iface)["value"], "EndpointMetadata")["value"].([]any) {
 		if e := e.(map[string]any); e["idShort"] == "base" {
 			e["value"] = base
+		}
+	}
+}
+
+// noSecurity makes the AID's interface use its scheme nosec_sc, so that
+// DataLink needs no credential for it.
+func noSecurity(aid map[string]any, iface string) {
+	for _, e := range child(child(aid["submodelElements"], iface)["value"], "EndpointMetadata")["value"].([]any) {
+		if e := e.(map[string]any); e["idShort"] == "security" {
+			for _, r := range e["value"].([]any) {
+				keys := r.(map[string]any)["value"].(map[string]any)["keys"].([]any)
+				keys[0].(map[string]any)["value"] = aid["id"]
+				keys[len(keys)-1].(map[string]any)["value"] = "nosec_sc"
+			}
 		}
 	}
 }

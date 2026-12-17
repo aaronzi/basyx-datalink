@@ -77,6 +77,7 @@ func TestFailover(t *testing.T) {
 	aid["id"] = failover + ":aid"
 	aid["submodelElements"] = []any{child(aid["submodelElements"], "InterfaceHTTP")}
 	setBase(aid, "InterfaceHTTP", origin+"/api/")
+	noSecurity(aid, "InterfaceHTTP")
 	addProperty(aid, "InterfaceHTTP", "voltage_l1", map[string]string{"href": "setpoint", "htv_methodName": "PUT"})
 	postJSON(t, st.url, aid)
 	setpoints := failover + ":setpoints"
@@ -86,6 +87,7 @@ func TestFailover(t *testing.T) {
 	postJSON(t, st.url, failoverWriteAIMC(t, write, reference(setpoints, "Setpoint"),
 		reference(failover+":aid", "InterfaceHTTP", "InteractionMetadata", "properties", "setpoint")))
 	writePlan := write + "#0"
+	var ns string // the namespace of DataLink, set below
 	// written sets the setpoint and waits until the device has it.
 	written := func(t *testing.T, value string, within time.Duration) {
 		t.Helper()
@@ -93,7 +95,15 @@ func TestFailover(t *testing.T) {
 		deadline := time.Now().Add(within)
 		for !slices.Contains(device.got(), "PUT /api/setpoint application/json "+value) {
 			if time.Now().After(deadline) {
-				t.Fatalf("the device did not get %s within %s: %q", value, within, device.got())
+				var lines []string
+				for _, pod := range strings.Fields(kubectl(t, nil, "-n", ns, "get", "pods", "-l", "app=datalink", "-o", "jsonpath={.items[*].metadata.name}")) {
+					for _, line := range strings.Split(kubectl(t, nil, "-n", ns, "logs", pod), "\n") {
+						if strings.Contains(line, writePlan) {
+							lines = append(lines, pod+": "+line)
+						}
+					}
+				}
+				t.Fatalf("the device did not get %s within %s: %q; the log of the mapping:\n%s", value, within, device.got(), strings.Join(lines, "\n"))
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
@@ -127,7 +137,7 @@ func TestFailover(t *testing.T) {
 		}
 	}
 
-	ns := fmt.Sprintf("datalink-failover-%d", time.Now().UnixNano())
+	ns = fmt.Sprintf("datalink-failover-%d", time.Now().UnixNano())
 	kubectl(t, nil, "create", "namespace", ns)
 	t.Cleanup(func() { _ = exec.Command("kubectl", "delete", "namespace", ns, "--wait=false").Run() })
 	kubectl(t, strings.NewReader(fmt.Sprintf(failoverManifests, ns, ip, image, gateway, origin, failover+":aid", setpoints)), "apply", "-f", "-")
