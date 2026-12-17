@@ -54,6 +54,8 @@ func TestReadSNMP(t *testing.T) {
 	agent.Set("1.3.6.1.4.1.1.2.0", gosnmp.OctetString, []byte("21.5"), false)
 	agent.Set("1.3.6.1.4.1.1.3.0", gosnmp.OctetString, []byte{0xff, 0x00}, false)
 	agent.Set("1.3.6.1.4.1.1.4.0", gosnmp.Counter64, uint64(1)<<60, false)
+	agent.Set("1.3.6.1.4.1.1.5.0", gosnmp.OctetString, []byte(" 21.5\x00\x00"), false)
+	agent.Set("1.3.6.1.4.1.1.6.0", gosnmp.OctetString, []byte("switch\x00"), false)
 	agent.Set("1.3.6.1.2.1.4.20.1.1.10", gosnmp.IPAddress, "10.0.0.7", false)
 	pool := snmpPool(t, agent.Addr)
 	cases := []struct {
@@ -65,6 +67,8 @@ func TestReadSNMP(t *testing.T) {
 		{"1.3.6.1.4.1.1.1.0", "number", "1", "", -21.0},
 		{"1.3.6.1.4.1.1.1.0", "", "2c", "psk_sc", -21.0},
 		{"1.3.6.1.4.1.1.2.0", "number", "2c", "", 21.5},
+		{"1.3.6.1.4.1.1.5.0", "number", "2c", "", 21.5},
+		{"1.3.6.1.4.1.1.6.0", "string", "2c", "", "switch"},
 		{"1.3.6.1.2.1.4.20.1.1.10", "string", "2c", "", "10.0.0.7"},
 		{"1.3.6.1.4.1.1.3.0", "string", "2c", "", "is not text"},
 		{"1.3.6.1.4.1.1.4.0", "integer", "2c", "", "outside the integers"},

@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -88,11 +89,11 @@ func (p *Pool) snmpRequest(ctx context.Context, d *aid.Property, community strin
 	return v, nil
 }
 
-// snmpBreaker keys the circuit breaker by agent and community: an agent
-// drops the requests of a wrong community without an answer, which must not
-// stop those of another.
+// snmpBreaker keys the circuit breaker by agent, version and community: an
+// agent drops the requests of a version or community it does not take
+// without an answer, which must not stop the others.
 func snmpBreaker(d *aid.Property) string {
-	return "snmp " + d.SNMP.Host + "\x00" + d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + d.SNMP.Community
+	return "snmp " + d.SNMP.Host + "\x00" + d.SNMP.Version + "\x00" + d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + d.SNMP.Community
 }
 
 func (p *Pool) fetchSNMP(ctx context.Context, d *aid.Property) (gosnmp.SnmpPDU, error) {
@@ -134,7 +135,8 @@ func snmpValue(d *aid.Property, v gosnmp.SnmpPDU) (any, error) {
 		if !utf8.Valid(b) {
 			return nil, fmt.Errorf("%s: an OCTET STRING of %d bytes that is not text", d.Href, len(b))
 		}
-		x = string(b)
+		// Padded as text/plain is, or ended by NULs as Modbus strings are.
+		x = strings.TrimSpace(strings.TrimRight(string(b), "\x00"))
 	case gosnmp.IPAddress, gosnmp.ObjectIdentifier:
 		s, ok := v.Value.(string)
 		if !ok {

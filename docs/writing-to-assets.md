@@ -322,7 +322,8 @@ status of the agent, such as `notWritable`, `noAccess`, `wrongType`,
 An agent drops a request with a community it does not know, so a wrong
 community shows as a failure without an answer, not as a refusal. SNMPv1
 and v2c send the community in clear text, so anyone on the network path
-can read it and change a write.
+can read it and change a write; DataLink logs a warning when an SNMP write
+plan starts.
 
 Actions: AID 1.2 defines nothing inside `actions`, so an action as a sink
 gives an invalid mapping. When an AID version defines them, an action

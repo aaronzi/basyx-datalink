@@ -59,7 +59,7 @@ type Request struct {
 	QoS         byte     `json:"qos,omitempty"`
 	Retain      bool     `json:"retain,omitempty"`
 	// Payload is the HTTP body or MQTT payload, or the value of an OPC UA
-	// write.
+	// write or SNMP SET.
 	Payload string `json:"payload,omitempty"`
 
 	body    []byte
