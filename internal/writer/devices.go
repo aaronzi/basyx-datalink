@@ -417,8 +417,9 @@ func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value an
 	switch out.Result {
 	case endpoint.Written, endpoint.Sent:
 		st.last, st.failing, st.written = Canonical(value), time.Time{}, &Timed{value, now}
-	case endpoint.Refused:
-		// Sent again only for another value: most refusals are for good.
+	case endpoint.Refused, Unknown:
+		// Sent again only for another value: most refusals are for good,
+		// and a write that may have arrived must not be repeated.
 		st.last = Canonical(value)
 	default:
 		st.last = ""

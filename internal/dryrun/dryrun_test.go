@@ -66,6 +66,9 @@ type fakeSources struct {
 	values map[string]any
 	errs   map[string]error
 	read   []plan.Source
+	// prepare gives the request for a device sink's value, if set.
+	prepare func(*aid.Property, any) *endpoint.Request
+	t       *testing.T
 }
 
 func (f *fakeSources) Read(_ context.Context, src plan.Source) (any, error) {
@@ -75,8 +78,19 @@ func (f *fakeSources) Read(_ context.Context, src plan.Source) (any, error) {
 	return f.values[src.ID], f.errs[src.ID]
 }
 
-func (f *fakeSources) Prepare(context.Context, *aid.Property, any) (*endpoint.Request, error) {
-	return nil, errors.New("not written in this test")
+func (f *fakeSources) Prepare(_ context.Context, d *aid.Property, v any) (*endpoint.Request, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.prepare == nil {
+		return nil, errors.New("not written in this test")
+	}
+	return f.prepare(d, v), nil
+}
+
+// Send is not part of Sources; a dry run that found it and wrote would fail.
+func (f *fakeSources) Send(context.Context, *aid.Property, *endpoint.Request) endpoint.Outcome {
+	f.t.Error("a dry run wrote to a device")
+	return endpoint.Outcome{}
 }
 
 func (f *fakeSources) Subscribe(_ context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
@@ -92,13 +106,23 @@ func (f *fakeSources) Subscribe(_ context.Context, src plan.Source, deliver func
 
 func demo(t *testing.T, sources *fakeSources) (Tester, []types.ISubmodelElement) {
 	t.Helper()
+	return demoWith(t, sources, nil)
+}
+
+// demoWith is demo with the JSON of the environment changed first.
+func demoWith(t *testing.T, sources *fakeSources, change func(env map[string]any)) (Tester, []types.ISubmodelElement) {
+	t.Helper()
+	sources.t = t
 	b, err := os.ReadFile("../../testdata/pm-200.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var j any
+	var j map[string]any
 	if err := json.Unmarshal(b, &j); err != nil {
 		t.Fatal(err)
+	}
+	if change != nil {
+		change(j)
 	}
 	env, err := jsonization.EnvironmentFromJsonable(j)
 	if err != nil {
@@ -263,6 +287,45 @@ func TestRead(t *testing.T) {
 		t.Errorf("no AID: %v", err)
 	}
 	if len(sources.read) != 1 {
+		t.Errorf("read %+v", sources.read)
+	}
+}
+
+func TestDryRunDeviceSink(t *testing.T) {
+	sources := &fakeSources{prepare: func(d *aid.Property, v any) *endpoint.Request {
+		return &endpoint.Request{Binding: d.Binding, Target: d.Href, Node: d.OPCUA.NodeID, DataType: "Double", Payload: fmt.Sprint(v)}
+	}}
+	// The OPC UA mapping turned around: the AAS's Temperature to the device.
+	tester, mappings := demoWith(t, sources, func(env map[string]any) {
+		m := env["submodels"].([]any)[1].(map[string]any)["submodelElements"].([]any)[0].(map[string]any)["value"].([]any)[3].(map[string]any)
+		parts := map[string]map[string]any{}
+		for _, e := range m["value"].([]any) {
+			parts[e.(map[string]any)["idShort"].(string)] = e.(map[string]any)
+		}
+		m["value"] = []any{parts["Sources"], parts["Sinks"]}
+		parts["Sinks"]["value"] = parts["Sinks"]["value"].([]any)[:1]
+		ref := func(list string, name string) map[string]any {
+			for _, e := range parts[list]["value"].([]any)[0].(map[string]any)["value"].([]any) {
+				if e.(map[string]any)["idShort"] == name {
+					return e.(map[string]any)
+				}
+			}
+			t.Fatalf("no %s in %s", name, list)
+			return nil
+		}
+		src, sink := ref("Sources", "Source"), ref("Sinks", "Sink")
+		src["value"], sink["value"] = sink["value"], src["value"]
+	})
+	tester.Options.Writes = []plan.WriteAllow{{AID: "urn:studio:test:sm:asset-interfaces:aid", Interface: "InterfaceOPCUA",
+		Origin: "opc.tcp://pm-200.local:4840", From: []string{"urn:studio:test:sm:asset-interfaces:operational-data"}}}
+	tester.Options.Events = true
+	res := tester.DryRun(context.Background(), mappings[3], map[string]any{"temperature": 42.5})
+	sink := values(res.Sinks)["temperature"]
+	if len(res.Findings) > 0 || res.Error != "" || sink.Value != 42.5 || sink.Request == nil ||
+		sink.Request.Payload != "42.5" || sink.Request.Node != "ns=2;s=Device.Temperature" {
+		t.Fatalf("%+v %+v", res, sink.Request)
+	}
+	if len(sources.read) != 0 {
 		t.Errorf("read %+v", sources.read)
 	}
 }

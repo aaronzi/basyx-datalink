@@ -371,6 +371,7 @@ func (r *Runner) run(ctx context.Context) {
 	}
 	reads := map[string]update{} // since the evaluation before, for its span
 	seen := map[string]bool{}    // sources that delivered a value since the start
+	owed := false                // a change waits for a source without a value
 	for {
 		select {
 		case <-ctx.Done():
@@ -393,6 +394,7 @@ func (r *Runner) run(ctx context.Context) {
 			if writes && u.err == nil && u.value != nil {
 				if err := r.loopCheck(u); err != nil {
 					loop = err
+					seen[u.source] = true
 					reads[u.source] = u
 					continue
 				}
@@ -430,13 +432,13 @@ func (r *Runner) run(ctx context.Context) {
 				r.devices.MarkLoop(&r.plan, loop)
 				setState("failing", "error", short(loop))
 				continue
-			case len(changed) == 0 && len(first) == 0:
+			case len(changed) == 0 && len(first) == 0 && !owed:
 				// Nothing new, such as an event for another element.
 				if !degraded(stale, setState) && state != "failing" {
 					setState("running")
 				}
 				continue
-			case len(changed) == 0:
+			case len(changed) == 0 && !owed:
 				silent = true
 			case len(first) > 0:
 				// First values that come with a change are taken silently
@@ -486,6 +488,8 @@ func (r *Runner) run(ctx context.Context) {
 			r.log.Debug("waiting for sources", "error", short(err))
 			degraded(stale, setState)
 			outcome, result = resultWaiting, "waiting"
+			// The change is written once the missing source has a value.
+			owed = writes && !silent
 		case err != nil:
 			setState("failing", "error", short(err))
 			outcome, result = resultError, "error"
@@ -495,6 +499,7 @@ func (r *Runner) run(ctx context.Context) {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
+			owed = false
 			if !degraded(stale, setState) {
 				setState("running")
 			}

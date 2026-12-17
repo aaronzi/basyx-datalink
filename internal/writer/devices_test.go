@@ -327,3 +327,17 @@ func TestDevicesOrderedRetryCutShort(t *testing.T) {
 		t.Errorf("a shows pending %v, but nothing will write it", st.Pending.Value)
 	}
 }
+
+// After a POST with an unknown outcome, the same value is not sent again.
+func TestDevicesUnknownNotRepeated(t *testing.T) {
+	unclear := endpoint.Outcome{Result: endpoint.Failed, Err: errors.New("timeout"), Reached: true}
+	f := &fakeDevice{outcomes: map[string][]endpoint.Outcome{"http://device.local/a": {unclear}}}
+	w := newDevices(f)
+	p := writePlan(false, "a")
+	p.Sinks[0].Device.Method = "POST"
+	w.Prime(p, map[string]any{"a": 0.0})
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	settle(t, f, "http://device.local/a=1")
+	_ = w.Write(context.Background(), p, map[string]any{"a": 1.0})
+	settle(t, f, "http://device.local/a=1")
+}
