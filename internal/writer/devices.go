@@ -557,7 +557,21 @@ func (w *Devices) Status(p *plan.Plan) map[string]DeviceStatus {
 			t := endpoint.TargetOf(sink.Device)
 			st = DeviceStatus{Binding: t.Binding, Target: t.Target, Node: t.Node, Topic: t.Topic}
 		}
+		// JSON has no NaN or infinity, which a device source can deliver;
+		// one of them would fail the whole answer.
+		st.Last, st.Pending = encodable(st.Last), encodable(st.Pending)
 		out[sink.ID] = st
 	}
 	return out
+}
+
+// encodable gives the value as JSON can encode it: as text if it can not.
+func encodable(v *Timed) *Timed {
+	if v == nil {
+		return nil
+	}
+	if _, err := json.Marshal(v.Value); err != nil {
+		return &Timed{fmt.Sprint(v.Value), v.At}
+	}
+	return v
 }

@@ -7,6 +7,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -54,5 +55,31 @@ func TestWritePlanOwedCause(t *testing.T) {
 	defer devices.mu.Unlock()
 	if devices.get("out") != 12.0 || len(devices.causes) == 0 || devices.causes[len(devices.causes)-1] != "event e1" {
 		t.Errorf("wrote %v, causes %q", devices.get("out"), devices.causes)
+	}
+}
+
+// While a change waits, the cause holds one entry per source, and a change
+// found by a start read names its source.
+func TestWritePlanCausesPerSource(t *testing.T) {
+	dev := &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}
+	p := plan.Plan{ID: "aimc#0", Fingerprint: "fp",
+		Script:  compile(t, `function aimc_main(s) return { out = s.a + s.d } end`),
+		Sources: []plan.Source{{ID: "a", Submodel: "sa", Path: "A"}, {ID: "d", Device: dev}},
+		Sinks:   []plan.Sink{{ID: "out", Device: dev}}}
+	devices := &fakeDevices{fakeSinks: newSinks()}
+	r := start(context.Background(), p, &fakeSources{}, newSinks(), devices, nil, quiet)
+	t.Cleanup(r.Stop)
+	push := pushTo(r)
+	push(update{source: "a", value: 1.0, cause: "start"}, update{source: "d", value: 10.0})
+	push(update{source: "d", err: errors.New("device down")})
+	for i := range 5 {
+		push(update{source: "a", value: float64(i + 2), cause: fmt.Sprintf("e%d", i)})
+	}
+	push(update{source: "d", value: 10.0})
+	push(update{source: "a", value: 9.0, cause: "start"})
+	devices.mu.Lock()
+	defer devices.mu.Unlock()
+	if got := devices.causes; len(got) != 2 || got[0] != "event e4" || got[1] != "source a" {
+		t.Errorf("causes %q", got)
 	}
 }

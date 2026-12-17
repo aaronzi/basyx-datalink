@@ -393,11 +393,11 @@ func (r *Runner) run(ctx context.Context) {
 			setState("running")
 		}
 	}
-	reads := map[string]update{}  // since the evaluation before, for its span
-	seen := map[string]bool{}     // sources that delivered a value since the start
-	owed := false                 // a change waits for a source without a value
-	var owedBefore map[string]any // while owed, the values before the change, for priming
-	var owedCauses []string       // while owed, the causes of the change
+	reads := map[string]update{}      // since the evaluation before, for its span
+	seen := map[string]bool{}         // sources that delivered a value since the start
+	owed := false                     // a change waits for a source without a value
+	var owedBefore map[string]any     // while owed, the values before the change, for priming
+	owedCauses := map[string]string{} // while owed, the cause of the change by source
 	for {
 		select {
 		case <-ctx.Done():
@@ -408,9 +408,9 @@ func (r *Runner) run(ctx context.Context) {
 		// Values that arrived meanwhile fold into one evaluation.
 		var changed, first []string
 		var loop error
-		newLoop := false // a source that was no loop is one now
-		var causes []string
-		var before map[string]any // the values before this batch, for priming
+		newLoop := false              // a source that was no loop is one now
+		causes := map[string]string{} // the cause of each changed source
+		var before map[string]any     // the values before this batch, for priming
 		if writes {
 			before = maps.Clone(values)
 		}
@@ -441,10 +441,10 @@ func (r *Runner) run(ctx context.Context) {
 				case u.value != nil && (!had || writer.Canonical(old) != writer.Canonical(u.value)):
 					changed = append(changed, u.source)
 					// The cause of a write is what changed a source.
-					if u.cause == "" {
-						causes = append(causes, "source "+u.source)
-					} else if u.cause != "start" {
-						causes = append(causes, "event "+u.cause)
+					if u.cause == "" || u.cause == "start" {
+						causes[u.source] = "source " + u.source
+					} else {
+						causes[u.source] = "event " + u.cause
 					}
 				}
 				seen[u.source] = true
@@ -463,7 +463,7 @@ func (r *Runner) run(ctx context.Context) {
 				}
 			}
 			owed = true
-			owedCauses = append(owedCauses, causes...)
+			maps.Copy(owedCauses, causes)
 		}
 		// primeFirst takes the batch's first values silently, with the values
 		// from before the batch, so that a change or a loop in the same
@@ -529,9 +529,10 @@ func (r *Runner) run(ctx context.Context) {
 			case silent:
 				err = r.prime(evalCtx, fresh)
 			case writes:
-				all := append(slices.Clone(owedCauses), causes...)
-				slices.Sort(all)
-				err = r.evaluate(writer.WithCause(evalCtx, strings.Join(slices.Compact(all), ", ")), fresh)
+				all := maps.Clone(owedCauses)
+				maps.Copy(all, causes)
+				cause := strings.Join(slices.Compact(slices.Sorted(maps.Values(all))), ", ")
+				err = r.evaluate(writer.WithCause(evalCtx, cause), fresh)
 			default:
 				err = r.evaluate(evalCtx, fresh)
 			}
@@ -566,7 +567,8 @@ func (r *Runner) run(ctx context.Context) {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
-			owed, owedBefore, owedCauses, evalErr = false, nil, nil, ""
+			owed, owedBefore, evalErr = false, nil, ""
+			clear(owedCauses)
 			settle()
 		}
 		if len(fresh) > 0 {

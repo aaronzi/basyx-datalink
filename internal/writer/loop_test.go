@@ -6,9 +6,11 @@ package writer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -37,5 +39,17 @@ func TestDevicesLoopKeepsRefusal(t *testing.T) {
 	_, _, err := w.Failure(p)
 	if !strings.Contains(err.Error(), "refused") {
 		t.Errorf("the refusal is lost: %v", err)
+	}
+}
+
+// A NaN that a device source delivers keeps the status encodable.
+func TestDevicesStatusNaN(t *testing.T) {
+	p := &plan.Plan{ID: "aimc#0", Fingerprint: "fp", Sinks: []plan.Sink{{ID: "a", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/a", Method: "PUT", Type: "number"}}}}
+	w := NewDevices(&fakeDevice{}, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err := w.Write(context.Background(), p, map[string]any{"a": math.NaN()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := json.Marshal(w.Status(p)); err != nil {
+		t.Error(err)
 	}
 }
