@@ -73,7 +73,7 @@ func TestWritePlanLoopValueStaysOut(t *testing.T) {
 func feeder(node, submodel, path string) plan.Plan {
 	return plan.Plan{
 		ID: "aimc#9", Fingerprint: "fp9",
-		Sources: []plan.Source{{ID: "in", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/in"}, Node: node}},
+		Sources: []plan.Source{{ID: "in", Device: &aid.Property{Binding: aid.BindingHTTP, Href: node}, Node: node}},
 		Sinks:   []plan.Sink{{ID: "in", Submodel: submodel, Path: path}},
 	}
 }
