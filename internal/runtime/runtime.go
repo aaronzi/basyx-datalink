@@ -233,7 +233,7 @@ func start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, de
 }
 
 // The backoff of failed AAS reads of write plans; tests shorten it.
-var retryMin, retryMax = time.Second, 30 * time.Second
+var retryFirst, retryLongest = time.Second, 30 * time.Second
 
 // trigger reads the plan's AAS sources in the submodel, after the read
 // running now if there is one.
@@ -286,7 +286,7 @@ func (r *Runner) readAAS(ctx context.Context) {
 			maps.Copy(r.failed, failed)
 		default:
 			r.failed = failed
-			r.retry = min(retryMax, max(retryMin, 2*r.retry))
+			r.retry = min(retryLongest, max(retryFirst, 2*r.retry))
 			time.AfterFunc(r.retry, func() {
 				r.mu.Lock()
 				again := r.failed

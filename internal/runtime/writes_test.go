@@ -187,8 +187,8 @@ func TestWritePlanOneRetry(t *testing.T) {
 		Sources: []plan.Source{{ID: "out", Submodel: "sm", Path: "Setpoint"}},
 		Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}},
 	}
-	defer func(lo, hi time.Duration) { retryMin, retryMax = lo, hi }(retryMin, retryMax)
-	retryMin, retryMax = 10*time.Millisecond, 50*time.Millisecond
+	defer func(lo, hi time.Duration) { retryFirst, retryLongest = lo, hi }(retryFirst, retryLongest)
+	retryFirst, retryLongest = 10*time.Millisecond, 50*time.Millisecond
 	sources := &fakeSources{err: errors.New("forbidden")}
 	s := NewSupervisor(sources, newSinks(), quiet)
 	s.Devices = &fakeDevices{fakeSinks: newSinks()}
