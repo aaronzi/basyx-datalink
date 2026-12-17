@@ -369,9 +369,10 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		r.mu.Unlock()
 	}
-	reads := map[string]update{} // since the evaluation before, for its span
-	seen := map[string]bool{}    // sources that delivered a value since the start
-	owed := false                // a change waits for a source without a value
+	reads := map[string]update{}  // since the evaluation before, for its span
+	seen := map[string]bool{}     // sources that delivered a value since the start
+	owed := false                 // a change waits for a source without a value
+	var owedBefore map[string]any // while owed, the values before the change, for priming
 	for {
 		select {
 		case <-ctx.Done():
@@ -425,6 +426,16 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		r.latest = map[string]update{}
 		r.mu.Unlock()
+		// owe keeps a change for the next batch.
+		owe := func() {
+			if !owed {
+				owedBefore = maps.Clone(before)
+				for _, id := range first {
+					owedBefore[id] = values[id]
+				}
+			}
+			owed = true
+		}
 		// primeFirst takes the batch's first values silently, with the values
 		// from before the batch, so that a change or a loop in the same
 		// batch does not send them.
@@ -432,7 +443,14 @@ func (r *Runner) run(ctx context.Context) {
 			if len(first) == 0 {
 				return
 			}
-			primed := before
+			primed := maps.Clone(before)
+			if owed {
+				// Primed with the owed change, the change would not be sent.
+				for _, id := range first {
+					owedBefore[id] = values[id]
+				}
+				primed = maps.Clone(owedBefore)
+			}
 			for _, id := range first {
 				primed[id] = values[id]
 			}
@@ -448,8 +466,10 @@ func (r *Runner) run(ctx context.Context) {
 			switch {
 			case loop != nil:
 				// The other sources' changes are written with the next batch.
+				if len(changed) > 0 {
+					owe()
+				}
 				primeFirst()
-				owed = owed || len(changed) > 0
 				r.devices.MarkLoop(&r.plan, loop)
 				setState("failing", "error", short(loop))
 				continue
@@ -499,7 +519,9 @@ func (r *Runner) run(ctx context.Context) {
 			degraded(stale, setState)
 			outcome, result = resultWaiting, "waiting"
 			// The change is written once the missing source has a value.
-			owed = writes && !silent
+			if writes && !silent {
+				owe()
+			}
 		case err != nil:
 			setState("failing", "error", short(err))
 			outcome, result = resultError, "error"
@@ -509,7 +531,7 @@ func (r *Runner) run(ctx context.Context) {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
-			owed = false
+			owed, owedBefore = false, nil
 			if !degraded(stale, setState) {
 				setState("running")
 			}

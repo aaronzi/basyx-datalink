@@ -176,3 +176,35 @@ func (s *recordingSender) Send(_ context.Context, d *aid.Property, r *endpoint.R
 	s.sent = append(s.sent, d.Href+"="+r.Payload)
 	return endpoint.Outcome{Result: endpoint.Written, Reached: true}
 }
+
+// A change made before another source's first value is written once that
+// value comes, with the device writer that skips unchanged values.
+func TestWritePlanChangeBeforeFirstValue(t *testing.T) {
+	dev := &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp",
+		Script:  compile(t, `function aimc_main(s) return { out = s.a + s.d } end`),
+		Sources: []plan.Source{{ID: "a", Submodel: "sa", Path: "A"}, {ID: "d", Device: dev}},
+		Sinks:   []plan.Sink{{ID: "out", Device: dev}},
+	}
+	sender := &recordingSender{}
+	r := start(context.Background(), p, &fakeSources{}, newSinks(), writer.NewDevices(sender, 1000, quiet), nil, quiet)
+	defer r.Stop()
+	push := func(u update) {
+		r.mu.Lock()
+		u.at = time.Now()
+		r.latest[u.source] = u
+		r.mu.Unlock()
+		r.wake <- struct{}{}
+		time.Sleep(50 * time.Millisecond)
+	}
+	push(update{source: "a", value: 1.0, cause: "start"})
+	push(update{source: "a", value: 2.0, cause: "e1"}) // the operator's change, d has no value yet
+	push(update{source: "d", value: 10.0})
+	time.Sleep(100 * time.Millisecond)
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	if !slices.Equal(sender.sent, []string{"http://device.local/x=12"}) {
+		t.Errorf("sent %q", sender.sent)
+	}
+}

@@ -775,14 +775,7 @@ func registries(t *testing.T, provider idp) {
 	t.Cleanup(device.Close)
 	ctx := context.Background()
 	server := client.Server{HTTPClient: aasClient, BaseURL: url}
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		// BaSyx Go imports the demo after it answers.
-		if _, err := submodelrepository.GetSubmodelByID(ctx, server, aidID, nil); err == nil {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatal(err)
-		}
-	}
+	waitForDemo(t, server)
 	aid := getJSON(t, aasClient, url, aidID)
 	b, err := json.Marshal(aid)
 	if err != nil {
@@ -1233,6 +1226,19 @@ func submodelURL(base, id string) string {
 	return base + "/submodels/" + base64.RawURLEncoding.EncodeToString([]byte(id))
 }
 
+// waitForDemo waits until BaSyx Go, which imports the demo after it
+// answers, has the AID.
+func waitForDemo(t *testing.T, server client.Server) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if _, err := submodelrepository.GetSubmodelByID(context.Background(), server, aidID, nil); err == nil {
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func getJSON(t *testing.T, c *http.Client, base, id string) map[string]any {
 	t.Helper()
 	resp, err := c.Get(submodelURL(base, id) + "?extent=withBlobValue")
@@ -1240,6 +1246,9 @@ func getJSON(t *testing.T, c *http.Client, base, id string) map[string]any {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: %s", id, resp.Status)
+	}
 	var sm map[string]any
 	if err := json.NewDecoder(resp.Body).Decode(&sm); err != nil {
 		t.Fatal(err)
