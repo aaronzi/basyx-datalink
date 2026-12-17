@@ -68,6 +68,10 @@ func TestWriteModbus(t *testing.T) {
 	if on, _ := s.Coil(5); !on {
 		t.Error("coil 5 is off")
 	}
+	number := sink(aid.Modbus{Function: aid.WriteSingleCoil, Address: 5, Quantity: 1}, "integer")
+	if _, err := pool.Prepare(context.Background(), number, 1.0); err == nil || !strings.Contains(err.Error(), "a coil takes a boolean") {
+		t.Errorf("integer to a coil: %v", err)
+	}
 
 	// A value that does not fit is refused before anything is sent.
 	before := s.Requests()
@@ -225,7 +229,17 @@ func TestWriteHTTP(t *testing.T) {
 		t.Errorf("429: %+v", o)
 	}
 	srv.Close()
+	// Else a kept-alive connection may take the request before it fails.
+	pool.http.CloseIdleConnections()
 	if _, o := write(t, pool, d, 1.0); o.Result != Failed || o.Reached {
 		t.Errorf("closed: %+v", o)
+	}
+}
+
+func TestGoodStatus(t *testing.T) {
+	for code, want := range map[ua.StatusCode]bool{ua.StatusOK: true, 0x00300000: true, ua.StatusUncertain: false, ua.StatusBadTypeMismatch: false} {
+		if goodStatus(code) != want {
+			t.Errorf("%v: %v", code, !want)
+		}
 	}
 }

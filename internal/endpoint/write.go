@@ -277,8 +277,8 @@ func (r *Request) modbus(m *aid.Modbus, v any) error {
 	pdu := binary.BigEndian.AppendUint16([]byte{m.Function}, m.Address)
 	if m.Bits() {
 		on, ok := v.(bool)
-		if !ok || m.Quantity != 1 {
-			return fmt.Errorf("%s can not be written to %d coils", describe(v), m.Quantity)
+		if !ok {
+			return fmt.Errorf("a coil takes a boolean, not %s", describe(v))
 		}
 		r.Coils = []bool{on}
 		if m.Function == aid.WriteSingleCoil {
@@ -341,9 +341,6 @@ func encodeModbus(m *aid.Modbus, v any) ([]uint16, error) {
 	b := make([]byte, 0, size)
 	switch typ {
 	case "":
-		if m.Quantity != 1 {
-			return nil, fmt.Errorf("a value can not be written to %d raw registers", m.Quantity)
-		}
 		f, err := integral(0, math.MaxUint16)
 		if err != nil {
 			return nil, err
@@ -500,7 +497,7 @@ func (p *Pool) opcuaRequest(ctx context.Context, d *aid.Property, r *Request, v 
 			code = got.(*ua.DataValue).Status
 		}
 		switch {
-		case err == nil && code == ua.StatusOK:
+		case err == nil && goodStatus(code):
 		case (err == nil || errors.As(err, &code)) && (refusal(code) || code == ua.StatusBadNodeIDUnknown):
 			return fmt.Errorf("%s: reading the data type: %w", d.Href, code)
 		case err != nil:
@@ -617,7 +614,7 @@ func (p *Pool) sendOPCUA(ctx context.Context, d *aid.Property, r *Request) Outco
 		return failed(fmt.Errorf("%s: %w", d.Href, err), reached)
 	}
 	switch status := got.(ua.StatusCode); {
-	case status == ua.StatusOK:
+	case goodStatus(status):
 		return Outcome{Result: Written, Reached: true}
 	case refusal(status):
 		return refused(status.Error(), fmt.Errorf("%s: %w", d.Href, status))
@@ -626,6 +623,9 @@ func (p *Pool) sendOPCUA(ctx context.Context, d *aid.Property, r *Request) Outco
 		return failed(fmt.Errorf("%s: %w", d.Href, status), true)
 	}
 }
+
+// goodStatus tells an OPC UA status code of severity Good, such as Good_Clamped.
+func goodStatus(code ua.StatusCode) bool { return code&0xC0000000 == 0 }
 
 // refusal tells the OPC UA status codes that refuse the write for good.
 func refusal(code ua.StatusCode) bool {
