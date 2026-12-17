@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -145,7 +146,6 @@ func TestFailover(t *testing.T) {
 
 	set(t, "a")
 	arrived(t, "a", time.Minute)
-	written(t, "1", time.Minute)
 	// owners gives the AIMC plans each replica runs now, from its log.
 	owners := func(t *testing.T) map[string][]string {
 		t.Helper()
@@ -173,6 +173,15 @@ func TestFailover(t *testing.T) {
 	if running := owners(t); len(running) != 2 {
 		t.Fatalf("the AIMCs run on %d replicas, want both", len(running))
 	}
+	// The mapping that writes to the device takes its first values
+	// silently, so the setpoint changes only after that.
+	for deadline := time.Now().Add(time.Minute); !slices.ContainsFunc(slices.Collect(maps.Values(owners(t))), func(plans []string) bool { return slices.Contains(plans, writePlan) }); time.Sleep(time.Second) {
+		if time.Now().After(deadline) {
+			t.Fatal("no replica runs the mapping that writes to the device")
+		}
+	}
+	time.Sleep(3 * time.Second)
+	written(t, "1", time.Minute)
 	leases := func(t *testing.T) []string {
 		t.Helper()
 		return strings.Fields(kubectl(t, nil, "-n", ns, "get", "leases", "-l", "basyx.eclipse.org/datalink=datalink", "-o", "jsonpath={.items[*].metadata.name}"))
