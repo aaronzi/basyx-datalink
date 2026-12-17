@@ -213,7 +213,10 @@ another reads B and writes A. The rules:
   from its own writes to the AAS: the AAS writer, which keeps the last
   value written to each sink, can also look it up by element. If a write
   plan reads a value that equals the last value this replica wrote to that
-  element, the change came from DataLink. The plan leaves that value out,
+  element, the change came from DataLink. This also stops a chain without
+  a cycle, such as one AIMC that writes a sensor's value to the AAS and
+  another that passes it on to a fan; that mapping reads the sensor's
+  property definition instead. The plan leaves that value out,
   so the other sources' changes are still written, and is `failing` with
   an error that names the element and the plan that wrote it until no
   source's last value is such a loop. This covers loops through the AAS
@@ -458,8 +461,7 @@ open question of #1.
 ## Testing
 
 * Plan tests with submodels from files: each binding's writing and
-  non-writing forms, the type and `const` rules, nested properties,
-  `actions`, mixed sinks, two sinks of one property with and without
+  non-writing forms, the `const` rule, mixed sinks, two sinks of one property with and without
   `orderRelevant`, device-to-device mappings, a missing or
   non-matching `devices.writes.allow` entry (`origin`, `properties`,
   `from`), `events.source: none` with and without AAS sources, and the
@@ -471,13 +473,15 @@ open question of #1.
   and then decoding with the existing decoder gives the value back; OPC
   UA conversions to each data type with their ranges; `min_max` and
   `enum`.
-* Runner and writer tests with fake endpoints and a fake clock: an event
+* Runner and writer tests with fake endpoints, in real time: an event
   causes one read and at most one more after it, unchanged values and
   unchanged polls cause no write, first values evaluate silently, ordered
   sequences with a refusal in the middle, coalescing, the
   rate limit, retries of idempotent writes, no retry of POST after an
   unclear failure, no retry of a refused write, the ownership check, and
-  the runtime loop guard with two AIMCs.
+  the runtime loop guard, with a fake lookup of DataLink's AAS writes.
+  The type rule and nested properties have no plan tests of their own,
+  and `actions` none since DataLink does not run them.
 * The simulators learn writes: `internal/modbussim` functions 05, 06, 15
   and 16 with configurable exceptions, `internal/opcuasim` writable and
   non-writable nodes, `internal/mqtttest` records publishes and can refuse

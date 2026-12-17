@@ -294,14 +294,15 @@ func (r *Runner) readAAS(ctx context.Context) {
 			r.failed = failed
 			r.retry = min(retryLongest, max(retryFirst, 2*r.retry))
 			time.AfterFunc(r.retry, func() {
+				// Under one lock, so that a read ending meanwhile sees the
+				// retry as dirty and keeps the backoff.
 				r.mu.Lock()
-				again := r.failed
+				defer r.mu.Unlock()
+				maps.Copy(r.dirty, r.failed)
 				r.failed = nil
-				r.mu.Unlock()
-				for sm, cause := range again {
-					if ctx.Err() == nil {
-						r.trigger(ctx, sm, cause)
-					}
+				if !r.reading && len(r.dirty) > 0 && ctx.Err() == nil {
+					r.reading = true
+					go r.readAAS(ctx)
 				}
 			})
 		}
@@ -674,7 +675,7 @@ func (r *Runner) loopCheck(u update) error {
 			continue
 		}
 		if planID, ok := r.wrote(src.Submodel, src.Path, u.value); ok {
-			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s, a loop; this value is not written to the device",
+			return fmt.Errorf("source %q: the value of %s %s came from DataLink's write of plan %s; DataLink does not pass its own AAS writes on to a device",
 				src.ID, src.Submodel, src.Path, planID)
 		}
 	}
