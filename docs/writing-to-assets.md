@@ -203,26 +203,28 @@ another reads B and writes A. The rules:
   contains a write plan. The nodes are AAS elements and AID property
   definitions, and each mapping links each of its sources to each of its
   sinks, whatever the transformation does with them. A Modbus register or
-  coil and an OPC UA node are one node by their address on the device, also
-  when two property definitions read and write them, so a mapping that
-  reads and writes the same register is a cycle. All plans of an AIMC are
-  compiled together and run on one replica, so the check does not depend
-  on other AIMCs.
+  coil and an OPC UA node are one node by their address on the device,
+  also when two property definitions read and write them, so a mapping
+  that reads and writes the same register is a cycle. A write to an AAS
+  element also reaches the collections and lists above it, which a source
+  may read whole. All plans of an AIMC are compiled together and run on
+  one replica, so the check does not depend on other AIMCs.
 * At run time, DataLink never writes a value to a device that it derived
   from its own writes to the AAS: the AAS writer, which keeps the last
   value written to each sink, can also look it up by element. If a write
-  plan reads a value that equals the last value this replica wrote to
-  that element, the change came from DataLink. The plan writes nothing to
-  the device and is `failing` with an error that names the element and
-  the plan that wrote it. This covers loops through the AAS across AIMCs
-  that run on the same replica.
+  plan reads a value that equals the last value this replica wrote to that
+  element, the change came from DataLink. The plan leaves that value out,
+  so the other sources' changes are still written, and is `failing` with
+  an error that names the element and the plan that wrote it until no
+  source's last value is such a loop. This covers loops through the AAS
+  across AIMCs that run on the same replica.
 * Other loops are not detected: across AIMCs on different replicas,
-  through devices across AIMCs, between the two HTTP or MQTT property
-  definitions of one datapoint, and through the physics of the plant. The
-  device writer skips a value that equals the last one written to the
-  sink, and `devices.writes.maxPerSecond` limits each device endpoint, so
-  such a loop writes at that rate and shows in the metrics and the
-  status.
+  through devices across AIMCs, through a collection that another AIMC
+  writes into, between the two HTTP or MQTT property definitions of one
+  datapoint, and through the physics of the plant. The device writer skips
+  a value that equals the last one written to the sink, and
+  `devices.writes.maxPerSecond` limits each device endpoint, so such a
+  loop writes at that rate and shows in the metrics and the status.
 
 DataLink's own AAS writes to a submodel that also holds sources of a write
 plan cause an event and a read, but no write, since the source did not

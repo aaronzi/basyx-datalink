@@ -179,6 +179,18 @@ func checkCycles(plans []Plan) {
 				next[src.Node] = append(next[src.Node], node(sink.Submodel, sink.Path, sink.Device))
 			}
 		}
+		// A write to an AAS element also changes the collections and lists
+		// above it, which a source may read whole.
+		for _, sink := range p.Sinks {
+			for at := sink.Path; sink.Device == nil; {
+				i := strings.LastIndexAny(at, ".[")
+				if i <= 0 {
+					break
+				}
+				next[node(sink.Submodel, at, nil)] = append(next[node(sink.Submodel, at, nil)], node(sink.Submodel, at[:i], nil))
+				at = at[:i]
+			}
+		}
 	}
 	reaches := func(from, to string) bool {
 		seen, todo := map[string]bool{from: true}, []string{from}

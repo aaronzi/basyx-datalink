@@ -359,9 +359,14 @@ func (r *Runner) run(ctx context.Context) {
 	stale := map[string]error{}
 	state := ""
 	looping := map[string]bool{} // sources whose last value came from DataLink's own write
+	loopErr := ""                // the last loop's error
 	loopFailing := false         // the plan fails because of a loop
 	setState := func(s string, args ...any) {
 		loopFailing = false
+		// The plan stays failing while a source's last value is a loop.
+		if s == "running" && len(looping) > 0 {
+			s, args, loopFailing = "failing", []any{"error", loopErr}, true
+		}
 		if s != state {
 			state = s
 			r.log.Info("plan "+s, args...)
@@ -476,24 +481,22 @@ func (r *Runner) run(ctx context.Context) {
 				r.log.Debug("priming the first values failed", "error", short(err))
 			}
 		}
+		// The loop's value is left out of the values, so the other sources'
+		// changes are still written: an event reads all sources of its
+		// submodel, and one that stays a loop must not hold them back.
+		if loop != nil {
+			loopErr = short(loop)
+			r.devices.MarkLoop(&r.plan, loop)
+			setState("running")
+		}
 		silent := false
 		if writes {
 			switch {
-			case loop != nil:
-				// The other sources' changes are written with the next batch.
-				if len(changed) > 0 {
-					owe()
-				}
-				primeFirst()
-				r.devices.MarkLoop(&r.plan, loop)
-				setState("failing", "error", short(loop))
-				loopFailing = true
-				continue
 			case len(changed) == 0 && len(first) == 0 && !owed:
-				// Nothing new, such as an event for another element.
-				// A loop ends when no source's last value is one, such as
-				// when a source is set back to its value from before.
-				if !degraded(stale, setState) && (state != "failing" || loopFailing && len(looping) == 0) {
+				// Nothing new, such as an event for another element. A loop
+				// ends when no source's last value is one, such as when a
+				// source is set back to its value from before.
+				if !degraded(stale, setState) && (state != "failing" || loopFailing) {
 					setState("running")
 				}
 				continue
@@ -534,7 +537,9 @@ func (r *Runner) run(ctx context.Context) {
 			// Most likely a transformation that reads a source without a fresh
 			// value, as the demo's do: nothing is written until it has one.
 			r.log.Debug("waiting for sources", "error", short(err))
-			degraded(stale, setState)
+			if !degraded(stale, setState) && loopFailing {
+				setState("running") // ends the loop, or keeps it
+			}
 			outcome, result = resultWaiting, "waiting"
 			// The change is written once the missing source has a value.
 			if writes && !silent {
