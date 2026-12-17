@@ -664,7 +664,8 @@ the one of the response or MQTT message, else JSON:
 * SNMP: integer types (INTEGER, Counter32, Gauge32, TimeTicks, Unsigned32,
   Counter64) become numbers, only up to 2^53 - 1, an Opaque float the
   shortest decimal of the float32, an OCTET STRING becomes text without
-  trailing NULs and must be UTF-8, an IpAddress and an OID become text; text is then parsed by
+  trailing NULs and must be text, UTF-8 without control characters other
+  than tab and line breaks, an IpAddress and an OID become text; text is then parsed by
   `type` as for `text/plain`. No object at the OID, or an error status of
   the agent, is an error.
 

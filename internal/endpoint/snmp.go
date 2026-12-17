@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -132,11 +133,13 @@ func snmpValue(d *aid.Property, v gosnmp.SnmpPDU) (any, error) {
 		}
 	case gosnmp.OctetString:
 		b, _ := v.Value.([]byte)
-		if !utf8.Valid(b) {
+		// Padded as text/plain is, or ended by NULs as Modbus strings are.
+		s := strings.TrimSpace(strings.TrimRight(string(b), "\x00"))
+		// Binary values, such as a MAC address, are often valid UTF-8 too.
+		if !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\t' && r != '\r' && r != '\n' }) {
 			return nil, fmt.Errorf("%s: an OCTET STRING of %d bytes that is not text", d.Href, len(b))
 		}
-		// Padded as text/plain is, or ended by NULs as Modbus strings are.
-		x = strings.TrimSpace(strings.TrimRight(string(b), "\x00"))
+		x = s
 	case gosnmp.IPAddress, gosnmp.ObjectIdentifier:
 		s, ok := v.Value.(string)
 		if !ok {
