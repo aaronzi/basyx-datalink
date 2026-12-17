@@ -175,6 +175,12 @@ func (b *Broker) write(cp *packets.ControlPacket) {
 }
 
 func (b *Broker) serve(conn net.Conn) {
+	// Answers go to the connection the packet came from, not to a newer one.
+	reply := func(cp *packets.ControlPacket) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		_, _ = cp.WriteTo(conn)
+	}
 	for {
 		cp, err := packets.ReadPacket(conn)
 		if err != nil {
@@ -191,11 +197,11 @@ func (b *Broker) serve(conn net.Conn) {
 			ack := packets.NewControlPacket(packets.CONNACK)
 			if refuse {
 				ack.Content.(*packets.Connack).ReasonCode = 0x86 // bad user name or password
-				b.write(ack)
+				reply(ack)
 				_ = conn.Close()
 				return
 			}
-			b.write(ack)
+			reply(ack)
 		case *packets.Subscribe:
 			ack := packets.NewControlPacket(packets.SUBACK)
 			suback := ack.Content.(*packets.Suback)
@@ -211,7 +217,7 @@ func (b *Broker) serve(conn net.Conn) {
 				b.qos[s.Topic] = s.QoS
 			}
 			b.mu.Unlock()
-			b.write(ack)
+			reply(ack)
 			for _, s := range p.Subscriptions {
 				select {
 				case b.Subscribed <- s.Topic:
@@ -222,7 +228,7 @@ func (b *Broker) serve(conn net.Conn) {
 			ack := packets.NewControlPacket(packets.UNSUBACK)
 			ack.Content.(*packets.Unsuback).PacketID = p.PacketID
 			ack.Content.(*packets.Unsuback).Reasons = make([]byte, len(p.Topics))
-			b.write(ack)
+			reply(ack)
 		case *packets.Publish:
 			b.mu.Lock()
 			reason := byte(0)
@@ -240,20 +246,20 @@ func (b *Broker) serve(conn net.Conn) {
 			case 1:
 				ack := packets.NewControlPacket(packets.PUBACK)
 				ack.Content.(*packets.Puback).PacketID, ack.Content.(*packets.Puback).ReasonCode = p.PacketID, reason
-				b.write(ack)
+				reply(ack)
 			case 2:
 				ack := packets.NewControlPacket(packets.PUBREC)
 				ack.Content.(*packets.Pubrec).PacketID, ack.Content.(*packets.Pubrec).ReasonCode = p.PacketID, reason
-				b.write(ack)
+				reply(ack)
 			}
 		case *packets.Pubrel:
 			ack := packets.NewControlPacket(packets.PUBCOMP)
 			b.mu.Lock()
 			ack.Content.(*packets.Pubcomp).PacketID, ack.Content.(*packets.Pubcomp).ReasonCode = p.PacketID, b.pubcomp
 			b.mu.Unlock()
-			b.write(ack)
+			reply(ack)
 		case *packets.Pingreq:
-			b.write(packets.NewControlPacket(packets.PINGRESP))
+			reply(packets.NewControlPacket(packets.PINGRESP))
 		case *packets.Disconnect:
 			return
 		}
