@@ -217,22 +217,23 @@ another reads B and writes A. The rules:
   running on the replica, of all AIMCs, linked as at compile time; a
   write to a device leads to each mapping that reads it. Since a device
   may report what it was sent under another address, such as a state
-  and a command topic, a device sink also leads to each mapping that
-  reads from the same AID interface. The plan leaves
-  that value out, so the other sources' changes are still written, and
-  is `failing` with an error that names the element and the plan that
-  wrote it until no source's last value is such a loop. A chain without a
+  and a command topic, also over another protocol, a device sink also
+  leads to each mapping that reads from the same asset: the same AID
+  submodel, over any of its interfaces. The plan leaves that value out,
+  so the other sources' changes are still written, and is `failing` with
+  an error that names the element and the plan that wrote it until no
+  source's last value is such a loop. A chain without a
   cycle is passed on, such as one AIMC that writes a sensor's value to
   the AAS and another that writes it on to a fan, as long as the sensor
-  and the fan are not one AID interface. This covers loops through the
+  and the fan are not described by one AID. This covers loops through the
   AAS across AIMCs that run on the same replica, also those that pass
   through other devices on the way.
 * Other loops are not detected: across AIMCs on different replicas,
   through devices alone across AIMCs, through a collection that another
   AIMC writes into, between an address that is read and another that is
   written, such as a state and a command topic, when the loop does not
-  pass through the AAS or the two are on different AID interfaces, and
-  through the physics of the plant. In a mapping without
+  pass through the AAS or the two are in different AIDs, and through the
+  physics of the plant. In a mapping without
   order, the device writer skips a value that equals the last one written
   to the sink, and
   `devices.writes.maxPerSecond` limits each device endpoint, so such a

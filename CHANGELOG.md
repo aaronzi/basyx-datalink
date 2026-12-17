@@ -14,10 +14,10 @@ SPDX-License-Identifier: MIT
   it refused every value DataLink had written, also in a chain without a
   cycle, such as a sensor's value written to the AAS by one AIMC and to a
   fan by another (#50). A device sink also leads back to what the
-  sources of its AID interface read, since a device may report what it
-  was sent under another address, such as a state and a command topic.
-  So a chain between two datapoints of one AID interface is still held
-  back. A loop through the AAS that runs through a plan on another
+  sources of its asset's AID read, over any interface, since a device may
+  report what it was sent under another address, such as a state and a
+  command topic. So a chain between two datapoints of one AID is still
+  held back. A loop through the AAS that runs through a plan on another
   replica is no longer stopped, which the old check did whenever the AAS
   write was this replica's.
 * The loop checks name an HTTP property by its URL and an MQTT property

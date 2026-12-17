@@ -189,7 +189,7 @@ func (s Source) submodel() string {
 // it, which a source may read whole.
 type Graph struct {
 	next map[string][]string
-	// The nodes of the device sources, by AID interface.
+	// The nodes of the device sources, by AID submodel: by asset.
 	devices map[string][]string
 }
 
@@ -202,7 +202,7 @@ func NewGraph(plans []Plan) Graph {
 				g.next[src.Node] = append(g.next[src.Node], loopNode(sink.Submodel, sink.Path, sink.Device))
 			}
 			if src.Device != nil {
-				g.devices[iface(src.Device)] = append(g.devices[iface(src.Device)], src.Node)
+				g.devices[src.Device.AIDSubmodelID] = append(g.devices[src.Device.AIDSubmodelID], src.Node)
 			}
 		}
 		for _, sink := range p.Sinks {
@@ -222,21 +222,17 @@ func NewGraph(plans []Plan) Graph {
 // Leads tells whether a sink of p leads to the AAS element through the
 // mappings of the graph's plans. A device may report what it was sent under
 // another address, such as a state and a command topic, so a device sink
-// also leads to what the sources of its AID interface feed.
+// also leads to what the sources of its asset's AID feed, over any of its
+// interfaces.
 func (g Graph) Leads(p *Plan, submodel, path string) bool {
 	to := node(submodel, path, nil)
 	return slices.ContainsFunc(p.Sinks, func(sink Sink) bool {
 		from := []string{loopNode(sink.Submodel, sink.Path, sink.Device)}
 		if sink.Device != nil {
-			from = append(from, g.devices[iface(sink.Device)]...)
+			from = append(from, g.devices[sink.Device.AIDSubmodelID]...)
 		}
 		return slices.ContainsFunc(from, func(n string) bool { return g.reaches(n, to) })
 	})
-}
-
-// iface names the AID interface of a device property.
-func iface(d *aid.Property) string {
-	return d.AIDSubmodelID + "\x00" + d.Interface
 }
 
 func (g Graph) reaches(from, to string) bool {

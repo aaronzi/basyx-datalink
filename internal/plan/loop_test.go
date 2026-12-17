@@ -42,13 +42,13 @@ func TestWriteLoopCollection(t *testing.T) {
 // plan's value is a loop only if its device sinks lead back to the element.
 func TestGraphLeads(t *testing.T) {
 	// An HTTP property is named by its URL; "Fan/state" is the property
-	// state of the device Fan, its AID interface.
+	// state of the device Fan, which has an AID of its own.
 	dev := func(name string) *aid.Property {
 		device, property, ok := strings.Cut(name, "/")
 		if !ok {
 			property = "value"
 		}
-		return &aid.Property{AIDSubmodelID: "aid", Interface: device, Binding: aid.BindingHTTP, Href: "http://" + device + ".local/" + property}
+		return &aid.Property{AIDSubmodelID: "aid:" + device, Binding: aid.BindingHTTP, Href: "http://" + device + ".local/" + property}
 	}
 	// read plan: device node to element
 	read := func(device, path string) plan.Plan {
@@ -85,6 +85,10 @@ func TestGraphLeads(t *testing.T) {
 		{"no plan writes the element", []plan.Plan{fan}, "Temperature", false},
 		// The fan reports its speed under another address than it is set.
 		{"state and command of one device", []plan.Plan{read("Fan/state", "Temperature"), fan}, "Temperature", true},
+		{"state over MQTT, command over HTTP", []plan.Plan{{
+			Sources: []plan.Source{{ID: "in", Device: &aid.Property{AIDSubmodelID: "aid:Fan", Interface: "InterfaceMQTT", Binding: aid.BindingMQTT, Base: "mqtt://broker.local", Href: "fan/state"}, Node: "mqtt://broker.local:1883#fan/state"}},
+			Sinks:   []plan.Sink{{ID: "out", Submodel: "op", Path: "Temperature"}},
+		}, fan}, "Temperature", true},
 		{"through the device's state", []plan.Plan{read("Fan/state", "Speed"), write("Speed", "Heater"), read("Heater", "Temperature")}, "Temperature", true},
 	} {
 		if got := plan.NewGraph(c.plans).Leads(&fan, "op", c.path); got != c.want {
