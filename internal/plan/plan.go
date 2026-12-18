@@ -157,6 +157,14 @@ func node(submodel, path string, d *aid.Property) string {
 		return d.OPCUA.Endpoint + "#" + d.OPCUA.NodeID
 	case d != nil && d.SNMP != nil:
 		return d.Href // snmp://host:port/OID
+	case d != nil && d.IOLink != nil:
+		// The URL of the parameter, or of the input or output process data,
+		// which are different datapoints, without the query that only reads
+		// have. shortcut: parameters by index or name as written, and a
+		// parameter apart from its subindices; resolve names and link
+		// subindices if AIDs read a record and write a part of it. The run
+		// time check still links each device sink to its AID's sources.
+		return strings.TrimSuffix(d.Href, "?format=byteArray")
 	}
 	return submodel + "/" + path
 }
@@ -415,7 +423,7 @@ func checkDeviceSink(d *aid.Property) error {
 		return fmt.Errorf("a property of type %q can not be written; it must be boolean, integer, number or string", d.Type)
 	case d.Const != "":
 		return errors.New("a property with const can not be written")
-	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP}, d.Binding):
+	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP, aid.BindingIOLink}, d.Binding):
 		return fmt.Errorf("the %s binding is not supported yet", d.Binding)
 	}
 	return nil
@@ -578,7 +586,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 		}
 		src.Submodel, src.Path, src.Interval = target.SubmodelID, target.Path(), interval
 		return src, target, nil
-	case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP:
+	case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
 		src.Device, src.Interval = device, interval
 	case device.Binding == aid.BindingMQTT:
 		src.Device = device // pushed

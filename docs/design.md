@@ -75,8 +75,9 @@ Non-goals (in line with #1):
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
-* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA and SNMP. SNMP traps and
-  SNMPv3.
+* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA, SNMP and IO-Link
+  through a master's REST API. SNMP traps and SNMPv3. IO-Link over
+  PROFINET.
 
 ## Terms
 
@@ -117,7 +118,8 @@ Non-goals (in line with #1):
    │                                 └─────▲───────┘             │
    │                                       │ values              │
    │                      endpoint pool (HTTP, MQTT, Modbus,     │
-   │                      OPC UA, SNMP, AAS) through allowlist   │
+   │                      OPC UA, SNMP, IO-Link, AAS)            │
+   │                      through allowlist                      │
    └───────────────────────────────────────┼─────────────────────┘
                                            ▼
                                         assets
@@ -383,7 +385,7 @@ element is an AAS source.
 For a device source, the compiler takes from the AID:
 
 * the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
-  Modbus, OPC UA or SNMP; any other gives an invalid mapping),
+  Modbus, OPC UA, SNMP or IO-Link; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
   endpoint's, as in WoT, if it refers to a scheme; the AID template has an
@@ -475,6 +477,69 @@ other scheme, and two `psk` schemes, give an invalid mapping. A form's own
 `security` gives an object its own community, as AID 1.2 suggests for
 subtrees.
 
+An IO-Link interface (AID 1.2, section 2.24.6) reaches the device through
+the REST API of its IO-Link master (JSON Integration for IO-Link, 10.222).
+Its `base` is `iolink.http` or `iolink.https` with the master's host;
+requests go to `http` or `https` there, so the origins of credentials and
+of `devices.writes.allow` are `http://` or `https://`. `iolink.profinet`
+gives an invalid mapping. The `href` names a device, as in the AID's
+example `/iolink/v1/devices/Motor_1`, or a parameter of one,
+`…/devices/{alias}/parameters/{index or name}[/subindices/{subindex}]`,
+optionally with `/value`; for a device, `…/processdata`,
+`…/processdata/value` and `…/processdata/getdata/value` may follow. The
+path before `/devices` is kept, so a version 2 master's `/iolink/v2` works
+as well. An absolute href must name the base's master, and a query or
+fragment gives an invalid mapping, since DataLink sets the query itself.
+A source of a device reads its input process data,
+`GET …/processdata/getdata/value?format=byteArray`, and a sink writes its
+output process data, `POST …/processdata/value`; a parameter is read and
+written at `…/value`. `iolv_method` must be `GET` for a source and `POST`
+for a sink, or not set. `iolv_accessRights`, without case, must be `R`,
+`RO` or `RW` for a source and `W`, `WO` or `RW` for a sink, so an IODD's
+`ro`, `wo` and `rw` work too; it is `R` if not set, as in AID 1.2.
+`iolv_referenceToCondition` gives an invalid mapping, since AID does not
+say how a condition is checked. Security is `nosec` or `basic`, as for
+HTTP.
+
+`iolv_type` says how the datapoint is encoded, and DataLink needs it. AID
+names no list of types, so DataLink takes, without case, the IODD types
+and the spellings of the AID's examples: `boolean` and `BooleanT`;
+`uint8` to `uint64` and `UInteger8` to `UInteger64`; `int8` to `int64`
+and `Integer8` to `Integer64`; `UIntegerT` and `IntegerT`, sized by
+`iolv_bitLength` or an `iolv_byteLength` of at most 8; `float32` and
+`Float32T`; `string` and `StringT`, UTF-8. Numbers are big-endian, as in
+IO-Link. AID does not say where the offsets count from either, so
+`iolv_byteOffset` and `iolv_byteLength` select bytes from the first byte
+of the payload, as the AID's example does, and `iolv_bitOffset` and
+`iolv_bitLength` select bits of those bytes, read as one big-endian
+number, with bit 0 its least significant bit, as an IODD counts them.
+Without `iolv_byteLength` a field takes its type's size, else the rest of
+the payload. Bits are taken of booleans and integers, at most 64 of them.
+`iolv_enumeratedValues` turns an integer into the text of its
+`iolv_decodedPayload`; the template has the value types of the encoded and
+decoded payload the other way round, so DataLink takes the encoded one as
+a decimal number, or a hexadecimal one such as `0x1`; `010` is ten.
+The property's `type` must fit what the datapoint decodes to: `number` or
+`integer` for numbers, `boolean` for booleans, `string` for strings and
+enumerated values, or no type; any other gives an invalid mapping.
+
+An `iolv_type` of `complex` is read through its nested properties: each
+takes its place in the payload from the entry of the form's
+`iolv_payloadMapping` whose `iolv_referenceToProperty` refers to it. The
+reference is compared from the top-level property on, since the AID's own
+example names the wrong interface in it. A nested property without an
+entry, and the top-level property itself, give an invalid mapping. A sink
+must write the whole payload: a form with a byte offset or a bit length
+gives an invalid mapping, since writing one datapoint of a larger payload
+would need the other bits, which another writer may own; a bit field also
+counts from the end of the payload, the write from its start. A boolean
+sink sets every bit of its bytes, so on a byte of eight outputs `true`
+switches all eight on; the
+[writing guide](writing-to-assets.md) says how to set one. An
+`iolv_byteOffset` needs an `iolv_byteLength` unless the type has a fixed
+size or is a string, since the field would else run to the end of the
+payload.
+
 ### Plans and Fingerprints
 
 The compiler produces one plan per valid mapping. A plan holds everything the
@@ -537,6 +602,7 @@ How a device source is read depends on the binding:
 | Modbus TCP | polled | none |
 | OPC UA | polled if not `observable` | subscription if `observable` |
 | SNMP | polled with GET | none; traps are not supported |
+| IO-Link | polled through the master's REST API | none |
 | AAS source | polled with `GET …/$value` | none in the MVP |
 
 The interval of a polled source is its `PollingInterval`, else the mapping's
@@ -661,6 +727,16 @@ the one of the response or MQTT message, else JSON:
   integers only up to 2^53 - 1), `DateTime` to an RFC 3339 string,
   `ByteString` to base64, localized texts to their text, and arrays to
   arrays. A value whose status is not good is an error.
+* IO-Link: the master's answer is JSON with the bytes as an array of
+  numbers: `{"value":[…]}` for a parameter, and for process data
+  `{"iolink":{"valid":…,"value":[…]}}`, also under `getData` and with the
+  key `ioLink`, which version 1.0.0 of the API's schema has. Process data
+  that the device marks as not valid is an error. The datapoint is cut out
+  and decoded by `iolv_type`, the offsets and lengths (see
+  [Resolving References](#resolving-references)); a `float32` becomes the
+  shortest decimal of the float32, integers are exact up to 2^53 - 1, a
+  string drops trailing NULs, and an enumerated value becomes its text.
+  Sources of the same resource share one request, like other HTTP reads.
 * SNMP: integer types (INTEGER, Counter32, Gauge32, TimeTicks, Unsigned32,
   Counter64) become numbers, only up to 2^53 - 1, an Opaque float the
   shortest decimal of the float32, an OCTET STRING becomes text without
@@ -1475,12 +1551,14 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/telemetrytest` | what the instruments and spans recorded, for tests |
 | `internal/opcuasim` | a minimal OPC UA server for tests and the demo, on gopcua's server |
 | `internal/snmpsim` | a minimal SNMPv1 and SNMPv2c agent for tests, on gosnmp's codec |
+| `internal/iolinksim` | a minimal IO-Link master for tests: process data and parameters of its REST API |
 | `internal/secrets` | credential bindings and secret providers |
 | `internal/admin` | the admin API |
 | `internal/dryrun` | one-off reads and dry runs for the admin API |
 
-`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, SNMP and AAS reads in
-one package; Modbus, OPC UA and SNMP have files of their own. The bindings share the
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, SNMP, IO-Link and AAS
+reads in one package; Modbus, OPC UA, SNMP and IO-Link have files of their
+own. The bindings share the
 pool, its lock and the value conversion, so splitting them into packages
 would mostly move that shared code around.
 
@@ -1541,7 +1619,7 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   refuses one, and a proxy refuses one write with 401 to see DataLink get a
   new token and send it again. Entra ID, the third provider of the
   examples, needs a tenant and is not tested. The Modbus and OPC UA clients are tested
-  against `internal/modbussim`, `internal/opcuasim` and `internal/snmpsim`, servers in the test
+  against `internal/modbussim`, `internal/opcuasim`, `internal/snmpsim` and `internal/iolinksim`, servers in the test
   itself. A restarting or hanging device is a proxy in the test that cuts
   the connection or stops forwarding. They check the acceptance criteria
   of #1, such as values

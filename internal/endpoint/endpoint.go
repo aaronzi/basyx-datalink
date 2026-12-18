@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // Package endpoint reads the sources of plans: devices over HTTP, MQTT,
-// Modbus TCP, OPC UA and SNMP through the allowlist, and AAS elements from the
+// Modbus TCP, OPC UA, SNMP and IO-Link masters' REST APIs through the
+// allowlist, and AAS elements from the
 // repository or the endpoints of the registries. It owns the connections and shares them between plans.
 package endpoint
 
@@ -160,6 +161,8 @@ func decode(src plan.Source, raw any) (any, error) {
 		return opcuaValue(d, raw.(*ua.DataValue))
 	case d.SNMP != nil:
 		return snmpValue(d, raw.(gosnmp.SnmpPDU))
+	case d.IOLink != nil:
+		return decodeIOLink(d, raw.(*httpAnswer).body)
 	default:
 		a := raw.(*httpAnswer)
 		contentType := d.ContentType

@@ -109,15 +109,24 @@ func TestGraphLeads(t *testing.T) {
 // closes a cycle through the AAS. Another URL or topic does not.
 func TestWriteLoopSameURLOrTopic(t *testing.T) {
 	for _, c := range []struct {
-		itf, property, origin, term, write string
-		index                              int
+		itf, property, origin, term, write, other string
+		index                                     int
+		prepare                                   func(map[string]any)
 	}{
-		{"InterfaceHTTP", "voltage_l1", "http://pm-200.local:8080", "htv_methodName", "PUT", 1},
-		{"InterfaceMQTT", "power_total", "tcp://broker.local:1883", "mqv_controlPacket", "publish", 0},
+		{"InterfaceHTTP", "voltage_l1", "http://pm-200.local:8080", "htv_methodName", "PUT", "other", 1, nil},
+		{"InterfaceMQTT", "power_total", "tcp://broker.local:1883", "mqv_controlPacket", "publish", "other", 0, nil},
+		// An IO-Link parameter is read with ?format=byteArray, written without.
+		{"InterfaceMODBUS", "current_l1", "http://master.local", "iolv_accessRights", "RW", "/iolink/v1/devices/d/parameters/17", 2, func(env map[string]any) {
+			toIOLink(env)
+			set(forms(env, "InterfaceMODBUS", "current_l1"), "href", "/iolink/v1/devices/d/parameters/16")
+		}},
 	} {
 		for _, same := range []bool{true, false} {
 			allow := plan.WriteAllow{AID: aidID, Interface: c.itf, Origin: c.origin, From: []string{operationalID}}
 			plans := compileWrites(t, writeOptions(allow), func(env map[string]any) {
+				if c.prepare != nil {
+					c.prepare(env)
+				}
 				props := dig(env, "submodels", 0, "submodelElements", c.itf, "value", "InteractionMetadata", "value", "properties").(map[string]any)
 				var p map[string]any
 				b, _ := json.Marshal(dig(props, "value", c.property))
@@ -126,7 +135,7 @@ func TestWriteLoopSameURLOrTopic(t *testing.T) {
 				props["value"] = append(props["value"].([]any), p)
 				set(forms(env, c.itf, c.property+"_set"), c.term, c.write)
 				if !same {
-					set(forms(env, c.itf, c.property+"_set"), "href", "other")
+					set(forms(env, c.itf, c.property+"_set"), "href", c.other)
 				}
 				// A copy of the read mapping, from its first sink to the new
 				// definition.

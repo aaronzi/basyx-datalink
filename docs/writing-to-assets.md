@@ -261,6 +261,7 @@ as the runner gets it today.
 | OPC UA | always; the binding has no operation term | Write service on the Value attribute of the node |
 | MQTT | `mqv_controlPacket` is `publish` | PUBLISH to the topic, with `mqv_qos` and `mqv_retain` |
 | SNMP | `snmpv_pduType` is `SetRequestPDU` or not set | SET of the OID, with the type the agent reports for it |
+| IO-Link | `iolv_accessRights` is `W`, `WO` or `RW`, without case, and `iolv_method` is `POST` or not set | POST of the device's output process data, or of the parameter, to the master's REST API |
 
 HTTP: the body is the value as JSON for `application/json` and its lexical
 form for `text/plain`, and has the content type of the form, else of the
@@ -325,6 +326,32 @@ and v2c send the community in clear text, so anyone on the network path
 can read it and change a write; DataLink logs a warning when an SNMP write
 plan starts.
 
+IO-Link: the value is encoded by `iolv_type` and `iolv_byteLength`, the
+inverse of [Decoding Values](design.md#decoding-values),
+and sent as `{"iolink":{"valid":true,"value":[…]}}` for process data or
+`{"value":[…]}` for a parameter. A string is padded with NULs to
+`iolv_byteLength`, and an enumerated value is written as its number. The
+form must cover the whole payload: a byte offset or a bit length gives an
+invalid mapping, since the other bits of
+the payload may belong to another writer, such as the other valves of a
+valve block.
+A boolean sets every bit of its bytes: `true` is `0xff` in each byte and
+`false` is `0x00`. A boolean sink on a byte that drives eight outputs, such
+as the valves of a valve block, therefore switches all eight on or off
+together. To set one output, write the whole byte from an integer property
+whose value has the bits of all outputs, with `iolv_type` `uint8`, or
+`UIntegerT` and `iolv_byteLength` 1; an `iolv_bitLength`, as an IODD gives
+it, makes the form an invalid sink.
+The master's answers count as for HTTP: a 2xx is written, a 4xx, such as
+400 with the API's error code 206 for a value of the wrong length, is
+refused, and 408, 429 and 5xx are failures. Setting process data or a
+parameter that can be read is idempotent, so an unclear failure is retried,
+unlike an HTTP POST. A parameter with `iolv_accessRights` `W` or `WO` is
+taken as a command, such as SystemCommand (index 2) for a teach-in or a
+reset, which would run again; its unclear failures are not retried. Version 1.0.0 of the API's schema names the key `ioLink`, its text
+and version 2 `iolink`; DataLink sends `iolink`, and a master that takes
+only `ioLink` refuses the write.
+
 Actions: AID 1.2 defines nothing inside `actions`, so an action as a sink
 gives an invalid mapping. When an AID version defines them, an action
 would be invoked once per change, never at the start of a plan and never
@@ -352,7 +379,8 @@ The device writer works like the AAS writer of
 * A write that may have reached the device and got no clear answer, such
   as a timeout after sending, is retried only if the operation is
   idempotent: HTTP PUT, Modbus writes, the OPC UA Write service, MQTT
-  publishes and SNMP SETs. HTTP POST and PATCH are not retried. The plan is `failing`
+  publishes, SNMP SETs and IO-Link writes. HTTP POST and PATCH and IO-Link
+  commands are not retried. The plan is `failing`
   with the error that the outcome is unknown, until the next value.
 * A refused write is not retried. It is sent again only when the value
   changes, since a device refuses most values for good (out of range,

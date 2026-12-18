@@ -94,6 +94,9 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 		err = p.opcuaRequest(ctx, d, r, v)
 	case d.SNMP != nil:
 		err = p.prepareSNMP(ctx, d, r, v)
+	case d.IOLink != nil:
+		r.Method, r.ContentType = d.Method, "application/json"
+		r.body, err = encodeIOLink(d.IOLink, v)
 	case d.Binding == aid.BindingMQTT:
 		r.QoS, r.Retain = d.QoS, d.Retain
 		r.ContentType, r.body, err = payload(d.ContentType, v)

@@ -406,3 +406,22 @@ func TestDevicesRateLimitKeepsPace(t *testing.T) {
 		t.Errorf("%d writes in 1.2s at 10 per second", n)
 	}
 }
+
+func TestRepeatable(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		d    *aid.Property
+		want bool
+	}{
+		{"HTTP PUT", &aid.Property{Binding: aid.BindingHTTP, Method: "PUT"}, true},
+		{"HTTP POST", &aid.Property{Binding: aid.BindingHTTP, Method: "POST"}, false},
+		{"Modbus", &aid.Property{Binding: aid.BindingModbus}, true},
+		{"IO-Link process data", &aid.Property{Binding: aid.BindingIOLink, Method: "POST", IOLink: &aid.IOLink{}}, true},
+		{"IO-Link setting", &aid.Property{Binding: aid.BindingIOLink, Method: "POST", IOLink: &aid.IOLink{Parameter: true}}, true},
+		{"IO-Link command", &aid.Property{Binding: aid.BindingIOLink, Method: "POST", IOLink: &aid.IOLink{Parameter: true, Command: true}}, false},
+	} {
+		if got := repeatable(c.d); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}

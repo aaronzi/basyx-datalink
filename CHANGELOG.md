@@ -8,6 +8,14 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* IO-Link devices (AID 1.2): a source reads a device's input process data
+  or a parameter through the REST API of its IO-Link master (JSON
+  Integration for IO-Link) and is polled, and a device sink writes its
+  output process data or a parameter when `devices.writes.allow` allows
+  the interface. The datapoint is decoded by `iolv_type`, the byte and bit
+  offsets and lengths and `iolv_enumeratedValues`, and nested properties
+  by `iolv_payloadMapping`. A sink must write the whole payload. IO-Link
+  over PROFINET is not supported (#44).
 * SNMP devices (AID 1.2): a source reads an OID with GET over SNMPv1 or
   SNMPv2c and is polled, and a device sink sets it with SET when
   `devices.writes.allow` allows the interface. The community string is
