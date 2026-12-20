@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse/paho.golang/autopaho"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
@@ -34,6 +36,9 @@ func sparkplugTestPool() *Pool {
 }
 
 func TestSparkplugBroker(t *testing.T) {
+	old := reconnectBackoff
+	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
+	t.Cleanup(func() { reconnectBackoff = old })
 	b := mqtttest.New(t, "")
 	pool := sparkplugTestPool()
 	topic := func(verb string) string {
@@ -50,26 +55,30 @@ func TestSparkplugBroker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	want := map[string]bool{}
-	for _, verb := range []string{"NBIRTH", "NDEATH", "DBIRTH", "DDEATH", "DDATA"} {
-		want[topic(verb)] = true
-	}
-	timeout := time.After(5 * time.Second)
-	for len(want) > 0 {
-		select {
-		case name := <-b.Subscribed:
-			if name == topic("DBIRTH") || name == topic("DDATA") {
-				for _, verb := range []string{"NBIRTH", "NDEATH", "DDEATH"} {
-					if want[topic(verb)] {
-						t.Fatalf("%s subscribed before %s", name, verb)
+	waitForTopics := func() {
+		t.Helper()
+		want := map[string]bool{}
+		for _, verb := range []string{"NBIRTH", "NDEATH", "DBIRTH", "DDEATH", "DDATA"} {
+			want[topic(verb)] = true
+		}
+		timeout := time.After(5 * time.Second)
+		for len(want) > 0 {
+			select {
+			case name := <-b.Subscribed:
+				if name == topic("DBIRTH") || name == topic("DDATA") {
+					for _, verb := range []string{"NBIRTH", "NDEATH", "DDEATH"} {
+						if want[topic(verb)] {
+							t.Fatalf("%s subscribed before %s", name, verb)
+						}
 					}
 				}
+				delete(want, name)
+			case <-timeout:
+				t.Fatalf("missing subscriptions %v", want)
 			}
-			delete(want, name)
-		case <-timeout:
-			t.Fatalf("missing subscriptions %v", want)
 		}
 	}
+	waitForTopics()
 	publish := func(verb, wire string) {
 		raw, err := hex.DecodeString(wire)
 		if err != nil {
@@ -102,6 +111,20 @@ func TestSparkplugBroker(t *testing.T) {
 		publish("DBIRTH", birth0)
 		check(1.25)
 	}
+	// A birth may have reassigned alias zero during the outage. Wait
+	// for the new session's subscriptions, ignoring any old confirmations.
+	for len(b.Subscribed) > 0 {
+		<-b.Subscribed
+	}
+	b.Drop()
+	check(nil)
+	waitForTopics()
+	publish("DDATA", data0)
+	publish("DBIRTH", birth9)
+	check(3.25)
+	publish("DDATA", data9)
+	check(4.25)
+
 	// P and T both claim alias zero. Neither may update the source.
 	publish("DBIRTH", birth0+"12050a01501000")
 	check(nil)
