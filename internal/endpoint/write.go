@@ -27,6 +27,7 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/gopcua/opcua/ua"
 	"github.com/gosnmp/gosnmp"
+	"github.com/otfabric/go-bacnet"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 )
@@ -63,8 +64,9 @@ type Request struct {
 	Payload string `json:"payload,omitempty"`
 
 	body    []byte
-	pdu     []byte          // Modbus
-	variant *ua.Variant     // OPC UA
+	pdu     []byte      // Modbus
+	variant *ua.Variant // OPC UA
+	bacnet  *bacnet.ApplicationValue
 	snmp    *gosnmp.SnmpPDU // SNMP
 }
 
@@ -92,6 +94,8 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 		err = r.modbus(d.Modbus, v)
 	case d.OPCUA != nil:
 		err = p.opcuaRequest(ctx, d, r, v)
+	case d.BACnet != nil:
+		err = r.prepareBACnet(d.BACnet, v)
 	case d.SNMP != nil:
 		err = p.prepareSNMP(ctx, d, r, v)
 	case d.IOLink != nil:
@@ -141,6 +145,8 @@ func (p *Pool) Send(ctx context.Context, d *aid.Property, r *Request) Outcome {
 		return p.sendModbus(ctx, d, r)
 	case d.OPCUA != nil:
 		return p.sendOPCUA(ctx, d, r)
+	case d.BACnet != nil:
+		return p.sendBACnet(ctx, d.BACnet, r)
 	case d.SNMP != nil:
 		return p.sendSNMP(ctx, d, r)
 	case d.Binding == aid.BindingMQTT:

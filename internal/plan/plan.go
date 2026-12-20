@@ -29,6 +29,7 @@ import (
 
 // Options are DataLink's settings that a plan depends on.
 type Options struct {
+	BACnet         map[string]string // device instance to UDP peer
 	DefaultPolling time.Duration
 	MinimumPolling time.Duration
 	Lua            luasandbox.Limits
@@ -155,6 +156,8 @@ func node(submodel, path string, d *aid.Property) string {
 		return fmt.Sprintf("modbus://%s/%d/%s/%d", m.Host, m.Unit, table, m.Address)
 	case d != nil && d.OPCUA != nil:
 		return d.OPCUA.Endpoint + "#" + d.OPCUA.NodeID
+	case d != nil && d.BACnet != nil:
+		return d.Href
 	case d != nil && d.SNMP != nil:
 		return d.Href // snmp://host:port/OID
 	case d != nil && d.IOLink != nil:
@@ -347,6 +350,9 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 			continue
 		}
 		device, isDevice, err := aid.SinkAt(sm, target)
+		if err == nil && isDevice && device.BACnet != nil {
+			err = device.BindBACnet(options.BACnet)
+		}
 		switch {
 		case err != nil:
 			fail("sink %q: %v", s.ID, err)
@@ -423,7 +429,7 @@ func checkDeviceSink(d *aid.Property) error {
 		return fmt.Errorf("a property of type %q can not be written; it must be boolean, integer, number or string", d.Type)
 	case d.Const != "":
 		return errors.New("a property with const can not be written")
-	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP, aid.BindingIOLink}, d.Binding):
+	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP, aid.BindingIOLink, aid.BindingBACnet}, d.Binding):
 		return fmt.Errorf("the %s binding is not supported yet", d.Binding)
 	}
 	return nil
@@ -570,6 +576,9 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 		return Source{}, target, err
 	}
 	device, isDevice, err := aid.PropertyAt(sm, target)
+	if err == nil && isDevice && device.BACnet != nil {
+		err = device.BindBACnet(options.BACnet)
+	}
 	if err != nil {
 		return Source{}, target, err
 	}
@@ -586,7 +595,9 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 		}
 		src.Submodel, src.Path, src.Interval = target.SubmodelID, target.Path(), interval
 		return src, target, nil
-	case device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
+	case device.BACnet != nil && device.BACnet.COV:
+		src.Device = device
+	case device.Binding == aid.BindingBACnet, device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
 		src.Device, src.Interval = device, interval
 	case device.Binding == aid.BindingMQTT:
 		src.Device = device // pushed

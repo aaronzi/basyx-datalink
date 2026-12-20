@@ -260,6 +260,7 @@ as the runner gets it today.
 | Modbus TCP | `modv_function` is a write function, or `modv_entity` is Coil or HoldingRegister | function 05, 06, 15 or 16 |
 | OPC UA | always; the binding has no operation term | Write service on the Value attribute of the node |
 | MQTT | `mqv_controlPacket` is `publish` | PUBLISH to the topic, with `mqv_qos` and `mqv_retain` |
+| BACnet/IP | `bacv_useService` is `WriteProperty` | WriteProperty of the scalar named by `bacv_hasDataType`, without a priority override |
 | SNMP | `snmpv_pduType` is `SetRequestPDU` or not set | SET of the OID, with the type the agent reports for it |
 | IO-Link | `iolv_accessRights` is `W`, `WO` or `RW`, without case, and `iolv_method` is `POST` or not set | POST of the device's output process data, or of the parameter, to the master's REST API |
 
@@ -307,6 +308,13 @@ counts as sent, not written. In no case does DataLink learn whether the
 device took the value. A retained message is delivered again to the device
 when it subscribes, which is what the AID's author asked for with
 `mqv_retain`.
+
+BACnet/IP: use a separate form for writing, for example a property of
+type `number` with href `/2,1/85` and the supplemental semantic ID
+`http://www.w3.org/2022/bacnet#Real` on `bacv_hasDataType`. If
+`devices.bacnet` maps instance 1234 to `hvac.local:47808`, the allowed
+origin is `bacnet://hvac.local`. A device refusal ends the write. A
+missing reply leaves the result unknown and the command is not repeated.
 
 SNMP: a SET must name the object's type, which the AID does not give.
 DataLink reads it with a GET once, keeps it until it restarts, and
@@ -379,7 +387,7 @@ The device writer works like the AAS writer of
 * A write that may have reached the device and got no clear answer, such
   as a timeout after sending, is retried only if the operation is
   idempotent: HTTP PUT, Modbus writes, the OPC UA Write service, MQTT
-  publishes, SNMP SETs and IO-Link writes. HTTP POST and PATCH and IO-Link
+  publishes, SNMP SETs and IO-Link writes. BACnet writes, HTTP POST and PATCH and IO-Link
   commands are not retried. The plan is `failing`
   with the error that the outcome is unknown, until the next value.
 * A refused write is not retried. It is sent again only when the value
