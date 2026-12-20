@@ -19,6 +19,14 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 )
 
+var errS7Size = errors.New("S7 value exceeds the negotiated request size")
+
+// The library also returns S7Error for malformed replies without a PLC code.
+func s7Refused(err error) bool {
+	var e *wire.S7Error
+	return errors.As(err, &e) && (e.Class != 0 || e.Code != 0)
+}
+
 // One outstanding operation per station, including connection setup.
 type s7Session struct {
 	lock chan struct{}
@@ -66,8 +74,7 @@ func (p *Pool) withS7(ctx context.Context, station aid.S7Station, run func(conte
 		connections.Add(context.Background(), 1, s7Connection)
 	}
 	err := run(ctx, s.c)
-	var refusal *wire.S7Error
-	if err != nil && !errors.As(err, &refusal) {
+	if err != nil && !s7Refused(err) && !errors.Is(err, errS7Size) {
 		s.close()
 		return err
 	}
@@ -93,8 +100,7 @@ func (p *Pool) fetchS7(ctx context.Context, d *aid.Property) (any, error) {
 	key := fmt.Sprintf("s7:%v", s.S7Station)
 	return p.guarded(ctx, key, d.Href, func() (any, error) {
 		data, err := p.readS7(ctx, s)
-		var refusal *wire.S7Error
-		if errors.As(err, &refusal) {
+		if errors.Is(err, errS7Size) || (!NotSent(err) && s7Refused(err)) {
 			return nil, answer{err}
 		}
 		return data, err
@@ -112,9 +118,17 @@ func (p *Pool) readS7(ctx context.Context, s *aid.S7) ([]byte, error) {
 			}
 			return err
 		}
+		// One scalar must come from a single response, even for long strings.
+		if s.Address.Size > c.PDUSize()-wire.ReadVarRequestOverhead {
+			return errS7Size
+		}
 		res, err := c.ReadArea(ctx, s.Address)
 		if err != nil {
 			return err
+		}
+		// Item refusals have a return code but no wrapped cause in ReadResult.Err.
+		if res.Status == client.ReadStatusRejected && res.ReturnCode != 0 {
+			return wire.ReturnCodeError(res.ReturnCode)
 		}
 		if err = res.Err(); err != nil {
 			return err
@@ -126,27 +140,31 @@ func (p *Pool) readS7(ctx context.Context, s *aid.S7) ([]byte, error) {
 }
 
 func (p *Pool) sendS7(ctx context.Context, s *aid.S7, r *Request) Outcome {
-	tooLarge := errors.New("S7 value exceeds the negotiated write size")
 	err := p.withS7(ctx, s.S7Station, func(ctx context.Context, c *client.Client) error {
 		if s.Type == "BOOL" {
 			return c.WriteBit(ctx, bitAddress(s), r.pdu[0] != 0)
 		}
 		// WriteArea splits large values. Never leave a partial STRING on the PLC.
 		if len(r.pdu) > (c.PDUSize()-wire.WriteVarRequestOverhead)&^1 {
-			return tooLarge
+			return errS7Size
 		}
 		return c.WriteArea(ctx, s.Address, r.pdu)
 	})
-	var refusal *wire.S7Error
+	return s7Outcome(err)
+}
+
+func s7Outcome(err error) Outcome {
 	switch {
 	case err == nil:
 		return Outcome{Result: Written, Reached: true}
-	case errors.Is(err, tooLarge):
+	case NotSent(err):
+		return failed(err, false)
+	case errors.Is(err, errS7Size):
 		return Outcome{Result: Refused, Err: err}
-	case errors.As(err, &refusal):
-		return refused(refusal.Error(), err)
+	case s7Refused(err):
+		return refused(err.Error(), err)
 	default:
-		return failed(err, !NotSent(err))
+		return failed(err, true)
 	}
 }
 

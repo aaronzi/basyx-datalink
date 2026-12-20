@@ -9,10 +9,13 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"net"
 	"os"
 	"testing"
 
 	"github.com/otfabric/go-s7comm/model"
+	"github.com/otfabric/go-s7comm/server"
+	"github.com/otfabric/go-s7comm/wire"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -83,6 +86,19 @@ func TestS7Guard(t *testing.T) {
 	}
 }
 
+func closeS7TestSession(pool *Pool, station aid.S7Station) {
+	session := pool.s7[station]
+	if session == nil {
+		return
+	}
+	session.lock <- struct{}{}
+	if session.idle != nil {
+		session.idle.Stop()
+	}
+	session.close()
+	<-session.lock
+}
+
 // TestSnap7 runs only against the disposable loopback fixture in docs/design.md.
 func TestSnap7(t *testing.T) {
 	if os.Getenv("DATALINK_TEST_SNAP7") != "1" {
@@ -91,15 +107,7 @@ func TestSnap7(t *testing.T) {
 	ctx := t.Context()
 	pool := NewPool(netguard.New([]netguard.Entry{{Host: "127.0.0.1", Ports: []int{11046}}}), nil, aasclient.Repository{}, slog.Default())
 	station := aid.S7Station{Host: "127.0.0.1", Port: 11046, Slot: 1}
-	defer func() {
-		session := pool.s7[station]
-		session.lock <- struct{}{}
-		if session.idle != nil {
-			session.idle.Stop()
-		}
-		session.close()
-		<-session.lock
-	}()
+	defer closeS7TestSession(pool, station)
 	for _, area := range []model.Area{model.AreaDB, model.AreaInputs, model.AreaOutputs, model.AreaMerkers} {
 		a := model.Address{Area: area}
 		if area == model.AreaDB {
@@ -144,5 +152,76 @@ func TestSnap7(t *testing.T) {
 			t.Fatalf("refusal: %+v", out)
 		}
 		check("REAL", "number", 0, 4, 23.5, false)
+	}
+}
+
+func TestS7WriteOutcomes(t *testing.T) {
+	setup := notSent{&wire.S7Error{Class: 0x83, Code: 1}}
+	if out := s7Outcome(setup); out.Result != Failed || out.Reached {
+		t.Fatalf("setup: %+v", out)
+	}
+	if out := s7Outcome(wire.ReturnCodeError(5)); out.Result != Refused || !out.Reached {
+		t.Fatalf("refusal: %+v", out)
+	}
+	malformed := wire.ParseWriteVarResponse([]byte{wire.FuncWriteVar, 1}, nil)
+	if out := s7Outcome(malformed); out.Result != Failed || !out.Reached {
+		t.Fatalf("missing write code: %+v", out)
+	}
+}
+
+func TestS7SmallPDU(t *testing.T) {
+	ctx := t.Context()
+	srv, err := server.New(server.Config{MaxPDUSize: 240})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	data := make([]byte, 256)
+	data[0], data[1], data[2] = 214, 1, 'A'
+	if err := srv.RegisterDB(1, data, server.AreaOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() { _ = srv.Serve(ctx, ln) }()
+	port := ln.Addr().(*net.TCPAddr).Port
+	pool := NewPool(netguard.New([]netguard.Entry{{Host: "127.0.0.1", Ports: []int{port}}}), nil, aasclient.Repository{}, slog.Default())
+	s := &aid.S7{S7Station: aid.S7Station{Host: "127.0.0.1", Port: port, Slot: 1}, Type: "STRING", Address: model.Address{Area: model.AreaDB, DBNumber: 2, Size: 216}}
+	d := &aid.Property{S7: s, Binding: aid.BindingS7, Type: "string"}
+	src := plan.Source{Device: d}
+	defer closeS7TestSession(pool, s.S7Station)
+	for range 3 {
+		if _, err := pool.Read(ctx, src); !s7Refused(err) {
+			t.Fatalf("missing DB: %v", err)
+		}
+	}
+	s.Address.DBNumber = 1
+	s.Address.Size = 217
+	for range 3 {
+		if _, err := pool.Read(ctx, src); !errors.Is(err, errS7Size) {
+			t.Fatalf("split read: %v", err)
+		}
+	}
+	s.Address.Size = 216
+	if v, err := pool.Read(ctx, src); err != nil || v != "A" {
+		t.Fatalf("valid neighbor: %v %v", v, err)
+	}
+	for _, size := range []int{212, 213} {
+		s.Address.Size = size
+		req, err := pool.Prepare(ctx, d, "B")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := pool.Send(ctx, d, req)
+		if size == 212 && out.Result != Written || size == 213 && (out.Result != Refused || out.Reached) {
+			t.Fatalf("size %d: %+v", size, out)
+		}
+		got, err := srv.Read(server.AreaDB, 1, 0, 3)
+		if err != nil || !bytes.Equal(got, []byte{210, 1, 'B'}) {
+			t.Fatalf("partial write: %v %v", got, err)
+		}
 	}
 }

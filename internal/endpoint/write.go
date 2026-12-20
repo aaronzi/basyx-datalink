@@ -65,7 +65,7 @@ type Request struct {
 	Payload string `json:"payload,omitempty"`
 
 	body    []byte
-	pdu     []byte      // Modbus
+	pdu     []byte      // Modbus PDU or S7 value
 	variant *ua.Variant // OPC UA
 	bacnet  *bacnet.ApplicationValue
 	snmp    *gosnmp.SnmpPDU // SNMP

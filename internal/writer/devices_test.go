@@ -416,6 +416,7 @@ func TestRepeatable(t *testing.T) {
 		{"HTTP PUT", &aid.Property{Binding: aid.BindingHTTP, Method: "PUT"}, true},
 		{"HTTP POST", &aid.Property{Binding: aid.BindingHTTP, Method: "POST"}, false},
 		{"Modbus", &aid.Property{Binding: aid.BindingModbus}, true},
+		{"S7 write", &aid.Property{Binding: aid.BindingS7, S7: &aid.S7{}}, false},
 		{"BACnet WriteProperty", &aid.Property{Binding: aid.BindingBACnet, BACnet: &aid.BACnet{}}, false},
 		{"IO-Link process data", &aid.Property{Binding: aid.BindingIOLink, Method: "POST", IOLink: &aid.IOLink{}}, true},
 		{"IO-Link setting", &aid.Property{Binding: aid.BindingIOLink, Method: "POST", IOLink: &aid.IOLink{Parameter: true}}, true},

@@ -458,6 +458,8 @@ offset 32 and S7 type `REAL`. The wire format is big-endian.
 * `number` also accepts `REAL` (32 bits) and `LREAL` (64 bits).
 * `string` uses `STRING`. The offset addresses the capacity byte, followed
   by the current length and the ASCII bytes. Reserve capacity plus two bytes.
+  DataLink refuses reads and writes that would split one scalar across
+  multiple requests at the negotiated PDU size.
 
 Classic S7comm over ISO-on-TCP provides no authentication or encryption.
 Use a trusted, isolated network and allow only the PLC host and port.
