@@ -605,7 +605,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 		return src, target, nil
 	case device.BACnet != nil && device.BACnet.COV:
 		src.Device = device
-	case device.Binding == aid.BindingS7, device.Binding == aid.BindingBACnet, device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
+	case device.Binding == aid.BindingMTConnect, device.Binding == aid.BindingS7, device.Binding == aid.BindingBACnet, device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
 		src.Device, src.Interval = device, interval
 	case device.Binding == aid.BindingMQTT:
 		src.Device = device // pushed

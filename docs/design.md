@@ -75,7 +75,7 @@ Non-goals (in line with #1):
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
-* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA, Siemens S7, BACnet/IP, SNMP and IO-Link
+* Protocols beyond HTTP, MTConnect, MQTT, Modbus TCP, OPC UA, Siemens S7, BACnet/IP, SNMP and IO-Link
   through a master's REST API. SNMP traps and SNMPv3. IO-Link over
   PROFINET.
 
@@ -387,7 +387,7 @@ element is an AAS source.
 
 For a device source, the compiler takes from the AID:
 
-* the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
+* the binding, from the interface's supplemental semantic ID (HTTP, MTConnect, MQTT,
   Modbus, OPC UA, S7, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
@@ -429,6 +429,25 @@ A death or new node birth fails the source until a new DBIRTH. Losing
 the MQTT session invalidates aliases. A new subscription, including
 a one-off read, can miss the birth and wait for named data or another
 birth. DataLink sends no STATE or rebirth requests.
+
+**MTConnect** is a read-only BaSyx extension of AID 1.2. Use supplemental
+semantic ID `https://eclipse.dev/basyx/datalink/mtconnect`. Set
+`EndpointMetadata.base` to an HTTP(S) agent URL, optionally including
+the device path, without credentials, query or fragment. For example,
+`https://agent.example/OKUMA` gives `GET /OKUMA/current`. The client,
+allowlist, 1 MiB response limit and credentials are those of HTTP.
+Use `nosec` or `basic` with a credential bound to the agent's origin.
+
+A top-level scalar property's form has `mtconnect_dataItemId` (string)
+instead of an `href`. Copy the exact ID from the agent's probe, such as
+`LS1speed` for the OKUMA spindle speed. The ID selects an observation from
+a shared XML snapshot. DataLink parses it once with Go's `encoding/xml`
+and converts each sample or event to the property's type. For a single
+condition the value is its level, such as `Fault`. Missing, repeated,
+structured and `UNAVAILABLE` observations give that source an error and
+no value. Other data items in the same response can still be read.
+Polling can miss intermediate changes. No JSON, sequence tracking
+through `/sample` or MTConnect device sinks.
 
 **Siemens S7** is a BaSyx extension of AID 1.2. Give the interface
 the supplemental semantic ID `https://eclipse.dev/basyx/datalink/s7`.
@@ -676,6 +695,7 @@ How a device source is read depends on the binding:
 
 | Binding | Read | Push |
 |---|---|---|
+| MTConnect | XML snapshot of `/current` | none |
 | HTTP | polled | none in the MVP |
 | MQTT | none | subscribe (`mqv_controlPacket: subscribe`) |
 | Modbus TCP | polled | none |
@@ -1814,6 +1834,50 @@ content.
 [aas-client]: https://github.com/eclipse-aascw/aas-client3.2-golang
 [aas-core]: https://github.com/eclipse-aascw/aas-core3.2-golang
 [gopher-lua]: https://github.com/yuin/gopher-lua
+
+## Testing MTConnect with the reference agent
+
+Run this optional test from the repository root with Docker. The
+[reference agent](https://github.com/mtconnect/cppagent/tree/v2.8.0.7)
+runs separately. Its OKUMA adapter receives a spindle speed via SHDR
+on the container's loopback interface.
+
+```sh
+(
+  set -e
+  dir=$(mktemp -d)
+  curl -fsSL https://raw.githubusercontent.com/mtconnect/cppagent/v2.8.0.7/demo/agent/Devices.xml -o "$dir/Devices.xml"
+  cat > "$dir/agent.cfg" <<'CFG'
+Devices = /mtconnect/config/Devices.xml
+SchemaVersion = 2.7
+Port = 5000
+Adapters {
+  OKUMA {
+    Port = 7878
+    Host = 127.0.0.1
+    ReconnectInterval = 500
+  }
+  Mazak {
+    Port = 7879
+    Host = 127.0.0.1
+  }
+}
+logger_config {
+  output = cout
+  level = warning
+}
+CFG
+  agent=$(docker run -d -p 127.0.0.1:15049:5000 -v "$dir:/mtconnect/config:ro" \
+    mtconnect/agent@sha256:f607c14465fd490e8539307ae86a0ca8e531bdc9fb65190a2f118c06be25acfe)
+  trap 'docker rm -f "$agent"' EXIT
+  docker exec -d "$agent" sh -c 'while :; do echo "|avail|AVAILABLE|S1speed|1200"; sleep 1; done | nc -l -s 127.0.0.1 -p 7878'
+  for i in $(seq 1 30); do
+    curl -fs http://127.0.0.1:15049/OKUMA/current | grep -q 'dataItemId="LS1speed"[^>]*>1200<' && break
+    sleep 1
+  done
+  DATALINK_TEST_MTCONNECT=1 go test -count=1 -run MTConnect ./internal/endpoint
+)
+```
 
 ## Testing the S7 extension with Snap7
 

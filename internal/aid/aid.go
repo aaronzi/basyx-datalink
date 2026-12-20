@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -38,14 +39,15 @@ const (
 
 // The bindings DataLink knows.
 const (
-	BindingHTTP   = "http"
-	BindingMQTT   = "mqtt"
-	BindingS7     = "s7"
-	BindingModbus = "modbus"
-	BindingOPCUA  = "opcua"
-	BindingBACnet = "bacnet"
-	BindingSNMP   = "snmp"
-	BindingIOLink = "iolink"
+	BindingMTConnect = "mtconnect"
+	BindingHTTP      = "http"
+	BindingMQTT      = "mqtt"
+	BindingS7        = "s7"
+	BindingModbus    = "modbus"
+	BindingOPCUA     = "opcua"
+	BindingBACnet    = "bacnet"
+	BindingSNMP      = "snmp"
+	BindingIOLink    = "iolink"
 )
 
 // IsAID tells whether the submodel is an AID of any version.
@@ -70,6 +72,7 @@ type Property struct {
 	Href            string
 	Method          string // htv_methodName, for HTTP
 	ContentType     string // of the form, else of the endpoint
+	MTConnectID     string // mtconnect_dataItemId in an MTConnect form
 	SparkplugMetric string // sparkplug_metric on a Sparkplug B MQTT form
 	QoS             byte   // mqv_qos, for MQTT
 	Retain          bool   // mqv_retain, for MQTT writes
@@ -219,11 +222,14 @@ func propertyAt(submodel types.ISubmodel, target aasutil.Target, write bool) (p 
 	if href, err := url.Parse(p.Href); p.Base == "" && err == nil && href.IsAbs() && href.Host != "" {
 		p.Base = href.Scheme + "://" + href.Host + "/"
 	}
+	if (p.Binding == BindingHTTP || p.Binding == BindingMTConnect) && len(aasutil.Children(aasutil.Child(form, "", "htv_headers"))) > 0 {
+		return nil, true, fmt.Errorf("htv_headers is not supported yet")
+	}
 	switch p.Binding {
+	case BindingMTConnect:
+		p.MTConnectID = aasutil.PropertyValue(form, "", "mtconnect_dataItemId")
+		err = p.resolveMTConnect(write)
 	case BindingHTTP:
-		if len(aasutil.Children(aasutil.Child(form, "", "htv_headers"))) > 0 {
-			return nil, true, fmt.Errorf("htv_headers is not supported yet")
-		}
 		err = p.resolveHTTP(write)
 	case BindingMQTT:
 		p.SparkplugMetric = aasutil.PropertyValue(form, "", "sparkplug_metric")
@@ -245,6 +251,34 @@ func propertyAt(submodel types.ISubmodel, target aasutil.Target, write bool) (p 
 		return nil, true, err
 	}
 	return p, true, nil
+}
+
+// resolveMTConnect fixes the request target. The data item ID selects an
+// observation in the response and is never part of the URL.
+func (p *Property) resolveMTConnect(write bool) error {
+	switch {
+	case write:
+		return fmt.Errorf("MTConnect is read-only")
+	case len(p.Keys) > 0 || p.Type != "number" && p.Type != "integer" && p.Type != "boolean" && p.Type != "string":
+		return fmt.Errorf("MTConnect requires a top-level scalar property")
+	case strings.TrimSpace(p.MTConnectID) == "" || strings.TrimSpace(p.MTConnectID) != p.MTConnectID:
+		return fmt.Errorf("MTConnect requires mtconnect_dataItemId without surrounding whitespace")
+	case p.Href != "" || p.Method != "GET":
+		return fmt.Errorf("MTConnect reads current with GET and no form href")
+	}
+	u, err := baseURL(p.Base, "http", "https")
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(p.Base, "?#") || strings.HasSuffix(u.Host, ":") {
+		return fmt.Errorf("MTConnect requires an HTTP or HTTPS agent base without credentials, query or fragment")
+	}
+	if u.Port() != "" {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return fmt.Errorf("invalid MTConnect agent port")
+		}
+	}
+	p.Href = u.JoinPath("current").String()
+	p.ContentType = "application/xml"
+	return nil
 }
 
 // resolveHTTP resolves the href against the base. The href must stay at the
@@ -486,6 +520,8 @@ func bindingOf(itf types.ISubmodelElement) string {
 			continue
 		}
 		switch v := ref.Keys()[0].Value(); v {
+		case "https://eclipse.dev/basyx/datalink/mtconnect":
+			return BindingMTConnect
 		case bindingHTTPID:
 			return BindingHTTP
 		case bindingMQTTID:

@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Read scalar MTConnect data items by ID from the agent's XML
+  `/current` snapshot. Skip unavailable observations (#49).
+
 * Poll absolute Siemens S7 addresses and write scalar values through
   the BaSyx AID extension when `devices.writes.allow` permits it (#46).
 

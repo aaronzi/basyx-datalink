@@ -456,3 +456,29 @@ func TestS7Mapping(t *testing.T) {
 		t.Fatal(p.Findings)
 	}
 }
+
+func TestMTConnectMapping(t *testing.T) {
+	const itf = "InterfaceMODBUS"
+	setup := func(env map[string]any) {
+		dig(env, "submodels", 0, "submodelElements", itf, "supplementalSemanticIds", 0, "keys", 0).(map[string]any)["value"] = "https://eclipse.dev/basyx/datalink/mtconnect"
+		set(endpoint(env, itf), "base", "https://agent.example/OKUMA/")
+		for _, name := range []string{"current_l1", "current_l2", "current_l3", "frequency"} {
+			f := forms(env, itf, name)
+			set(f, "href", "")
+			set(f, "mtconnect_dataItemId", "LS1speed")
+		}
+	}
+	p := edited(t, setup)[2]
+	if len(p.Findings) != 0 {
+		t.Fatal(p.Findings)
+	}
+	src := p.Sources[0]
+	if src.Interval == 0 || src.Device.MTConnectID != "LS1speed" || src.Device.Href != "https://agent.example/OKUMA/current" || src.Device.ContentType != "application/xml" {
+		t.Fatal(src, src.Device)
+	}
+	allow := plan.WriteAllow{AID: aidID, Interface: itf, Origin: "https://agent.example", From: []string{operationalID}}
+	p = compileWrites(t, writeOptions(allow), func(env map[string]any) { setup(env); reverse(env, 2, false) })[2]
+	if !strings.Contains(strings.Join(p.Findings, " "), "MTConnect is read-only") {
+		t.Fatal(p.Findings)
+	}
+}
