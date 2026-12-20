@@ -489,12 +489,10 @@ func TestENIPMapping(t *testing.T) {
 		dig(env, "submodels", 0, "submodelElements", itf, "supplementalSemanticIds", 0, "keys", 0).(map[string]any)["value"] = "https://eclipse.dev/basyx/datalink/ethernetip"
 		ep := endpoint(env, itf)
 		set(ep, "base", "enip://PLC")
-
 		set(ep, "enip_slot", "1")
 		for name, tag := range map[string]string{"power_total": "Power", "energy_total": "Energy"} {
 			f := forms(env, itf, name)
 			set(f, "href", "")
-
 			set(f, "enip_tag", tag)
 			set(f, "enip_type", "REAL")
 		}
@@ -525,15 +523,20 @@ func TestENIPMapping(t *testing.T) {
 	if f := compileWrites(t, writeOptions(allow), func(env map[string]any) { write(env); attributes(env) })[0].Findings; !strings.Contains(strings.Join(f, " "), "same property") {
 		t.Fatal(f)
 	}
-	same := func(env map[string]any) { set(forms(env, "InterfaceMQTT", "energy_total"), "enip_tag", "POWER") }
-	p = compileWrites(t, writeOptions(allow), func(env map[string]any) { write(env); same(env) })[0]
-	if !strings.Contains(strings.Join(p.Findings, " "), "same property") {
-		t.Fatal(p.Findings)
+	for _, tag := range []string{"POWER", "Power[0]", "Power[0,0]", "Power[0,0,0]", "Power[1]"} {
+		p = compileWrites(t, writeOptions(allow), func(env map[string]any) {
+			write(env)
+			set(forms(env, "InterfaceMQTT", "energy_total"), "enip_tag", tag)
+		})[0]
+		duplicate := strings.Contains(strings.Join(p.Findings, " "), "same property")
+		if tag == "Power[1]" && len(p.Findings) != 0 || tag != "Power[1]" && !duplicate {
+			t.Fatalf("%s: %v", tag, p.Findings)
+		}
 	}
 	allow.From = []string{aidID}
 	p = compileWrites(t, writeOptions(allow), func(env map[string]any) {
 		setup(env)
-		same(env)
+		set(forms(env, "InterfaceMQTT", "energy_total"), "enip_tag", "POWER[0]")
 		m := mapping(env, 0)
 		sources := dig(m, "value", "Sources").(map[string]any)
 		sinks := dig(m, "value", "Sinks").(map[string]any)

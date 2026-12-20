@@ -334,7 +334,8 @@ run to inspect the route, target, type and converted value.
 
 Loop and duplicate checks compare host, port, route and either the
 case-insensitive tag or the three numeric identifiers, independently
-of the type. They cannot detect PLC aliases or different routes to
+of the type. A bare array name and its first element count as the same
+target. They cannot detect PLC aliases or different routes to
 the same physical target.
 
 For Siemens S7 use the [AID extension](design.md) with the same address

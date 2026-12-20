@@ -164,7 +164,16 @@ func node(submodel, path string, d *aid.Property) string {
 		return fmt.Sprintf("modbus://%s/%d/%s/%d", m.Host, m.Unit, table, m.Address)
 	case d != nil && d.OPCUA != nil:
 		return d.OPCUA.Endpoint + "#" + d.OPCUA.NodeID
-	case d != nil && (d.BACnet != nil || d.S7 != nil || d.ENIP != nil):
+	case d != nil && d.ENIP != nil:
+		// A one-element operation on the array name starts at element zero.
+		// Only the comparison key changes. Keep the requested tag on the wire.
+		for _, suffix := range []string{"[0]", "[0,0]", "[0,0,0]"} {
+			if base, ok := strings.CutSuffix(d.Href, suffix); ok {
+				return base
+			}
+		}
+		return d.Href
+	case d != nil && (d.BACnet != nil || d.S7 != nil):
 		return d.Href
 	case d != nil && d.SNMP != nil:
 		return d.Href // snmp://host:port/OID

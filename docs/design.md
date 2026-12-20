@@ -474,7 +474,9 @@ Polling and [writing](writing-to-assets.md) use explicit messaging only.
 Logix reads check the returned type. Get Attribute Single returns bytes
 without a type identifier. Check the device manual for the exact type
 before enabling a mapping. No implicit I/O, bit suffixes, structures,
-whole arrays, browsing or CIP Security.
+whole arrays, browsing or CIP Security. Packed Logix BOOL arrays are
+addressed as DWORDs, so their individual bits cannot be read or written
+as BOOL. A scalar BOOL tag or BOOL member of an indexed structure is fine.
 
 **Siemens S7** is a BaSyx extension of AID 1.2. Give the interface
 the supplemental semantic ID `https://eclipse.dev/basyx/datalink/s7`.
