@@ -91,6 +91,12 @@ func TestSparkplugBroker(t *testing.T) {
 		publish("DBIRTH", birth0)
 		check(1.25)
 	}
+	// P and T both claim alias zero. Neither may update the source.
+	publish("DBIRTH", birth0+"12050a01501000")
+	check(nil)
+	publish("DDATA", data0)
+	publish("DBIRTH", birth9)
+	check(3.25)
 	publish("DBIRTH", birth9+"ff")
 	check(nil)
 	publish("DDATA", data0)
@@ -140,5 +146,68 @@ func TestSparkplugCommand(t *testing.T) {
 		if got := hex.EncodeToString(timestampCommand(r.body, time.UnixMilli(123))); got != tc.wire || r.Payload != "T = "+lexical(tc.value) {
 			t.Errorf("%s: %s (%s)", tc.typ, got, r.Payload)
 		}
+	}
+}
+
+func TestSparkplugRefusedDeath(t *testing.T) {
+	const death = "spBv1.0/g/DDEATH/e/d"
+	const birth = "spBv1.0/g/DBIRTH/e/d"
+	old := subscribeRetry
+	subscribeRetry = 100 * time.Millisecond
+	t.Cleanup(func() { subscribeRetry = old })
+	b := mqtttest.New(t, death)
+	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	d := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "spBv1.0/g/DDATA/e/d", SparkplugMetric: "T", Type: "number"}
+	deliveries := make(chan delivery, 32)
+	for range 2 {
+		stop, err := pool.Subscribe(t.Context(), plan.Source{Device: d}, func(v any, err error) { deliveries <- delivery{v, err} })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		if got := receive(t, deliveries); got.err == nil {
+			t.Fatalf("wanted subscription error, got %+v", got)
+		}
+	}
+	await(t, b.Subscribed, birth)
+	raw, _ := hex.DecodeString(birth0)
+	b.Publish(birth, string(raw))
+	// A second refusal fences off the first birth.
+	for b.Count(death) < 2 {
+		await(t, b.Subscribed, death)
+	}
+	if got := receive(t, deliveries); got.err == nil {
+		t.Fatalf("accepted a value without DDEATH: %+v", got)
+	}
+	b.Refuse("")
+	raw, _ = hex.DecodeString(birth9)
+	timeout := time.After(4 * time.Second)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			b.Publish(birth, string(raw))
+		case got := <-deliveries:
+			if got.err == nil {
+				if got.value != 3.25 {
+					t.Fatalf("accepted blocked birth: %+v", got)
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("subscription did not recover")
+		}
+	}
+}
+
+func TestSparkplugInitialNodeBirth(t *testing.T) {
+	var s sparkplugState
+	if v, err := s.read("NBIRTH", "T", nil); v != nil || err != nil {
+		t.Fatalf("early result %v, %v", v, err)
+	}
+	raw, _ := hex.DecodeString(birth0)
+	if v, err := s.read("DBIRTH", "T", raw); v != 1.25 || err != nil {
+		t.Fatalf("got %v, %v", v, err)
 	}
 }

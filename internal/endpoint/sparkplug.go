@@ -23,10 +23,17 @@ type sparkplugState struct {
 	aliased  bool
 	datatype uint64
 	offline  bool
+	seen     bool
 }
 
 func (s *sparkplugState) reset(offline bool) {
 	s.aliased, s.datatype, s.offline = false, 0, offline
+}
+
+func (s *sparkplugState) disconnect() {
+	s.mu.Lock()
+	s.reset(s.offline)
+	s.mu.Unlock()
 }
 
 // A DBIRTH may have gone by while our clean MQTT session was down.
@@ -42,10 +49,7 @@ func (b *broker) resetSparkplug() {
 	}
 	b.mu.Unlock()
 	for _, h := range active {
-		s := &h.sparkplug
-		s.mu.Lock()
-		s.reset(s.offline)
-		s.mu.Unlock()
+		h.sparkplug.disconnect()
 		h.deliver(nil, errors.New("lost Sparkplug B connection"))
 	}
 }
@@ -66,7 +70,14 @@ func (s *sparkplugState) receive(h *handler, topic string, body []byte) {
 func (s *sparkplugState) read(verb, name string, body []byte) (any, error) {
 	birth := verb == "DBIRTH"
 	switch verb {
-	case "NDEATH", "DDEATH", "NBIRTH":
+	case "NBIRTH":
+		// A new one-off read can see NBIRTH immediately before DBIRTH.
+		if !s.seen {
+			s.reset(true)
+			return nil, nil
+		}
+		fallthrough
+	case "NDEATH", "DDEATH":
 		s.reset(true)
 		return nil, fmt.Errorf("received Sparkplug B %s, waiting for DBIRTH", verb)
 	case "DBIRTH":
@@ -83,6 +94,7 @@ func (s *sparkplugState) read(verb, name string, body []byte) (any, error) {
 	// saving an alias or delivering a value.
 	var selected sparkMetric
 	found := false
+	aliases := map[uint64]bool{}
 	for len(body) > 0 {
 		num, typ, n := protowire.ConsumeField(body)
 		if n < 0 {
@@ -101,6 +113,12 @@ func (s *sparkplugState) read(verb, name string, body []byte) (any, error) {
 		m, err := parseMetric(raw)
 		if err != nil {
 			return nil, err
+		}
+		if birth && m.aliased {
+			if aliases[m.alias] {
+				return nil, fmt.Errorf("duplicate DBIRTH alias %d", m.alias)
+			}
+			aliases[m.alias] = true
 		}
 		if m.name != name && !(m.name == "" && s.aliased && m.aliased && m.alias == s.alias) {
 			continue
@@ -125,6 +143,7 @@ func (s *sparkplugState) read(verb, name string, body []byte) (any, error) {
 	if selected.datatype == 0 {
 		selected.datatype = s.datatype
 	}
+	s.seen = true
 	return selected.scalar()
 }
 

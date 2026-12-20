@@ -333,14 +333,11 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 		connections.Add(context.Background(), 1, mqttConnection)
 	}
 	h := &handler{device: d, deliver: deliver}
-	var first []string
-	for _, topic := range topics {
-		if b.add(topic, h) {
-			first = append(first, topic)
-		}
-	}
+	first, refused := b.add(topics, h)
 	p.mu.Unlock()
-
+	if refused != nil {
+		h.deliver(nil, refused)
+	}
 	for _, topic := range first {
 		b.subscribe(ctx, b.cm, topic, d.QoS)
 	}
@@ -388,6 +385,7 @@ type broker struct {
 	mu      sync.Mutex
 	topics  map[string]map[*handler]bool
 	qos     map[string]byte
+	refused map[string]error       // required topics awaiting a successful retry
 	retries map[string]*time.Timer // at most one pending retry per topic
 }
 
@@ -395,7 +393,7 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
 	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry,
-		topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
+		refused: map[string]error{}, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
 	server := &url.URL{Scheme: "mqtt", Host: host}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{server},
@@ -449,16 +447,22 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 	return b, nil
 }
 
-// add registers the handler and tells whether it is the topic's first.
-func (b *broker) add(topic string, h *handler) bool {
+// Register all topics together so a new source inherits existing refusals.
+func (b *broker) add(topics []string, h *handler) (first []string, refused error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.topics[topic] == nil {
-		b.topics[topic] = map[*handler]bool{}
-		b.qos[topic] = h.device.QoS
+	for _, topic := range topics {
+		if b.topics[topic] == nil {
+			b.topics[topic] = map[*handler]bool{}
+			b.qos[topic] = h.device.QoS
+			first = append(first, topic)
+		}
+		b.topics[topic][h] = true
+		if err := b.refused[topic]; err != nil && h.device.SparkplugMetric != "" {
+			refused = err
+		}
 	}
-	b.topics[topic][h] = true
-	return len(b.topics[topic]) == 1
+	return first, refused
 }
 
 // remove unregisters the handler and tells whether it was the topic's last
@@ -470,6 +474,7 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 	if len(b.topics[topic]) == 0 {
 		delete(b.topics, topic)
 		delete(b.qos, topic)
+		delete(b.refused, topic)
 		b.stopRetry(topic)
 		last = true
 	}
@@ -491,6 +496,9 @@ func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, 
 	_, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: topic, QoS: qos}}})
 	switch {
 	case err == nil:
+		b.mu.Lock()
+		delete(b.refused, topic)
+		b.mu.Unlock()
 	case errors.Is(err, autopaho.ConnectionDownError):
 		// resubscribe covers it once the connection is up.
 		b.log.Debug("MQTT subscribe deferred", "topic", topic)
@@ -537,7 +545,16 @@ func (b *broker) resubscribe(cm *autopaho.ConnectionManager) {
 func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 	b.mu.Lock()
 	var handlers []*handler
+	// Do not report a healthy value when a lifecycle subscription failed.
+collect:
 	for h := range b.topics[pr.Packet.Topic] {
+		if h.device.SparkplugMetric != "" {
+			for topic := range b.refused {
+				if b.topics[topic][h] {
+					continue collect
+				}
+			}
+		}
 		handlers = append(handlers, h)
 	}
 	b.mu.Unlock()
@@ -563,6 +580,9 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 // every handler.
 func (b *broker) fail(topic string, err error) {
 	b.mu.Lock()
+	if topic != "" && len(b.topics[topic]) > 0 {
+		b.refused[topic] = err
+	}
 	handlers := map[*handler]bool{}
 	for t, hs := range b.topics {
 		if topic != "" && t != topic {
@@ -574,6 +594,9 @@ func (b *broker) fail(topic string, err error) {
 	}
 	b.mu.Unlock()
 	for h := range handlers {
+		if h.device.SparkplugMetric != "" {
+			h.sparkplug.disconnect()
+		}
 		h.deliver(nil, err)
 	}
 }
