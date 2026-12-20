@@ -44,6 +44,7 @@ func parseMTConnect(body []byte) (mtSnapshot, error) {
 			Condition mtGroup
 		} `xml:"Streams>DeviceStream>ComponentStream"`
 	}
+	body = bytes.TrimPrefix(body, []byte("\uFEFF"))
 	decoder := xml.NewDecoder(bytes.NewReader(body))
 	// Require one complete document, with only XML metadata and whitespace
 	// outside its root. Decode alone would skip leading text and ignore a tail.
@@ -92,7 +93,7 @@ func (s mtSnapshot) add(group mtGroup, condition bool) {
 		switch {
 		case duplicate:
 			v.problem = "multiple current observations"
-		case item.XMLName.Local == "Unavailable" || strings.TrimSpace(item.Text) == "UNAVAILABLE":
+		case condition && item.XMLName.Local == "Unavailable", !condition && strings.TrimSpace(item.Text) == "UNAVAILABLE":
 			v.problem = "UNAVAILABLE"
 		case len(item.Children) > 0 || item.SampleCount != "" || item.Count != "":
 			v.problem = "expected a scalar observation"

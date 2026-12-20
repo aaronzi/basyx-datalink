@@ -28,7 +28,7 @@ const mtCurrent = `<?xml version="1.0"?>
 <Events><Block dataItemId="block">N10 &amp; N20</Block>
 <VariableDataSet dataItemId="set"><Entry key="k">1</Entry></VariableDataSet>
 <PowerState dataItemId="dup">ON</PowerState></Events>
-<Condition><Normal dataItemId="level"/><Unavailable dataItemId="alarm"/></Condition>
+<Condition><Normal dataItemId="level"/><Unavailable dataItemId="alarm"/><Fault dataItemId="fault">UNAVAILABLE</Fault></Condition>
 </ComponentStream></DeviceStream><DeviceStream name="mill"><ComponentStream>
 <Events><PartCount dataItemId="parts">0</PartCount><PowerState dataItemId="dup">OFF</PowerState></Events>
 </ComponentStream></DeviceStream></Streams></MTConnectStreams>`
@@ -42,7 +42,7 @@ func TestMTConnectSnapshot(t *testing.T) {
 		id, typ string
 		want    any
 	}{
-		{"S1", "number", 1200.5}, {"parts", "integer", 0.0}, {"block", "string", "N10 & N20"}, {"level", "string", "Normal"},
+		{"S1", "number", 1200.5}, {"parts", "integer", 0.0}, {"block", "string", "N10 & N20"}, {"level", "string", "Normal"}, {"fault", "string", "Fault"},
 		{"S2", "string", nil}, {"alarm", "string", nil}, {"dup", "string", nil}, {"set", "string", nil}, {"series", "string", nil},
 		{"speed", "string", nil}, {"s1", "number", nil}, {"S1", "integer", nil},
 	} {
@@ -50,6 +50,9 @@ func TestMTConnectSnapshot(t *testing.T) {
 		if (err == nil) != (test.want != nil) || v != test.want {
 			t.Errorf("%s: %v, %v", test.id, v, err)
 		}
+	}
+	if _, err := parseMTConnect([]byte("\uFEFF" + mtCurrent)); err != nil {
+		t.Errorf("UTF-8 BOM: %v", err)
 	}
 	for _, bad := range []string{"<MTConnectError/>", "<html/>", mtCurrent[:len(mtCurrent)-10], "bad" + mtCurrent, mtCurrent + "bad", mtCurrent + mtCurrent} {
 		if _, err := parseMTConnect([]byte(bad)); err == nil {
