@@ -13,6 +13,9 @@ import (
 func TestENIPAddress(t *testing.T) {
 	for _, tc := range []struct{ base, slot, tag, class, instance, attr, typ, property, want string }{
 		{"enip://PLC/", "0", "Program:Main.Speed[1].PV", "", "", "", "REAL", "number", "enip://plc:44818/1/0/tag/program:main.speed[1].pv"},
+		{"enip://PLC", "", "pRoGrAm:K.Speed", "", "", "", "REAL", "number", "enip://plc:44818/direct/tag/program:k.speed"},
+		{"enip://PLC", "", "Program:K.Speed", "", "", "", "REAL", "number", ""},
+		{"enip://PLC", "", "Program:ſ.Speed", "", "", "", "REAL", "number", ""},
 		{"enip://[::1]:45000", "", "", "0100", "1", "005", "DINT", "integer", "enip://[::1]:45000/direct/attribute/100/1/5"},
 		{"enip://plc", "255", "", "1", "0", "1", "BOOL", "boolean", "enip://plc:44818/1/255/attribute/1/0/1"},
 		{"enip://plc", "256", "Speed", "", "", "", "INT", "integer", ""},

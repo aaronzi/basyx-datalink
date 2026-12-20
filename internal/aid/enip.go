@@ -42,7 +42,7 @@ const (
 	enipMember = enipSymbol + `(\[` + enipIndex + `(,` + enipIndex + `){0,2}\])?`
 )
 
-var enipTag = regexp.MustCompile(`^(?i:Program:` + enipSymbol + `\.)?` + enipMember + `(\.` + enipMember + `)*$`)
+var enipTag = regexp.MustCompile(`^((?i:Program:)` + enipSymbol + `\.)?` + enipMember + `(\.` + enipMember + `)*$`)
 
 func (p *Property) resolveENIP(endpoint, form []types.ISubmodelElement) error {
 	for _, scheme := range p.Security {
