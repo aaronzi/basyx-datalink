@@ -64,6 +64,12 @@ func TestENIPValues(t *testing.T) {
 			t.Errorf("%s accepted short data", tc.typ)
 		}
 	}
+	for tag, want := range map[string]byte{"Enabled": 0xff, "": 0x01} {
+		req, err := pool.Prepare(t.Context(), enipProperty(tag, cip.TypeBOOL), true)
+		if err != nil || len(req.pdu) != 1 || req.pdu[0] != want {
+			t.Fatalf("BOOL tag %q: want %#x, got %+v, %v", tag, want, req, err)
+		}
+	}
 	d := enipProperty("Temp", cip.TypeREAL)
 	d.Max = "0.1"
 	if _, err := pool.Prepare(t.Context(), d, 0.1); err == nil {
@@ -78,6 +84,25 @@ func TestENIPWriteDisconnect(t *testing.T) {
 	}
 	if out := enipWriteOutcome(ethernetip.ErrConnectionLost); out.Result != Failed || !out.Reached {
 		t.Fatalf("in-flight disconnect has uncertain outcome: %+v", out)
+	}
+}
+
+func TestENIPRoutedWrite(t *testing.T) {
+	for _, tc := range []struct {
+		status cip.GeneralStatus
+		code   cip.ConnectionStatus
+		want   string
+	}{
+		{cip.StatusConnectionFailure, cip.ConnStatusUnconnectedTimedOut, Failed},
+		{cip.StatusConnectionFailure, cip.ConnStatusUnconnectedAckNoReply, Failed},
+		{cip.StatusConnectionFailure, cip.ConnStatusPortNotAvailable, Refused},
+		{cip.StatusRoutingResponseTooLarge, 0, Failed},
+		{cip.StatusInvalidReply, 0, Failed},
+	} {
+		err := &ethernetip.CIPError{Service: cip.ServiceUnconnectedSend, Status: tc.status, Extended: []uint16{uint16(tc.code)}}
+		if out := enipWriteOutcome(err); out.Result != tc.want || !out.Reached {
+			t.Fatalf("%v: %+v", err, out)
+		}
 	}
 }
 

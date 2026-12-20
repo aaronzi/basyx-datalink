@@ -204,6 +204,18 @@ func enipWriteOutcome(err error) Outcome {
 	case NotSent(err), errors.Is(err, ethernetip.ErrNotConnected):
 		return failed(err, false)
 	case errors.As(err, &status):
+		// A bridge can lose the response after forwarding a successful write.
+		switch status.Status {
+		case cip.StatusInvalidReply, cip.StatusRoutingResponseTooLarge, cip.StatusReplyDataTooLarge, cip.StatusPartialTransfer:
+			return failed(err, true)
+		case cip.StatusConnectionFailure:
+			if code, ok := status.ExtendedStatus(); ok && status.Service == cip.ServiceUnconnectedSend {
+				switch cip.ConnectionStatus(code) {
+				case cip.ConnStatusUnconnectedTimedOut, cip.ConnStatusUnconnectedAckNoReply, cip.ConnStatusTimedOut:
+					return failed(err, true)
+				}
+			}
+		}
 		return refused(status.Error(), err)
 	default:
 		return failed(err, true)
