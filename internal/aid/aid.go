@@ -10,6 +10,7 @@ package aid
 
 import (
 	"fmt"
+	"mime"
 	"net"
 	"net/url"
 	"strings"
@@ -65,16 +66,17 @@ type Property struct {
 	// against Base and has Base's origin; for MQTT it is the topic, without
 	// wildcards; for SNMP it is snmp://host:port/OID; for IO-Link it is the
 	// URL of the resource in the master's REST API.
-	Href        string
-	Method      string // htv_methodName, for HTTP
-	ContentType string // of the form, else of the endpoint
-	QoS         byte   // mqv_qos, for MQTT
-	Retain      bool   // mqv_retain, for MQTT writes
-	Modbus      *Modbus
-	OPCUA       *OPCUA
-	BACnet      *BACnet
-	SNMP        *SNMP
-	IOLink      *IOLink
+	Href            string
+	Method          string // htv_methodName, for HTTP
+	ContentType     string // of the form, else of the endpoint
+	SparkplugMetric string // sparkplug_metric on a Sparkplug B MQTT form
+	QoS             byte   // mqv_qos, for MQTT
+	Retain          bool   // mqv_retain, for MQTT writes
+	Modbus          *Modbus
+	OPCUA           *OPCUA
+	BACnet          *BACnet
+	SNMP            *SNMP
+	IOLink          *IOLink
 
 	Type       string   // the JSON schema type: number, integer, boolean, string, object, array
 	Observable bool     // the top-level property's observable, which OPC UA subscribes to
@@ -222,6 +224,7 @@ func propertyAt(submodel types.ISubmodel, target aasutil.Target, write bool) (p 
 		}
 		err = p.resolveHTTP(write)
 	case BindingMQTT:
+		p.SparkplugMetric = aasutil.PropertyValue(form, "", "sparkplug_metric")
 		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"), write)
 	case BindingModbus:
 		err = p.resolveModbus(em, form, write)
@@ -283,6 +286,28 @@ func (p *Property) resolveMQTT(controlPacket string, write bool) error {
 		return err
 	}
 	p.Href = topic
+	media, _, err := mime.ParseMediaType(p.ContentType)
+	if err != nil || media != "application/vnd.sparkplug.b" {
+		if p.SparkplugMetric != "" {
+			return fmt.Errorf("sparkplug_metric requires contentType application/vnd.sparkplug.b")
+		}
+		return nil
+	}
+	verb := "DDATA"
+	if write {
+		verb = "DCMD"
+	}
+	parts := strings.Split(topic, "/")
+	switch {
+	case len(parts) != 5 || parts[0] != "spBv1.0" || parts[2] != verb || parts[1] == "" || parts[3] == "" || parts[4] == "":
+		return fmt.Errorf("a Sparkplug B form requires spBv1.0/<group>/%s/<node>/<device>", verb)
+	case strings.TrimSpace(p.SparkplugMetric) == "":
+		return fmt.Errorf("a Sparkplug B form requires sparkplug_metric")
+	case len(p.Keys) > 0 || (p.Type != "boolean" && p.Type != "integer" && p.Type != "number" && p.Type != "string"):
+		return fmt.Errorf("a Sparkplug B form requires a top-level boolean, integer, number or string")
+	case write && (p.QoS != 0 || p.Retain):
+		return fmt.Errorf("a Sparkplug B DCMD requires QoS 0 and retain false")
+	}
 	return nil
 }
 

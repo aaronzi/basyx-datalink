@@ -38,3 +38,34 @@ func TestCheckTopicFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestSparkplugForm(t *testing.T) {
+	const data = "spBv1.0/plant/DDATA/edge/boiler"
+	const cmd = "spBv1.0/plant/DCMD/edge/boiler"
+	for _, tc := range []struct {
+		topic, metric string
+		write, retain bool
+		qos           byte
+		ok            bool
+	}{
+		{data, "Room/Temp", false, false, 0, true},
+		{cmd, "Setpoint", true, false, 0, true},
+		{data, " ", false, false, 0, false},
+		{cmd, "T", false, false, 0, false},
+		{data, "T", true, false, 0, false},
+		{cmd, "T", true, true, 0, false},
+		{cmd, "T", true, false, 1, false},
+		{"spBv1.0/plant/DDATA/edge", "T", false, false, 0, false},
+		{"spBv1.0//DDATA/edge/boiler", "T", false, false, 0, false},
+		{"spBv1.0/plant/DDATA/+/boiler", "T", false, false, 0, false},
+	} {
+		p := Property{Base: "mqtt://broker", Href: tc.topic, ContentType: "application/vnd.sparkplug.b", Type: "number", SparkplugMetric: tc.metric, Retain: tc.retain, QoS: tc.qos}
+		packet := "subscribe"
+		if tc.write {
+			packet = "publish"
+		}
+		if err := p.resolveMQTT(packet, tc.write); (err == nil) != tc.ok {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

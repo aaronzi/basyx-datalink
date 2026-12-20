@@ -417,6 +417,19 @@ is the topic name without one leading `/`, as in Studio, so `/a/b` and
 `base`. Topic filters with `+` or `#` give an invalid
 mapping, since values are delivered by topic name.
 
+For a Sparkplug B source, set the MQTT form's `contentType` to
+`application/vnd.sparkplug.b` and add a string Property `sparkplug_metric`
+with the exact metric name, for example `Room/Temp`. Use a top-level
+scalar and the device's `href`, for example
+`spBv1.0/plant/DDATA/edge/boiler`. The subscription also needs permission
+to read DBIRTH and DDEATH for that device and NBIRTH and NDEATH for its
+node. DBIRTH supplies an initial value and replaces the metric's alias
+and type. DDATA can carry the name, or just the alias after DBIRTH.
+A death or new node birth fails the source until a new DBIRTH. Losing
+the MQTT session invalidates aliases. A new subscription, including
+a one-off read, can miss the birth and wait for named data or another
+birth. DataLink sends no STATE or rebirth requests.
+
 A BACnet interface (AID 1.2, section 2.24.5 and Annex B) has a base
 such as `bacnet://1234` or `bacnet://.this`. The operator maps the device
 instance or `.this` to a host and optional port in `devices.bacnet`.
@@ -746,6 +759,12 @@ the one of the response or MQTT message, else JSON:
   key.
 * `text/plain`: the payload is parsed according to `type` (`number`,
   `integer`, `boolean`, `string`).
+* `application/vnd.sparkplug.b` on an MQTT form or endpoint selects the
+  scalar subset of [Eclipse Tahu's Protobuf format](https://github.com/eclipse-tahu/tahu/blob/master/sparkplug_b/sparkplug_b.proto).
+  DataLink uses the existing Protobuf wire package. It reads signed and
+  unsigned integer types, Float, Double, Boolean, String, Text, UUID and
+  DateTime (epoch milliseconds). It skips historical samples and unrelated
+  metrics. Null and unsupported values fail the selected source.
 * Numbers are float64, so an `integer` beyond 2^53 - 1 is an error rather
   than a rounded value, as in the AAS client.
 * Modbus: registers are decoded by `modv_type` and the byte and word order

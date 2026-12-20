@@ -24,16 +24,17 @@ type Broker struct {
 	Addr       string      // host:port
 	Subscribed chan string // each subscribed topic, if there is room
 
-	mu         sync.Mutex
-	refused    string
-	conn       net.Conn
-	connects   int
-	subscribes map[string]int
-	qos        map[string]byte
-	password   string // if set, CONNECTs with another one are refused
-	username   string // likewise
-	published  []Message
-	pubcomp    byte // the reason code of PUBCOMPs
+	mu             sync.Mutex
+	beforeUnsuback func([]string)
+	refused        string
+	conn           net.Conn
+	connects       int
+	subscribes     map[string]int
+	qos            map[string]byte
+	password       string // if set, CONNECTs with another one are refused
+	username       string // likewise
+	published      []Message
+	pubcomp        byte // the reason code of PUBCOMPs
 }
 
 // Message is a publication of the client.
@@ -94,6 +95,13 @@ func serve(t testing.TB, ln net.Listener, refused string) *Broker {
 		}
 	}()
 	return b
+}
+
+// BeforeUnsuback runs f before the broker acknowledges an unsubscribe.
+func (b *Broker) BeforeUnsuback(f func([]string)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.beforeUnsuback = f
 }
 
 // RequirePassword refuses CONNECTs with another password.
@@ -225,6 +233,12 @@ func (b *Broker) serve(conn net.Conn) {
 				}
 			}
 		case *packets.Unsubscribe:
+			b.mu.Lock()
+			before := b.beforeUnsuback
+			b.mu.Unlock()
+			if before != nil {
+				before(p.Topics)
+			}
 			ack := packets.NewControlPacket(packets.UNSUBACK)
 			ack.Content.(*packets.Unsuback).PacketID = p.PacketID
 			ack.Content.(*packets.Unsuback).Reasons = make([]byte, len(p.Topics))

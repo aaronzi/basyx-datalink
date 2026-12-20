@@ -60,7 +60,8 @@ edits the two submodels, and DataLink picks up each change.
   are AID 1.2 interfaces, stored next to the shells they belong to. DataLink
   finds them in a submodel repository or through the AAS and submodel
   registries.
-- **Many protocols.** HTTP, MQTT, Modbus TCP, OPC UA, BACnet/IP, SNMP and IO-Link
+- **Many protocols.** HTTP, MQTT (including Sparkplug B), Modbus TCP,
+  OPC UA, BACnet/IP, SNMP and IO-Link
   devices (through the master's REST API), with
   subscriptions where the protocol has them and shared polling otherwise,
   and AAS elements as sources. OPC UA channels can be signed and encrypted.

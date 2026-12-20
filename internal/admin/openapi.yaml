@@ -571,7 +571,7 @@ components:
         dataType:
           type: string
           description: >-
-            The OPC UA or BACnet data type, such as Double, or
+            The OPC UA, BACnet or Sparkplug B data type, such as Double, or
             the type of the SNMP object, such as Integer or OctetString.
         topic:
           type: string
@@ -584,6 +584,8 @@ components:
           description: >-
             The HTTP body or MQTT payload, or the value of an OPC UA write
             or BACnet WriteProperty or SNMP SET.
+            For Sparkplug B this is a preview such as T = 5.25.
+            DataLink builds the binary payload with its timestamp when sending the command.
     LastValue:
       type: object
       required: [value, at]

@@ -299,7 +299,7 @@ change such a write. DataLink logs a warning when such a write plan
 starts, and Studio warns in the mapping editor when a sink is a property
 of such an interface.
 
-MQTT: the payload is encoded as for HTTP. The topic is the form's `href`
+For ordinary MQTT the payload is encoded as for HTTP. The topic is the form's `href`
 as for subscriptions, and a topic with `+` or `#` gives an invalid mapping.
 With QoS 1 or 2, the broker's acknowledgement counts as written; MQTT 5
 reason codes from 0x80, such as 0x87 (not authorized), are refused. With
@@ -308,6 +308,19 @@ counts as sent, not written. In no case does DataLink learn whether the
 device took the value. A retained message is delivered again to the device
 when it subscribes, which is what the AID's author asked for with
 `mqv_retain`.
+
+For Sparkplug B, use the MQTT binding with `mqv_controlPacket` set to
+`publish`, `contentType` set to `application/vnd.sparkplug.b` and the
+string Property `sparkplug_metric` set to the exact name, such as
+`Control/Setpoint`. Use a device topic such as
+`spBv1.0/plant/DCMD/edge/boiler`. Only QoS 0 and retain false are allowed.
+The origin in `devices.writes.allow` is the MQTT broker. A dry run shows
+the name, type and value. The actual command includes a millisecond
+timestamp and one named metric. Use a device that accepts named commands
+of the matching type. DataLink sends `number` as Double, `integer` as
+Int64, `boolean` as Boolean and `string` as String. Alias-only targets
+are unsupported. The loop check treats DDATA and DCMD for the same
+broker, group, node, device and metric as one datapoint.
 
 BACnet/IP: use a separate form for writing, for example a property of
 type `number` with href `/2,1/85` and the supplemental semantic ID

@@ -351,3 +351,57 @@ func TestWriteLoopSameRegister(t *testing.T) {
 		t.Errorf("dry run findings %q", f)
 	}
 }
+
+func TestSparkplugWrites(t *testing.T) {
+	setup := func(env map[string]any) {
+		reverse(env, 0, false)
+		publish(env)
+		for _, metric := range []string{"power_total", "energy_total"} {
+			f := forms(env, "InterfaceMQTT", metric)
+			set(f, "href", "spBv1.0/plant/DCMD/edge/meter")
+			set(f, "contentType", "application/vnd.sparkplug.b")
+			set(f, "sparkplug_metric", metric)
+			set(f, "mqv_qos", "0")
+			set(f, "mqv_retain", "false")
+		}
+	}
+	if p := compileWrites(t, writeOptions(mqttAllow), setup)[0]; len(p.Findings) > 0 || p.Sinks[0].Device.SparkplugMetric != "power_total" {
+		t.Fatalf("distinct metrics: %+v", p.Findings)
+	}
+	if p := compileWrites(t, writeOptions(), setup)[0]; len(p.Findings) == 0 {
+		t.Fatal("write allowed without operator permission")
+	}
+	if p := compileWrites(t, writeOptions(mqttAllow), func(env map[string]any) {
+		setup(env)
+		set(forms(env, "InterfaceMQTT", "energy_total"), "sparkplug_metric", "power_total")
+	})[0]; len(p.Findings) == 0 {
+		t.Fatal("duplicate metric allowed without ordering")
+	}
+}
+
+func TestSparkplugLoop(t *testing.T) {
+	allow := mqttAllow
+	allow.From = []string{aidID}
+	plans := compileWrites(t, writeOptions(allow), func(env map[string]any) {
+		// Reuse the two MQTT properties as the read and write forms of a single metric.
+		m := mapping(env, 0)
+		sources := dig(m, "value", "Sources").(map[string]any)
+		sinks := dig(m, "value", "Sinks").(map[string]any)
+		ref := dig(sources, "value", 1, "value", "Source", "value")
+		dig(sinks, "value", 0, "value", "Sink").(map[string]any)["value"] = ref
+		sources["value"] = sources["value"].([]any)[:1]
+		sinks["value"] = sinks["value"].([]any)[:1]
+		for property, verb := range map[string]string{"power_total": "DDATA", "energy_total": "DCMD"} {
+			f := forms(env, "InterfaceMQTT", property)
+			set(f, "href", "spBv1.0/plant/"+verb+"/edge/meter")
+			set(f, "contentType", "application/vnd.sparkplug.b")
+			set(f, "sparkplug_metric", "Power")
+			set(f, "mqv_qos", "0")
+			set(f, "mqv_retain", "false")
+		}
+		set(forms(env, "InterfaceMQTT", "energy_total"), "mqv_controlPacket", "publish")
+	})
+	if f := strings.Join(plans[0].Findings, "\n"); !strings.Contains(f, "a loop") {
+		t.Fatalf("expected a loop, got %q", f)
+	}
+}

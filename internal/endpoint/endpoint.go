@@ -302,7 +302,12 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	if _, _, _, err := p.credential(d, d.Base); err != nil {
 		return nil, err
 	}
-	topic := d.Href // aid gives the topic name
+	topics := []string{d.Href}
+	if d.SparkplugMetric != "" {
+		parts := strings.Split(d.Href, "/")
+		prefix, node, device := parts[0]+"/"+parts[1]+"/", "/"+parts[3], "/"+parts[4]
+		topics = []string{prefix + "NDEATH" + node, prefix + "NBIRTH" + node, prefix + "DDEATH" + node + device, prefix + "DBIRTH" + node + device, d.Href}
+	}
 
 	// One connection per broker and credential binding, whose secret it
 	// reads on reconnecting; nosec sources share one without a credential.
@@ -327,16 +332,26 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 		p.brokers[key] = b
 		connections.Add(context.Background(), 1, mqttConnection)
 	}
-	h := &handler{device: d, deliver: deliver}
-	first := b.add(topic, h)
+	h := &handler{device: d, deliver: deliver, topics: topics}
+	first, refused := b.add(h)
 	p.mu.Unlock()
-
-	if first {
+	if refused != nil {
+		h.deliver(nil, refused)
+	}
+	for _, topic := range first {
 		b.subscribe(ctx, b.cm, topic, d.QoS)
 	}
 	return func() {
 		p.mu.Lock()
-		last, empty := b.remove(topic, h)
+		var last []string
+		var empty bool
+		for _, topic := range topics {
+			var removed bool
+			removed, empty = b.remove(topic, h)
+			if removed {
+				last = append(last, topic)
+			}
+		}
 		if empty {
 			delete(p.brokers, key)
 			connections.Add(context.Background(), -1, mqttConnection)
@@ -346,15 +361,17 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = b.cm.Disconnect(ctx)
-		} else if last {
-			b.unsubscribe(topic)
+		} else if len(last) > 0 {
+			b.unsubscribe(last)
 		}
 	}, nil
 }
 
 type handler struct {
-	device  *aid.Property
-	deliver func(any, error)
+	sparkplug sparkplugState
+	topics    []string
+	device    *aid.Property
+	deliver   func(any, error)
 }
 
 // broker is one MQTT connection, shared by every plan that uses the broker
@@ -364,9 +381,11 @@ type broker struct {
 	log   *slog.Logger
 	retry time.Duration
 
+	changes sync.RWMutex // order UNSUBSCRIBE against replacement SUBSCRIBEs
 	mu      sync.Mutex
 	topics  map[string]map[*handler]bool
 	qos     map[string]byte
+	blocked map[string]error       // nil while awaiting SUBACK, otherwise the refusal
 	retries map[string]*time.Timer // at most one pending retry per topic
 }
 
@@ -374,7 +393,7 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
 	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry,
-		topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
+		blocked: map[string]error{}, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
 	server := &url.URL{Scheme: "mqtt", Host: host}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{server},
@@ -408,6 +427,10 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 			b.log.Info("connected to MQTT broker")
 			go b.resubscribe(cm) // b.cm may not be set yet
 		},
+		OnConnectionDown: func() bool {
+			b.resetSparkplug()
+			return true
+		},
 		OnConnectError: func(err error) {
 			b.log.Warn("MQTT connection failed", "error", err)
 			b.fail("", err)
@@ -424,16 +447,23 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 	return b, nil
 }
 
-// add registers the handler and tells whether it is the topic's first.
-func (b *broker) add(topic string, h *handler) bool {
+// Register all topics together so a new source inherits existing refusals.
+func (b *broker) add(h *handler) (first []string, refused error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.topics[topic] == nil {
-		b.topics[topic] = map[*handler]bool{}
-		b.qos[topic] = h.device.QoS
+	for _, topic := range h.topics {
+		if b.topics[topic] == nil {
+			b.blocked[topic] = nil
+			b.topics[topic] = map[*handler]bool{}
+			b.qos[topic] = h.device.QoS
+			first = append(first, topic)
+		}
+		b.topics[topic][h] = true
+		if err := b.blocked[topic]; err != nil && h.device.SparkplugMetric != "" {
+			refused = err
+		}
 	}
-	b.topics[topic][h] = true
-	return len(b.topics[topic]) == 1
+	return first, refused
 }
 
 // remove unregisters the handler and tells whether it was the topic's last
@@ -445,6 +475,7 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 	if len(b.topics[topic]) == 0 {
 		delete(b.topics, topic)
 		delete(b.qos, topic)
+		delete(b.blocked, topic)
 		b.stopRetry(topic)
 		last = true
 	}
@@ -452,6 +483,8 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 }
 
 func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, topic string, qos byte) {
+	b.changes.RLock()
+	defer b.changes.RUnlock()
 	// This attempt replaces a pending retry, such as after a reconnection.
 	// A topic whose last plan stopped meanwhile is not subscribed again.
 	b.mu.Lock()
@@ -466,6 +499,9 @@ func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, 
 	_, err := cm.Subscribe(ctx, &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: topic, QoS: qos}}})
 	switch {
 	case err == nil:
+		b.mu.Lock()
+		delete(b.blocked, topic)
+		b.mu.Unlock()
 	case errors.Is(err, autopaho.ConnectionDownError):
 		// resubscribe covers it once the connection is up.
 		b.log.Debug("MQTT subscribe deferred", "topic", topic)
@@ -491,10 +527,21 @@ func (b *broker) stopRetry(topic string) {
 	}
 }
 
-func (b *broker) unsubscribe(topic string) {
+func (b *broker) unsubscribe(topics []string) {
+	// A new mapping may have registered since the last reader left. If
+	// it registers later, its SUBSCRIBE must follow this UNSUBSCRIBE.
+	b.changes.Lock()
+	defer b.changes.Unlock()
+	b.mu.Lock()
+	topics = slices.DeleteFunc(topics, func(topic string) bool { return len(b.topics[topic]) > 0 })
+	b.mu.Unlock()
+	if len(topics) == 0 {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = b.cm.Unsubscribe(ctx, &paho.Unsubscribe{Topics: []string{topic}})
+	_, _ = b.cm.Unsubscribe(ctx, &paho.Unsubscribe{Topics: topics})
 }
 
 // resubscribe subscribes every topic after a (re)connection, since the
@@ -504,19 +551,37 @@ func (b *broker) resubscribe(cm *autopaho.ConnectionManager) {
 	qos := maps.Clone(b.qos)
 	b.mu.Unlock()
 	// One topic per SUBSCRIBE, so a refused topic fails only its own plans.
-	for topic, q := range qos {
-		b.subscribe(context.Background(), cm, topic, q)
+	topics := slices.Collect(maps.Keys(qos))
+	slices.SortFunc(topics, func(a, b string) int { return sparkplugOrder(a) - sparkplugOrder(b) })
+	for _, topic := range topics {
+		b.subscribe(context.Background(), cm, topic, qos[topic])
 	}
 }
 
 func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 	b.mu.Lock()
 	var handlers []*handler
+	// Shared topics may already deliver while the other SUBACKs are
+	// pending. A Sparkplug value requires all earlier lifecycle topics.
+	// Always process lifecycle events so a death cannot go unnoticed.
+	order := sparkplugOrder(pr.Packet.Topic)
+collect:
 	for h := range b.topics[pr.Packet.Topic] {
+		if h.device.SparkplugMetric != "" && order > 0 {
+			for _, topic := range h.topics {
+				if err, pending := b.blocked[topic]; pending && (err != nil || sparkplugOrder(topic) < order) {
+					continue collect
+				}
+			}
+		}
 		handlers = append(handlers, h)
 	}
 	b.mu.Unlock()
 	for _, h := range handlers {
+		if h.device.SparkplugMetric != "" {
+			h.sparkplug.receive(h, pr.Packet.Topic, pr.Packet.Payload)
+			continue
+		}
 		contentType := h.device.ContentType
 		if contentType == "" && pr.Packet.Properties != nil {
 			contentType = pr.Packet.Properties.ContentType
@@ -534,17 +599,23 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 // every handler.
 func (b *broker) fail(topic string, err error) {
 	b.mu.Lock()
-	var handlers []*handler
+	if topic != "" && len(b.topics[topic]) > 0 {
+		b.blocked[topic] = err
+	}
+	handlers := map[*handler]bool{}
 	for t, hs := range b.topics {
 		if topic != "" && t != topic {
 			continue
 		}
 		for h := range hs {
-			handlers = append(handlers, h)
+			handlers[h] = true
 		}
 	}
 	b.mu.Unlock()
-	for _, h := range handlers {
+	for h := range handlers {
+		if h.device.SparkplugMetric != "" {
+			h.sparkplug.disconnect()
+		}
 		h.deliver(nil, err)
 	}
 }
