@@ -11,6 +11,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/otfabric/go-ethernetip"
 	"github.com/otfabric/go-ethernetip/cip"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
@@ -67,6 +68,16 @@ func TestENIPValues(t *testing.T) {
 	d.Max = "0.1"
 	if _, err := pool.Prepare(t.Context(), d, 0.1); err == nil {
 		t.Fatal("REAL rounding exceeded maximum")
+	}
+}
+
+func TestENIPWriteDisconnect(t *testing.T) {
+	idle := errors.Join(ethernetip.ErrNotConnected, ethernetip.ErrConnectionLost)
+	if out := enipWriteOutcome(idle); out.Result != Failed || out.Reached {
+		t.Fatalf("idle disconnect must allow retry: %+v", out)
+	}
+	if out := enipWriteOutcome(ethernetip.ErrConnectionLost); out.Result != Failed || !out.Reached {
+		t.Fatalf("in-flight disconnect has uncertain outcome: %+v", out)
 	}
 }
 

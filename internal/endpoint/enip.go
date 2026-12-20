@@ -191,11 +191,17 @@ func (p *Pool) sendENIP(ctx context.Context, e *aid.ENIP, r *Request) Outcome {
 		}
 		return logix.NewClient(c).Write(ctx, e.Tag, logix.Value{Type: e.Type, Count: 1, Data: r.pdu})
 	})
+	return enipWriteOutcome(err)
+}
+
+func enipWriteOutcome(err error) Outcome {
 	var status *ethernetip.CIPError
 	switch {
 	case err == nil:
 		return Outcome{Result: Written, Reached: true}
-	case NotSent(err):
+	// An idle disconnect detected before the request wraps the old
+	// connection loss in ErrNotConnected. No bytes of this write left.
+	case NotSent(err), errors.Is(err, ethernetip.ErrNotConnected):
 		return failed(err, false)
 	case errors.As(err, &status):
 		return refused(status.Error(), err)
