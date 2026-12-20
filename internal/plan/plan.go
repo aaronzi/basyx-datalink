@@ -142,6 +142,14 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 // ranges if AIDs read and write parts of one value.
 func node(submodel, path string, d *aid.Property) string {
 	switch {
+	case d != nil && d.SparkplugMetric != "":
+		// A command changes the same metric that DDATA reports.
+		u, err := aid.MQTTBroker(d.Base)
+		if err == nil {
+			parts := strings.Split(d.Href, "/")
+			parts[2] = "DDATA"
+			return "mqtt://" + u.Host + "#" + strings.Join(parts, "/") + "#" + d.SparkplugMetric
+		}
 	case d != nil && d.Modbus != nil:
 		m := d.Modbus
 		table := "holding"
@@ -181,7 +189,7 @@ func loopNode(submodel, path string, d *aid.Property) string {
 	switch {
 	case d != nil && d.Binding == aid.BindingHTTP:
 		return d.Href
-	case d != nil && d.Binding == aid.BindingMQTT:
+	case d != nil && d.Binding == aid.BindingMQTT && d.SparkplugMetric == "":
 		if u, err := aid.MQTTBroker(d.Base); err == nil {
 			return "mqtt://" + u.Host + "#" + d.Href
 		}

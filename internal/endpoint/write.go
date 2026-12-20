@@ -105,6 +105,10 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 	case d.IOLink != nil:
 		r.Method, r.ContentType = d.Method, "application/json"
 		r.body, err = encodeIOLink(d.IOLink, v)
+	case d.SparkplugMetric != "":
+		r.ContentType = d.ContentType
+		r.body, r.DataType = sparkplugCommand(d.SparkplugMetric, d.Type, v)
+		r.Payload = d.SparkplugMetric + " = " + lexical(v)
 	case d.Binding == aid.BindingMQTT:
 		r.QoS, r.Retain = d.QoS, d.Retain
 		r.ContentType, r.body, err = payload(d.ContentType, v)
@@ -115,7 +119,7 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 	if err != nil {
 		return nil, err
 	}
-	if r.body != nil {
+	if r.body != nil && d.SparkplugMetric == "" {
 		r.Payload = string(r.body)
 	}
 	return r, nil
@@ -717,7 +721,11 @@ func (p *Pool) publish(ctx context.Context, d *aid.Property, r *Request) Outcome
 	if err := pub.cm.AwaitConnection(ctx); err != nil {
 		return failed(fmt.Errorf("connecting to %s: %w", r.Target, err), false)
 	}
-	msg := &paho.Publish{Topic: d.Href, QoS: d.QoS, Retain: d.Retain, Payload: r.body,
+	body := r.body
+	if d.SparkplugMetric != "" {
+		body = timestampCommand(body, time.Now())
+	}
+	msg := &paho.Publish{Topic: d.Href, QoS: d.QoS, Retain: d.Retain, Payload: body,
 		Properties: &paho.PublishProperties{ContentType: r.ContentType}}
 	resp, err := pub.cm.Publish(ctx, msg)
 	switch {

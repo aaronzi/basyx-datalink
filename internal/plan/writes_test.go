@@ -351,3 +351,30 @@ func TestWriteLoopSameRegister(t *testing.T) {
 		t.Errorf("dry run findings %q", f)
 	}
 }
+
+func TestSparkplugWrites(t *testing.T) {
+	setup := func(env map[string]any) {
+		reverse(env, 0, false)
+		publish(env)
+		for _, metric := range []string{"power_total", "energy_total"} {
+			f := forms(env, "InterfaceMQTT", metric)
+			set(f, "href", "spBv1.0/plant/DCMD/edge/meter")
+			set(f, "contentType", "application/vnd.sparkplug.b")
+			set(f, "sparkplug_metric", metric)
+			set(f, "mqv_qos", "0")
+			set(f, "mqv_retain", "false")
+		}
+	}
+	if p := compileWrites(t, writeOptions(mqttAllow), setup)[0]; len(p.Findings) > 0 || p.Sinks[0].Device.SparkplugMetric != "power_total" {
+		t.Fatalf("distinct metrics: %+v", p.Findings)
+	}
+	if p := compileWrites(t, writeOptions(), setup)[0]; len(p.Findings) == 0 {
+		t.Fatal("write allowed without operator permission")
+	}
+	if p := compileWrites(t, writeOptions(mqttAllow), func(env map[string]any) {
+		setup(env)
+		set(forms(env, "InterfaceMQTT", "energy_total"), "sparkplug_metric", "power_total")
+	})[0]; len(p.Findings) == 0 {
+		t.Fatal("duplicate metric allowed without ordering")
+	}
+}

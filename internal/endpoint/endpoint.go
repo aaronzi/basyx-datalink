@@ -302,7 +302,12 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	if _, _, _, err := p.credential(d, d.Base); err != nil {
 		return nil, err
 	}
-	topic := d.Href // aid gives the topic name
+	topics := []string{d.Href}
+	if d.SparkplugMetric != "" {
+		parts := strings.Split(d.Href, "/")
+		prefix, node, device := parts[0]+"/"+parts[1]+"/", "/"+parts[3], "/"+parts[4]
+		topics = []string{prefix + "NDEATH" + node, prefix + "NBIRTH" + node, prefix + "DDEATH" + node + device, prefix + "DBIRTH" + node + device, d.Href}
+	}
 
 	// One connection per broker and credential binding, whose secret it
 	// reads on reconnecting; nosec sources share one without a credential.
@@ -328,15 +333,28 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 		connections.Add(context.Background(), 1, mqttConnection)
 	}
 	h := &handler{device: d, deliver: deliver}
-	first := b.add(topic, h)
+	var first []string
+	for _, topic := range topics {
+		if b.add(topic, h) {
+			first = append(first, topic)
+		}
+	}
 	p.mu.Unlock()
 
-	if first {
+	for _, topic := range first {
 		b.subscribe(ctx, b.cm, topic, d.QoS)
 	}
 	return func() {
 		p.mu.Lock()
-		last, empty := b.remove(topic, h)
+		var last []string
+		var empty bool
+		for _, topic := range topics {
+			var removed bool
+			removed, empty = b.remove(topic, h)
+			if removed {
+				last = append(last, topic)
+			}
+		}
 		if empty {
 			delete(p.brokers, key)
 			connections.Add(context.Background(), -1, mqttConnection)
@@ -346,15 +364,18 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = b.cm.Disconnect(ctx)
-		} else if last {
-			b.unsubscribe(topic)
+		} else {
+			for _, topic := range last {
+				b.unsubscribe(topic)
+			}
 		}
 	}, nil
 }
 
 type handler struct {
-	device  *aid.Property
-	deliver func(any, error)
+	sparkplug sparkplugState
+	device    *aid.Property
+	deliver   func(any, error)
 }
 
 // broker is one MQTT connection, shared by every plan that uses the broker
@@ -407,6 +428,10 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 		OnConnectionUp: func(cm *autopaho.ConnectionManager, _ *paho.Connack) {
 			b.log.Info("connected to MQTT broker")
 			go b.resubscribe(cm) // b.cm may not be set yet
+		},
+		OnConnectionDown: func() bool {
+			b.resetSparkplug()
+			return true
 		},
 		OnConnectError: func(err error) {
 			b.log.Warn("MQTT connection failed", "error", err)
@@ -517,6 +542,10 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 	}
 	b.mu.Unlock()
 	for _, h := range handlers {
+		if h.device.SparkplugMetric != "" {
+			h.sparkplug.receive(h, pr.Packet.Topic, pr.Packet.Payload)
+			continue
+		}
 		contentType := h.device.ContentType
 		if contentType == "" && pr.Packet.Properties != nil {
 			contentType = pr.Packet.Properties.ContentType
@@ -534,17 +563,17 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 // every handler.
 func (b *broker) fail(topic string, err error) {
 	b.mu.Lock()
-	var handlers []*handler
+	handlers := map[*handler]bool{}
 	for t, hs := range b.topics {
 		if topic != "" && t != topic {
 			continue
 		}
 		for h := range hs {
-			handlers = append(handlers, h)
+			handlers[h] = true
 		}
 	}
 	b.mu.Unlock()
-	for _, h := range handlers {
+	for h := range handlers {
 		h.deliver(nil, err)
 	}
 }

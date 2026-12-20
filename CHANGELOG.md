@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Read Sparkplug B device metrics over MQTT by name or DBIRTH alias.
+  Publish named DCMD metrics when `devices.writes.allow` permits the
+  interface (#48).
+
 * Read BACnet/IP properties by polling or change-of-value subscription.
   Write scalar properties with WriteProperty when `devices.writes.allow`
   permits the interface. Map device IDs to UDP peers in `devices.bacnet`
