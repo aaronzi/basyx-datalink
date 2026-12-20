@@ -29,9 +29,13 @@ const (
 	named  = "120e0a0154200a690000000000001540"
 )
 
+func sparkplugTestPool() *Pool {
+	return NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
 func TestSparkplugBroker(t *testing.T) {
 	b := mqtttest.New(t, "")
-	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	pool := sparkplugTestPool()
 	topic := func(verb string) string {
 		name := "spBv1.0/plant/" + verb + "/edge"
 		if verb[0] == 'D' {
@@ -163,7 +167,7 @@ func TestSparkplugRefusedDeath(t *testing.T) {
 	subscribeRetry = 100 * time.Millisecond
 	t.Cleanup(func() { subscribeRetry = old })
 	b := mqtttest.New(t, death)
-	pool := NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	pool := sparkplugTestPool()
 	d := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "spBv1.0/g/DDATA/e/d", SparkplugMetric: "T", Type: "number"}
 	deliveries := make(chan delivery, 32)
 	for range 2 {
@@ -216,5 +220,84 @@ func TestSparkplugInitialNodeBirth(t *testing.T) {
 	raw, _ := hex.DecodeString(birth0)
 	if v, err := s.read("DBIRTH", "T", raw); v != 1.25 || err != nil {
 		t.Fatalf("got %v, %v", v, err)
+	}
+}
+
+func TestSparkplugOverlappingReaders(t *testing.T) {
+	b := mqtttest.New(t, "")
+	pool := sparkplugTestPool()
+	// Keep the shared connection up while the one-off reader stops.
+	other := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "other"}
+	end, err := pool.Subscribe(t.Context(), plan.Source{Device: other}, func(any, error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	await(t, b.Subscribed, "other")
+	d := &aid.Property{Binding: aid.BindingMQTT, Base: other.Base, Href: "spBv1.0/g/DDATA/e/d", SparkplugMetric: "T", Type: "number"}
+	stop, err := pool.Subscribe(t.Context(), plan.Source{Device: d}, func(any, error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, b.Subscribed, d.Href)
+	closing := make(chan []string, 1)
+	release := make(chan struct{})
+	b.BeforeUnsuback(func(topics []string) {
+		closing <- topics
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	go stop()
+	select {
+	case topics := <-closing:
+		if len(topics) != 5 {
+			t.Errorf("want one unsubscribe for five topics, got %v", topics)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no unsubscribe")
+	}
+	b.BeforeUnsuback(nil)
+	deliveries := make(chan delivery, 8)
+	done := make(chan func(), 1)
+	go func() {
+		next, err := pool.Subscribe(t.Context(), plan.Source{Device: d}, func(v any, err error) { deliveries <- delivery{v, err} })
+		if err != nil {
+			t.Errorf("resubscribe: %v", err)
+		}
+		done <- next
+	}()
+	// Wait until the replacement has registered locally, before allowing
+	// the broker to acknowledge the old subscription's removal.
+	timeout := time.Now().Add(3 * time.Second)
+	for {
+		pool.mu.Lock()
+		registered := false
+		for _, conn := range pool.brokers {
+			conn.mu.Lock()
+			registered = len(conn.topics[d.Href]) > 0
+			conn.mu.Unlock()
+		}
+		pool.mu.Unlock()
+		if time.Now().After(timeout) {
+			t.Error("replacement did not register before UNSUBACK")
+			break
+		}
+		if registered {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	next := <-done
+	if next == nil {
+		t.Fatal("missing replacement")
+	}
+	defer next()
+	raw, _ := hex.DecodeString(birth0)
+	b.Publish("spBv1.0/g/DBIRTH/e/d", string(raw))
+	if got := receive(t, deliveries); got.err != nil || got.value != 1.25 {
+		t.Fatalf("new reader got %+v", got)
 	}
 }

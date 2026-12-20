@@ -361,10 +361,8 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = b.cm.Disconnect(ctx)
-		} else {
-			for _, topic := range last {
-				b.unsubscribe(topic)
-			}
+		} else if len(last) > 0 {
+			b.unsubscribe(last)
 		}
 	}, nil
 }
@@ -383,6 +381,7 @@ type broker struct {
 	log   *slog.Logger
 	retry time.Duration
 
+	changes sync.RWMutex // order UNSUBSCRIBE against replacement SUBSCRIBEs
 	mu      sync.Mutex
 	topics  map[string]map[*handler]bool
 	qos     map[string]byte
@@ -484,6 +483,8 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 }
 
 func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, topic string, qos byte) {
+	b.changes.RLock()
+	defer b.changes.RUnlock()
 	// This attempt replaces a pending retry, such as after a reconnection.
 	// A topic whose last plan stopped meanwhile is not subscribed again.
 	b.mu.Lock()
@@ -526,10 +527,21 @@ func (b *broker) stopRetry(topic string) {
 	}
 }
 
-func (b *broker) unsubscribe(topic string) {
+func (b *broker) unsubscribe(topics []string) {
+	// A new mapping may have registered since the last reader left. If
+	// it registers later, its SUBSCRIBE must follow this UNSUBSCRIBE.
+	b.changes.Lock()
+	defer b.changes.Unlock()
+	b.mu.Lock()
+	topics = slices.DeleteFunc(topics, func(topic string) bool { return len(b.topics[topic]) > 0 })
+	b.mu.Unlock()
+	if len(topics) == 0 {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, _ = b.cm.Unsubscribe(ctx, &paho.Unsubscribe{Topics: []string{topic}})
+	_, _ = b.cm.Unsubscribe(ctx, &paho.Unsubscribe{Topics: topics})
 }
 
 // resubscribe subscribes every topic after a (re)connection, since the
