@@ -150,7 +150,7 @@ func TestSparkplugCommand(t *testing.T) {
 		{"boolean", true, "087b12070a0154200b7001"},
 		{"integer", -1.0, "087b12100a0154200458ffffffffffffffffff01"},
 		{"number", 5.25, "087b" + named},
-		{"string", "A", "087b12080a0154200c7a0141"},
+		{"string", "20°C", "087b120c0a0154200c7a053230c2b043"},
 	} {
 		d := &aid.Property{Binding: aid.BindingMQTT, SparkplugMetric: "T", Type: tc.typ, ContentType: "application/vnd.sparkplug.b"}
 		r, err := new(Pool).Prepare(t.Context(), d, tc.value)
@@ -160,6 +160,17 @@ func TestSparkplugCommand(t *testing.T) {
 		if got := hex.EncodeToString(timestampCommand(r.body, time.UnixMilli(123))); got != tc.wire || r.Payload != "T = "+lexical(tc.value) {
 			t.Errorf("%s: %s (%s)", tc.typ, got, r.Payload)
 		}
+	}
+}
+
+func TestSparkplugCommandRejectsInvalidUTF8(t *testing.T) {
+	d := &aid.Property{Binding: aid.BindingMQTT, SparkplugMetric: "T", Type: "string", ContentType: "application/vnd.sparkplug.b"}
+	v, err := Decode("text/plain; charset=iso-8859-1", "string", nil, []byte("20\xb0C"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := new(Pool).Prepare(t.Context(), d, v); err == nil {
+		t.Fatal("accepted invalid UTF-8 in a Protobuf string")
 	}
 }
 

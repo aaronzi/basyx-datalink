@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/gopcua/opcua/ua"
@@ -106,6 +107,9 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 		r.Method, r.ContentType = d.Method, "application/json"
 		r.body, err = encodeIOLink(d.IOLink, v)
 	case d.SparkplugMetric != "":
+		if text, ok := v.(string); !utf8.ValidString(d.SparkplugMetric) || (ok && !utf8.ValidString(text)) {
+			return nil, errors.New("invalid UTF-8 in Sparkplug B command")
+		}
 		r.ContentType = d.ContentType
 		r.body, r.DataType = sparkplugCommand(d.SparkplugMetric, d.Type, v)
 		r.Payload = d.SparkplugMetric + " = " + lexical(v)
