@@ -244,19 +244,32 @@ func (m sparkMetric) scalar() (any, error) {
 	x := m.bits
 	switch m.field {
 	case 10: // int_value, including two's complement signed integers
+		// Narrow signed values can also arrive sign-extended to 32 bits.
+		// Reject other high bits instead of wrapping a counter to zero.
+		if x > math.MaxUint32 {
+			return nil, errMetric
+		}
 		switch m.datatype {
 		case 1:
-			return float64(int8(x)), nil
+			if x <= math.MaxUint8 || int32(x) == int32(int8(x)) {
+				return float64(int8(x)), nil
+			}
 		case 2:
-			return float64(int16(x)), nil
+			if x <= math.MaxUint16 || int32(x) == int32(int16(x)) {
+				return float64(int16(x)), nil
+			}
 		case 3:
 			return float64(int32(x)), nil
 		case 5:
-			return float64(uint8(x)), nil
+			if x <= math.MaxUint8 {
+				return float64(x), nil
+			}
 		case 6:
-			return float64(uint16(x)), nil
+			if x <= math.MaxUint16 {
+				return float64(x), nil
+			}
 		case 7:
-			return float64(uint32(x)), nil
+			return float64(x), nil
 		}
 	case 11:
 		if m.datatype == 4 && math.Abs(float64(int64(x))) < 1<<53 {

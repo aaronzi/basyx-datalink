@@ -121,6 +121,9 @@ func TestSparkplugValues(t *testing.T) {
 		"200458ffffffffffffffffff01": -1.0, "200550ff01": 255.0, "200650ffff03": 65535.0,
 		"200750ffffffff0f": 4294967295.0, "20085801": 1.0, "2009650000c03f": 1.5,
 		"200b7000": false, "200c7a00": "", "200e7a0141": "A", "200d5801": 1.0,
+		"200150ffffffff0f": -1.0, "200250ffffffff0f": -1.0,
+		"2001508002": nil, "200250808004": nil, "2003508080808010": nil,
+		"2005508002": nil, "200650808004": nil, "2007508080808010": nil,
 		"200b3801": nil, "200b": nil, "200b5001": nil, "200858ffffffffffffffffff01": nil,
 	} {
 		raw, err := hex.DecodeString(wire)
