@@ -14,6 +14,8 @@ func TestBACnetForm(t *testing.T) {
 		{"bacnet://1234", "/analog-input,1/present-value", "SubscribeCOV", "bacnet://hvac.local:47808/0,1/85"},
 		{"bacnet://HVAC.local:47808", "bacnet://hvac.local/2,1/85/3", "ReadProperty", "bacnet://hvac.local:47808/2,1/85/3"},
 		{"bacnet://.this", "/2,1/85", "", "bacnet://127.0.0.1:1234/2,1/85"},
+		{"bacnet://h", "/2,1/87/4294967294", "", "bacnet://h:47808/2,1/87/4294967294"},
+		{"bacnet://h", "/2,1/87/4294967295", "", ""},
 		{"bacnet://999", "/0,1/85", "", ""},
 		{"bacnet://h", "bacnet://other/0,1/85", "", ""},
 		{"bacnet://h", "/1024,1/85", "", ""},

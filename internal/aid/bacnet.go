@@ -96,7 +96,7 @@ func (p *Property) resolveBACnet(form []types.ISubmodelElement, write bool) erro
 		}
 		index := uint32(n)
 		b.Property.ArrayIndex = &index
-		p.Href += "/" + strconv.Itoa(int(index))
+		p.Href += "/" + strconv.FormatUint(n, 10)
 	}
 	p.BACnet = b
 	return b.dataType(aasutil.Child(form, bacnetID+"#hasDataType", "bacv_hasDataType"), p.Type, write)

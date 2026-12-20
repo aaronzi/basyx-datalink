@@ -1589,8 +1589,8 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/admin` | the admin API |
 | `internal/dryrun` | one-off reads and dry runs for the admin API |
 
-`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, SNMP, IO-Link and AAS
-reads in one package; Modbus, OPC UA, SNMP and IO-Link have files of their
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, BACnet/IP, SNMP, IO-Link and AAS
+reads in one package. Modbus, OPC UA, BACnet/IP, SNMP and IO-Link have files of their
 own. The bindings share the
 pool, its lock and the value conversion, so splitting them into packages
 would mostly move that shared code around.
