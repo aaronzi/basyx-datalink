@@ -16,6 +16,22 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
+// Subscribe to lifecycle notifications before DBIRTH, then to DDATA.
+// This order also applies when the broker reconnects with a clean session.
+func sparkplugOrder(topic string) int {
+	if strings.HasPrefix(topic, "spBv1.0/") {
+		_, rest, _ := strings.Cut(topic[len("spBv1.0/"):], "/")
+		verb, _, _ := strings.Cut(rest, "/")
+		switch verb {
+		case "DBIRTH":
+			return 1
+		case "DDATA":
+			return 2
+		}
+	}
+	return 0
+}
+
 // Each subscription remembers only its own DBIRTH entry. Alias zero is valid.
 type sparkplugState struct {
 	mu       sync.Mutex
@@ -41,6 +57,7 @@ func (b *broker) resetSparkplug() {
 	b.mu.Lock()
 	var active []*handler
 	for topic, handlers := range b.topics {
+		b.blocked[topic] = nil
 		for h := range handlers {
 			if h.device.SparkplugMetric != "" && topic == h.device.Href {
 				active = append(active, h)

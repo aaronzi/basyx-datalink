@@ -54,6 +54,13 @@ func TestSparkplugBroker(t *testing.T) {
 	for len(want) > 0 {
 		select {
 		case name := <-b.Subscribed:
+			if name == topic("DBIRTH") || name == topic("DDATA") {
+				for _, verb := range []string{"NBIRTH", "NDEATH", "DDEATH"} {
+					if want[topic(verb)] {
+						t.Fatalf("%s subscribed before %s", name, verb)
+					}
+				}
+			}
 			delete(want, name)
 		case <-timeout:
 			t.Fatalf("missing subscriptions %v", want)

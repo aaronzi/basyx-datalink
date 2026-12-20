@@ -332,8 +332,8 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 		p.brokers[key] = b
 		connections.Add(context.Background(), 1, mqttConnection)
 	}
-	h := &handler{device: d, deliver: deliver}
-	first, refused := b.add(topics, h)
+	h := &handler{device: d, deliver: deliver, topics: topics}
+	first, refused := b.add(h)
 	p.mu.Unlock()
 	if refused != nil {
 		h.deliver(nil, refused)
@@ -371,6 +371,7 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 
 type handler struct {
 	sparkplug sparkplugState
+	topics    []string
 	device    *aid.Property
 	deliver   func(any, error)
 }
@@ -385,7 +386,7 @@ type broker struct {
 	mu      sync.Mutex
 	topics  map[string]map[*handler]bool
 	qos     map[string]byte
-	refused map[string]error       // required topics awaiting a successful retry
+	blocked map[string]error       // nil while awaiting SUBACK, otherwise the refusal
 	retries map[string]*time.Timer // at most one pending retry per topic
 }
 
@@ -393,7 +394,7 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
 	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry,
-		refused: map[string]error{}, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
+		blocked: map[string]error{}, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
 	server := &url.URL{Scheme: "mqtt", Host: host}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{server},
@@ -448,17 +449,18 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 }
 
 // Register all topics together so a new source inherits existing refusals.
-func (b *broker) add(topics []string, h *handler) (first []string, refused error) {
+func (b *broker) add(h *handler) (first []string, refused error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, topic := range topics {
+	for _, topic := range h.topics {
 		if b.topics[topic] == nil {
+			b.blocked[topic] = nil
 			b.topics[topic] = map[*handler]bool{}
 			b.qos[topic] = h.device.QoS
 			first = append(first, topic)
 		}
 		b.topics[topic][h] = true
-		if err := b.refused[topic]; err != nil && h.device.SparkplugMetric != "" {
+		if err := b.blocked[topic]; err != nil && h.device.SparkplugMetric != "" {
 			refused = err
 		}
 	}
@@ -474,7 +476,7 @@ func (b *broker) remove(topic string, h *handler) (last, empty bool) {
 	if len(b.topics[topic]) == 0 {
 		delete(b.topics, topic)
 		delete(b.qos, topic)
-		delete(b.refused, topic)
+		delete(b.blocked, topic)
 		b.stopRetry(topic)
 		last = true
 	}
@@ -497,7 +499,7 @@ func (b *broker) subscribe(ctx context.Context, cm *autopaho.ConnectionManager, 
 	switch {
 	case err == nil:
 		b.mu.Lock()
-		delete(b.refused, topic)
+		delete(b.blocked, topic)
 		b.mu.Unlock()
 	case errors.Is(err, autopaho.ConnectionDownError):
 		// resubscribe covers it once the connection is up.
@@ -537,20 +539,23 @@ func (b *broker) resubscribe(cm *autopaho.ConnectionManager) {
 	qos := maps.Clone(b.qos)
 	b.mu.Unlock()
 	// One topic per SUBSCRIBE, so a refused topic fails only its own plans.
-	for topic, q := range qos {
-		b.subscribe(context.Background(), cm, topic, q)
+	topics := slices.Collect(maps.Keys(qos))
+	slices.SortFunc(topics, func(a, b string) int { return sparkplugOrder(a) - sparkplugOrder(b) })
+	for _, topic := range topics {
+		b.subscribe(context.Background(), cm, topic, qos[topic])
 	}
 }
 
 func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 	b.mu.Lock()
 	var handlers []*handler
-	// Do not report a healthy value when a lifecycle subscription failed.
+	// Shared topics may already deliver while the other SUBACKs are
+	// pending. A Sparkplug value requires all earlier lifecycle topics.
 collect:
 	for h := range b.topics[pr.Packet.Topic] {
 		if h.device.SparkplugMetric != "" {
-			for topic := range b.refused {
-				if b.topics[topic][h] {
+			for _, topic := range h.topics {
+				if err, pending := b.blocked[topic]; pending && (err != nil || sparkplugOrder(topic) < sparkplugOrder(pr.Packet.Topic)) {
 					continue collect
 				}
 			}
@@ -581,7 +586,7 @@ collect:
 func (b *broker) fail(topic string, err error) {
 	b.mu.Lock()
 	if topic != "" && len(b.topics[topic]) > 0 {
-		b.refused[topic] = err
+		b.blocked[topic] = err
 	}
 	handlers := map[*handler]bool{}
 	for t, hs := range b.topics {
