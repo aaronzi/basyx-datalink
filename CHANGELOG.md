@@ -8,6 +8,11 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Read BACnet/IP properties by polling or change-of-value subscription.
+  Write scalar properties with WriteProperty when `devices.writes.allow`
+  permits the interface. Map device IDs to UDP peers in `devices.bacnet`
+  or give the host directly (#43).
+
 * IO-Link devices (AID 1.2): a source reads a device's input process data
   or a parameter through the REST API of its IO-Link master (JSON
   Integration for IO-Link) and is polled, and a device sink writes its

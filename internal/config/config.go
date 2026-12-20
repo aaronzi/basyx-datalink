@@ -87,9 +87,9 @@ type Config struct {
 	Allowlist   []netguard.Entry  `yaml:"allowlist"`
 	Credentials []secrets.Binding `yaml:"credentials"`
 
-	// Devices are DataLink's writes to assets, which are off until Allow
-	// names an AID interface.
+	// Device addresses and write permissions.
 	Devices struct {
+		BACnet map[string]string `yaml:"bacnet"`
 		Writes struct {
 			MaxPerSecond float64           `yaml:"maxPerSecond"` // per device endpoint
 			Allow        []plan.WriteAllow `yaml:"allow"`

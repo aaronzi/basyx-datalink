@@ -75,7 +75,7 @@ Non-goals (in line with #1):
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
-* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA, SNMP and IO-Link
+* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA, BACnet/IP, SNMP and IO-Link
   through a master's REST API. SNMP traps and SNMPv3. IO-Link over
   PROFINET.
 
@@ -202,6 +202,9 @@ credentials:
     key: { env: SWITCH7_COMMUNITY }   # the community string of a psk scheme
 
 devices:
+  # Optional BACnet device instance to UDP peer. The allowlist still applies.
+  bacnet:
+    "1234": hvac.plant.example.com:47808
   writes:           # off until allow names an AID interface; see writing-to-assets.md
     maxPerSecond: 10   # per device endpoint
     allow:
@@ -385,7 +388,7 @@ element is an AAS source.
 For a device source, the compiler takes from the AID:
 
 * the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
-  Modbus, OPC UA, SNMP or IO-Link; any other gives an invalid mapping),
+  Modbus, OPC UA, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
   endpoint's, as in WoT, if it refers to a scheme; the AID template has an
@@ -413,6 +416,32 @@ is the topic name without one leading `/`, as in Studio, so `/a/b` and
 `mqtt://broker/a/b` both mean `a/b`. An absolute one must name the broker of
 `base`. Topic filters with `+` or `#` give an invalid
 mapping, since values are delivered by topic name.
+
+A BACnet interface (AID 1.2, section 2.24.5 and Annex B) has a base
+such as `bacnet://1234` or `bacnet://.this`. The operator maps the device
+instance or `.this` to a host and optional port in `devices.bacnet`.
+DataLink also takes a host or IPv4 address directly, as in
+`bacnet://hvac.plant.example.com`. It uses BACnet/IP over IPv4 UDP,
+port 47808 by default, with `nosec`. There is no broadcast discovery or
+MS/TP. Set the allowlist and write permission for the actual peer.
+Only use this on a trusted network. BACnet/IP does not authenticate
+the device or protect values in transit.
+
+The href `/0,1/85` names the present value of analog input 1.
+Object type and property can also be standard names, as in
+`/analog-input,1/present-value`. A final index selects an array element.
+DataLink resolves names to numbers for shared polls, duplicate targets
+and loop checks. A source uses `ReadProperty` unless `bacv_useService`
+asks for `SubscribeCOV` on a present value. A one-off read always uses
+`ReadProperty`. A sink needs `WriteProperty` and an explicit wire type.
+
+The supplemental semantic ID of the `bacv_hasDataType` collection names
+the scalar, for example `http://www.w3.org/2022/bacnet#Real`. Real and
+Double carry numbers, Signed and Unsigned carry integers, Boolean carries
+a boolean and String carries text. Enumerated carries an integer unless
+`bacv_hasValueMap` pairs each `bacv_hasProtocolVal` with a distinct
+`bacv_hasLogicalVal` of the property's type. An unmapped value fails.
+Without a declared type, a read takes the type from the reply.
 
 A Modbus `href` is resolved against a `modbus+tcp` (or `modbus`) `base`
 and must keep its host; the port is 502 if none is given. The target is
@@ -601,6 +630,7 @@ How a device source is read depends on the binding:
 | MQTT | none | subscribe (`mqv_controlPacket: subscribe`) |
 | Modbus TCP | polled | none |
 | OPC UA | polled if not `observable` | subscription if `observable` |
+| BACnet/IP | ReadProperty | SubscribeCOV for present values when selected |
 | SNMP | polled with GET | none; traps are not supported |
 | IO-Link | polled through the master's REST API | none |
 | AAS source | polled with `GET …/$value` | none in the MVP |
@@ -654,6 +684,9 @@ binding, address and credential, and counts the plans that use them:
   or read, the device is dialed again only after a backoff from one second
   to 30 seconds, with jitter. Until then its reads fail at once with that
   error. A connection that no poll used for a minute is closed.
+* BACnet/IP: a connected UDP socket per request or COV subscription,
+  dialed through the allowlist. The client renews the subscription every
+  30 seconds and cancels it when the source stops.
 * SNMP: none. Each request has a UDP socket of its own, which the
   allowlist checks like a connection, and waits 5 seconds for the answer
   without resending. Failures open a circuit breaker, as for HTTP and OPC
@@ -1556,8 +1589,8 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/admin` | the admin API |
 | `internal/dryrun` | one-off reads and dry runs for the admin API |
 
-`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, SNMP, IO-Link and AAS
-reads in one package; Modbus, OPC UA, SNMP and IO-Link have files of their
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, BACnet/IP, SNMP, IO-Link and AAS
+reads in one package. Modbus, OPC UA, BACnet/IP, SNMP and IO-Link have files of their
 own. The bindings share the
 pool, its lock and the value conversion, so splitting them into packages
 would mostly move that shared code around.
@@ -1581,6 +1614,7 @@ Foundation in the change that first uses it.
 | OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
+| BACnet/IP | `github.com/otfabric/go-bacnet` | MIT | #43 |
 | SNMP | `github.com/gosnmp/gosnmp` | BSD-2-Clause, BSD-3-Clause (code from Go's ASN.1 package) | #42 |
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
 | Admin tokens | `github.com/coreos/go-oidc/v3` | Apache-2.0 | 3 |

@@ -41,6 +41,7 @@ const (
 	BindingMQTT   = "mqtt"
 	BindingModbus = "modbus"
 	BindingOPCUA  = "opcua"
+	BindingBACnet = "bacnet"
 	BindingSNMP   = "snmp"
 	BindingIOLink = "iolink"
 )
@@ -71,6 +72,7 @@ type Property struct {
 	Retain      bool   // mqv_retain, for MQTT writes
 	Modbus      *Modbus
 	OPCUA       *OPCUA
+	BACnet      *BACnet
 	SNMP        *SNMP
 	IOLink      *IOLink
 
@@ -225,6 +227,8 @@ func propertyAt(submodel types.ISubmodel, target aasutil.Target, write bool) (p 
 		err = p.resolveModbus(em, form, write)
 	case BindingOPCUA:
 		err = p.resolveOPCUA()
+	case BindingBACnet:
+		err = p.resolveBACnet(form, write)
 	case BindingSNMP:
 		err = p.resolveSNMP(em, form, write)
 	case BindingIOLink:
@@ -461,6 +465,8 @@ func bindingOf(itf types.ISubmodelElement) string {
 			return BindingModbus
 		case bindingOPCUAID:
 			return BindingOPCUA
+		case bacnetID:
+			return BindingBACnet
 		case bindingSNMPID:
 			return BindingSNMP
 		case bindingIOLinkID:

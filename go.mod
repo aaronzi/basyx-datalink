@@ -12,6 +12,7 @@ require (
 	github.com/gopcua/opcua v0.9.4
 	github.com/gosnmp/gosnmp v1.47.0
 	github.com/moby/moby/api v1.57.0
+	github.com/otfabric/go-bacnet v0.25.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/twmb/franz-go v1.22.4

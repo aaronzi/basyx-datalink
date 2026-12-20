@@ -364,9 +364,11 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 }
 
 // repeatable tells whether a write may be sent again after an unclear
-// failure: all but HTTP POST and PATCH, and IO-Link commands.
+// failure: all but HTTP POST and PATCH, BACnet writes and IO-Link commands.
 func repeatable(d *aid.Property) bool {
 	switch {
+	case d.BACnet != nil:
+		return false
 	case d.IOLink != nil:
 		return !d.IOLink.Command
 	case d.Binding == aid.BindingHTTP:

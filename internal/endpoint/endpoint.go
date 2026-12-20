@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package endpoint reads the sources of plans: devices over HTTP, MQTT,
-// Modbus TCP, OPC UA, SNMP and IO-Link masters' REST APIs through the
+// Modbus TCP, OPC UA, BACnet/IP, SNMP and IO-Link masters' REST APIs through the
 // allowlist, and AAS elements from the
 // repository or the endpoints of the registries. It owns the connections and shares them between plans.
 package endpoint
@@ -34,6 +34,7 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/gopcua/opcua/ua"
 	"github.com/gosnmp/gosnmp"
+	"github.com/otfabric/go-bacnet"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -143,6 +144,8 @@ func (p *Pool) fetch(ctx context.Context, src plan.Source) (any, error) {
 		return p.fetchModbus(ctx, d)
 	case d.OPCUA != nil:
 		return p.fetchOPCUA(ctx, d)
+	case d.BACnet != nil:
+		return p.fetchBACnet(ctx, d.BACnet)
 	case d.SNMP != nil:
 		return p.fetchSNMP(ctx, d)
 	default:
@@ -159,6 +162,8 @@ func decode(src plan.Source, raw any) (any, error) {
 		return decodeModbusValue(d, raw.([]byte))
 	case d.OPCUA != nil:
 		return opcuaValue(d, raw.(*ua.DataValue))
+	case d.BACnet != nil:
+		return bacnetValue(d, raw.(bacnet.ApplicationValue))
 	case d.SNMP != nil:
 		return snmpValue(d, raw.(gosnmp.SnmpPDU))
 	case d.IOLink != nil:
@@ -184,6 +189,8 @@ func requestKey(src plan.Source) string {
 		return fmt.Sprintf("modbus\x00%s\x00%d\x00%d\x00%d\x00%d\x00%s", m.Host, m.Unit, m.Function, m.Address, m.Quantity, m.Timeout)
 	case d.OPCUA != nil:
 		return "opcua\x00" + d.OPCUA.Key() + "\x00" + d.OPCUA.NodeID
+	case d.BACnet != nil:
+		return d.Href
 	case d.SNMP != nil:
 		s := d.SNMP
 		return "snmp\x00" + d.Href + "\x00" + s.Version + "\x00" + d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + s.Community
@@ -279,6 +286,9 @@ func basicScheme(d *aid.Property) string {
 // subscription.
 func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
 	d := src.Device
+	if d.BACnet != nil {
+		return p.subscribeBACnet(ctx, d, deliver)
+	}
 	if d.OPCUA != nil {
 		return p.subscribeOPCUA(ctx, d, src.Sampling, deliver)
 	}
