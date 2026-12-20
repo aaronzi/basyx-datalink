@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Poll and write Logix tags and CIP attributes over EtherNet/IP with
+  explicit messaging, optionally routed through a backplane slot (#47).
+
 * Read scalar MTConnect data items by ID from the agent's XML
   `/current` snapshot. Skip unavailable observations (#49).
 

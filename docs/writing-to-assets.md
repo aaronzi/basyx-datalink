@@ -260,6 +260,7 @@ as the runner gets it today.
 | Modbus TCP | `modv_function` is a write function, or `modv_entity` is Coil or HoldingRegister | function 05, 06, 15 or 16 |
 | OPC UA | always; the binding has no operation term | Write service on the Value attribute of the node |
 | MQTT | `mqv_controlPacket` is `publish` | PUBLISH to the topic, with `mqv_qos` and `mqv_retain` |
+| EtherNet/IP | the same tag or CIP attribute as for a read | one scalar per request |
 | Siemens S7 | the same absolute address as for a read | a single bit or a scalar in one request |
 | BACnet/IP | `bacv_useService` is `WriteProperty` | WriteProperty of the scalar named by `bacv_hasDataType`, without a priority override |
 | SNMP | `snmpv_pduType` is `SetRequestPDU` or not set | SET of the OID, with the type the agent reports for it |
@@ -322,6 +323,19 @@ of the matching type. DataLink sends `number` as Double, `integer` as
 Int64, `boolean` as Boolean and `string` as String. Alias-only targets
 are unsupported. The loop check treats DDATA and DCMD for the same
 broker, group, node, device and metric as one datapoint.
+
+For EtherNet/IP use the [AID extension](design.md) with the same address
+terms as for a read. For example, allow origin `enip://plc.example.org`
+and property `Setpoint` of type `number`, with `enip_tag=Setpoint` and
+`enip_type=REAL`. For Set Attribute Single supply the decimal class,
+instance and attribute in place of the tag. Verify the type in the
+device manual. The write sends the raw bytes of that type. Use a dry
+run to inspect the route, target, type and converted value.
+
+Loop and duplicate checks compare host, port, route and either the
+case-insensitive tag or the three numeric identifiers, independently
+of the type. They cannot detect PLC aliases or different routes to
+the same physical target.
 
 For Siemens S7 use the [AID extension](design.md) with the same address
 terms as for a read. For example, allow origin `s7://plc.example.org`
@@ -406,7 +420,7 @@ The device writer works like the AAS writer of
 * It keeps one pending value per device sink; a newer one replaces it.
   It skips a value equal to the last one written to that sink.
 * It limits writes per device endpoint (HTTP origin, MQTT broker, Modbus
-  host, port and unit, OPC UA endpoint, SNMP agent) to
+  host, port and unit, EtherNet/IP origin, OPC UA endpoint, SNMP agent) to
   `devices.writes.maxPerSecond`. The AAS writes keep their own limit.
 * A write that failed before any byte reached the device, such as a
   refused connection, the allowlist or an open circuit breaker, is
@@ -415,7 +429,7 @@ The device writer works like the AAS writer of
 * A write that may have reached the device and got no clear answer, such
   as a timeout after sending, is retried only if the operation is
   idempotent: HTTP PUT, Modbus writes, the OPC UA Write service, MQTT
-  publishes, SNMP SETs and IO-Link writes. S7 and BACnet writes, HTTP POST and PATCH and IO-Link
+  publishes, SNMP SETs and IO-Link writes. EtherNet/IP, S7 and BACnet writes, HTTP POST and PATCH and IO-Link
   commands are not retried. The plan is `failing`
   with the error that the outcome is unknown, until the next value.
 * A refused write is not retried. It is sent again only when the value

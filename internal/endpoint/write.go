@@ -65,7 +65,7 @@ type Request struct {
 	Payload string `json:"payload,omitempty"`
 
 	body    []byte
-	pdu     []byte      // Modbus PDU or S7 value
+	pdu     []byte      // Modbus PDU, EtherNet/IP or S7 value
 	variant *ua.Variant // OPC UA
 	bacnet  *bacnet.ApplicationValue
 	snmp    *gosnmp.SnmpPDU // SNMP
@@ -95,6 +95,8 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 		err = r.modbus(d.Modbus, v)
 	case d.S7 != nil:
 		err = r.prepareS7(d, v)
+	case d.ENIP != nil:
+		err = r.prepareENIP(d, v)
 	case d.OPCUA != nil:
 		err = p.opcuaRequest(ctx, d, r, v)
 	case d.BACnet != nil:
@@ -159,6 +161,8 @@ func (p *Pool) Send(ctx context.Context, d *aid.Property, r *Request) Outcome {
 		return p.sendModbus(ctx, d, r)
 	case d.S7 != nil:
 		return p.sendS7(ctx, d.S7, r)
+	case d.ENIP != nil:
+		return p.sendENIP(ctx, d.ENIP, r)
 	case d.OPCUA != nil:
 		return p.sendOPCUA(ctx, d, r)
 	case d.BACnet != nil:

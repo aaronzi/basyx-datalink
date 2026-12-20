@@ -13,6 +13,7 @@ require (
 	github.com/gosnmp/gosnmp v1.47.0
 	github.com/moby/moby/api v1.57.0
 	github.com/otfabric/go-bacnet v0.25.0
+	github.com/otfabric/go-ethernetip v0.20.4
 	github.com/otfabric/go-s7comm v0.27.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/testcontainers/testcontainers-go v0.45.0

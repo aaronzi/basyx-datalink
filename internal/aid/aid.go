@@ -42,6 +42,7 @@ const (
 	BindingMTConnect = "mtconnect"
 	BindingHTTP      = "http"
 	BindingMQTT      = "mqtt"
+	BindingENIP      = "ethernetip"
 	BindingS7        = "s7"
 	BindingModbus    = "modbus"
 	BindingOPCUA     = "opcua"
@@ -76,6 +77,7 @@ type Property struct {
 	SparkplugMetric string // sparkplug_metric on a Sparkplug B MQTT form
 	QoS             byte   // mqv_qos, for MQTT
 	Retain          bool   // mqv_retain, for MQTT writes
+	ENIP            *ENIP
 	S7              *S7
 	Modbus          *Modbus
 	OPCUA           *OPCUA
@@ -234,6 +236,8 @@ func propertyAt(submodel types.ISubmodel, target aasutil.Target, write bool) (p 
 	case BindingMQTT:
 		p.SparkplugMetric = aasutil.PropertyValue(form, "", "sparkplug_metric")
 		err = p.resolveMQTT(aasutil.PropertyValue(form, "", "mqv_controlPacket"), write)
+	case BindingENIP:
+		err = p.resolveENIP(em, form)
 	case BindingS7:
 		err = p.resolveS7(em, form)
 	case BindingModbus:
@@ -526,6 +530,8 @@ func bindingOf(itf types.ISubmodelElement) string {
 			return BindingHTTP
 		case bindingMQTTID:
 			return BindingMQTT
+		case "https://eclipse.dev/basyx/datalink/ethernetip":
+			return BindingENIP
 		case s7ID:
 			return BindingS7
 		case bindingModbusID:

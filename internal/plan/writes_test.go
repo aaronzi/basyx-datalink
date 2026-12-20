@@ -482,3 +482,66 @@ func TestMTConnectMapping(t *testing.T) {
 		t.Fatal(p.Findings)
 	}
 }
+
+func TestENIPMapping(t *testing.T) {
+	setup := func(env map[string]any) {
+		const itf = "InterfaceMQTT"
+		dig(env, "submodels", 0, "submodelElements", itf, "supplementalSemanticIds", 0, "keys", 0).(map[string]any)["value"] = "https://eclipse.dev/basyx/datalink/ethernetip"
+		ep := endpoint(env, itf)
+		set(ep, "base", "enip://PLC")
+
+		set(ep, "enip_slot", "1")
+		for name, tag := range map[string]string{"power_total": "Power", "energy_total": "Energy"} {
+			f := forms(env, itf, name)
+			set(f, "href", "")
+
+			set(f, "enip_tag", tag)
+			set(f, "enip_type", "REAL")
+		}
+	}
+	allow := mqttAllow
+	allow.Origin = "enip://plc:44818"
+	p := edited(t, setup)[0]
+	if len(p.Findings) != 0 || p.Sources[0].Interval == 0 || p.Sources[0].Node != "enip://plc:44818/1/1/tag/power" {
+		t.Fatalf("poll: %+v", p)
+	}
+	write := func(env map[string]any) { setup(env); reverse(env, 0, false) }
+	if f := compileWrites(t, writeOptions(allow), write)[0].Findings; len(f) != 0 {
+		t.Fatal(f)
+	}
+	if len(compileWrites(t, writeOptions(), write)[0].Findings) == 0 {
+		t.Fatal("unapproved write")
+	}
+	attributes := func(env map[string]any) {
+		for _, name := range []string{"power_total", "energy_total"} {
+			f := forms(env, "InterfaceMQTT", name)
+			set(f, "enip_tag", "")
+			set(f, "enip_class", "100")
+			set(f, "enip_instance", "1")
+			set(f, "enip_attribute", "5")
+		}
+		set(forms(env, "InterfaceMQTT", "energy_total"), "enip_instance", "01")
+	}
+	if f := compileWrites(t, writeOptions(allow), func(env map[string]any) { write(env); attributes(env) })[0].Findings; !strings.Contains(strings.Join(f, " "), "same property") {
+		t.Fatal(f)
+	}
+	same := func(env map[string]any) { set(forms(env, "InterfaceMQTT", "energy_total"), "enip_tag", "POWER") }
+	p = compileWrites(t, writeOptions(allow), func(env map[string]any) { write(env); same(env) })[0]
+	if !strings.Contains(strings.Join(p.Findings, " "), "same property") {
+		t.Fatal(p.Findings)
+	}
+	allow.From = []string{aidID}
+	p = compileWrites(t, writeOptions(allow), func(env map[string]any) {
+		setup(env)
+		same(env)
+		m := mapping(env, 0)
+		sources := dig(m, "value", "Sources").(map[string]any)
+		sinks := dig(m, "value", "Sinks").(map[string]any)
+		dig(sinks, "value", 0, "value", "Sink").(map[string]any)["value"] = dig(sources, "value", 1, "value", "Source", "value")
+		sources["value"] = sources["value"].([]any)[:1]
+		sinks["value"] = sinks["value"].([]any)[:1]
+	})[0]
+	if !strings.Contains(strings.Join(p.Findings, " "), "a loop") {
+		t.Fatal(p.Findings)
+	}
+}

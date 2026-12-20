@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // Package endpoint reads the sources of plans: devices over HTTP, MQTT,
-// Modbus TCP, S7, OPC UA, BACnet/IP, SNMP and IO-Link masters' REST APIs through the
+// Modbus TCP, EtherNet/IP, S7, OPC UA, BACnet/IP, SNMP and IO-Link masters' REST APIs through the
 // allowlist, and AAS elements from the
 // repository or the endpoints of the registries. It owns the connections and shares them between plans.
 package endpoint
@@ -70,6 +70,7 @@ type Pool struct {
 
 	mu       sync.Mutex
 	brokers  map[string]*broker
+	enip     map[aid.ENIPStation]*enipSession
 	s7       map[aid.S7Station]*s7Session
 	modbus   map[string]*modbusConn   // by host and unit
 	breakers map[string]*breaker      // of failing HTTP and OPC UA endpoints
@@ -86,14 +87,15 @@ type Pool struct {
 }
 
 // connections counts the connections to devices and brokers that the pool
-// holds. Modbus, S7 and secured OPC UA connections count down when they drop and
+// holds. Modbus, EtherNet/IP, S7 and secured OPC UA connections count down when they drop and
 // up when they are dialed again; MQTT connections and unsecured OPC UA
 // sessions reconnect on their own and count while they do. HTTP connections
 // are pooled by net/http and not counted.
 var (
 	connections, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/endpoint").Int64UpDownCounter("datalink.connections",
-		metric.WithDescription("Connections the pool holds to devices and brokers by protocol: mqtt, modbus, s7 or opcua. MQTT and unsecured OPC UA ones count while they reconnect"))
+		metric.WithDescription("Connections the pool holds to devices and brokers by protocol: mqtt, modbus, ethernetip, s7 or opcua. MQTT and unsecured OPC UA ones count while they reconnect"))
 	mqttConnection   = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "mqtt")))
+	enipConnection   = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "ethernetip")))
 	s7Connection     = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "s7")))
 	modbusConnection = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "modbus")))
 	opcuaConnection  = metric.WithAttributeSet(attribute.NewSet(attribute.String("protocol", "opcua")))
@@ -118,6 +120,7 @@ func NewPool(guard *netguard.Guard, store secrets.Store, aas aasclient.Submodels
 		},
 		log:      log,
 		brokers:  map[string]*broker{},
+		enip:     map[aid.ENIPStation]*enipSession{},
 		s7:       map[aid.S7Station]*s7Session{},
 		modbus:   map[string]*modbusConn{},
 		breakers: map[string]*breaker{},
@@ -153,6 +156,8 @@ func (p *Pool) fetch(ctx context.Context, src plan.Source) (any, error) {
 		return p.fetchModbus(ctx, d)
 	case d.S7 != nil:
 		return p.fetchS7(ctx, d)
+	case d.ENIP != nil:
+		return p.fetchENIP(ctx, d)
 	case d.OPCUA != nil:
 		return p.fetchOPCUA(ctx, d)
 	case d.BACnet != nil:
@@ -175,6 +180,8 @@ func decode(src plan.Source, raw any) (any, error) {
 		return raw.(mtSnapshot).value(d.MTConnectID, d.Type)
 	case d.S7 != nil:
 		return decodeS7(d.S7, raw.([]byte))
+	case d.ENIP != nil:
+		return decodeENIP(d.ENIP, raw.([]byte))
 	case d.OPCUA != nil:
 		return opcuaValue(d, raw.(*ua.DataValue))
 	case d.BACnet != nil:
@@ -208,6 +215,8 @@ func requestKey(src plan.Source) string {
 		return d.Href
 	case d.S7 != nil:
 		return fmt.Sprintf("%s/%d", d.Href, d.S7.Address.Size)
+	case d.ENIP != nil:
+		return d.Href + "/" + d.ENIP.Type.String()
 	case d.SNMP != nil:
 		s := d.SNMP
 		return "snmp\x00" + d.Href + "\x00" + s.Version + "\x00" + d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + s.Community

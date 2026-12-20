@@ -112,6 +112,8 @@ github.com/otfabric/go-bacnet v0.25.0 h1:FgC6yJB4G7s+Mf5v9CQ2fsvqCjUqIq98LJI73tn
 github.com/otfabric/go-bacnet v0.25.0/go.mod h1:0Kd5QJ0o7uo+hpOGzeYyXL+1LPK3RKQETI3cjGR3Nts=
 github.com/otfabric/go-cotp v1.4.4 h1:vHTtdIME5vN66fllhWno25DiSLOLnHXxa4Q13DiioVA=
 github.com/otfabric/go-cotp v1.4.4/go.mod h1:i5HSjrovB4iUUYbsLag6H18vaJOdVu3YD9Z6E7FO/I0=
+github.com/otfabric/go-ethernetip v0.20.4 h1:R/eTOa0302BEJcwb0Ve+gch0Cau2BNVexqiyj/iLX0g=
+github.com/otfabric/go-ethernetip v0.20.4/go.mod h1:XU26aXibGt1e91H7gbnSfWVRAPUgudNm9DdpFtLPmXM=
 github.com/otfabric/go-s7comm v0.27.0 h1:+sTiWDEDvCAg7oD99V4y4HeKHCBE0TTN+e4mnKB2/J8=
 github.com/otfabric/go-s7comm v0.27.0/go.mod h1:N+KaOUNcDQVtjynIRAhTecIr4oOJ6n7nlJwuGgmIaRk=
 github.com/otfabric/go-tpkt v1.2.2 h1:E4n2M4t8wI92sspi7ZjgnwC43eb8paTRLOW8HlkKMRw=
