@@ -96,6 +96,10 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 		err = p.opcuaRequest(ctx, d, r, v)
 	case d.BACnet != nil:
 		err = r.prepareBACnet(d.BACnet, v)
+		if err == nil && r.bacnet.Kind == bacnet.ValueReal {
+			// Rounding to the wire type can move a setpoint outside min_max or enum.
+			_, err = checkValue(d, r.Payload)
+		}
 	case d.SNMP != nil:
 		err = p.prepareSNMP(ctx, d, r, v)
 	case d.IOLink != nil:

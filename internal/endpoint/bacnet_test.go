@@ -97,9 +97,20 @@ func TestBACnetIP(t *testing.T) {
 }
 
 func TestBACnetRealDryRun(t *testing.T) {
-	r := new(Request)
-	if err := r.prepareBACnet(&aid.BACnet{DataType: "Real"}, 16777217.0); err != nil || r.Payload != "16777216" {
-		t.Fatalf("dry run: %s (%v)", r.Payload, err)
+	pool := new(Pool)
+	d := &aid.Property{Type: "number", Binding: aid.BindingBACnet, BACnet: &aid.BACnet{DataType: "Real"}}
+	r, err := pool.Prepare(t.Context(), d, 16777217.0)
+	if err != nil || r.Payload != "16777216" {
+		t.Fatalf("dry run: %+v (%v)", r, err)
+	}
+	d.Min = "16777217"
+	if _, err := pool.Prepare(t.Context(), d, 16777217.0); err == nil {
+		t.Fatal("rounded below minimum")
+	}
+	d.Min = ""
+	d.Enum = []string{"16777217"}
+	if _, err := pool.Prepare(t.Context(), d, 16777217.0); err == nil {
+		t.Fatal("rounded outside enum")
 	}
 }
 
