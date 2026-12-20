@@ -96,6 +96,13 @@ func TestBACnetIP(t *testing.T) {
 	}
 }
 
+func TestBACnetRealDryRun(t *testing.T) {
+	r := new(Request)
+	if err := r.prepareBACnet(&aid.BACnet{DataType: "Real"}, 16777217.0); err != nil || r.Payload != "16777216" {
+		t.Fatalf("dry run: %s (%v)", r.Payload, err)
+	}
+}
+
 func TestBACnetScalars(t *testing.T) {
 	for _, tc := range []struct {
 		kind, typ string

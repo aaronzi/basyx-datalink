@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"strconv"
 	"time"
 
 	"github.com/otfabric/go-bacnet"
@@ -201,7 +202,9 @@ func (r *Request) prepareBACnet(b *aid.BACnet, v any) error {
 	}
 	r.bacnet = &value
 	r.Method, r.DataType, r.Payload = "WriteProperty", b.DataType, lexical(v)
-	if b.Values != nil {
+	if value.Kind == bacnet.ValueReal {
+		r.Payload = strconv.FormatFloat(float64(value.Real), 'f', -1, 32)
+	} else if b.Values != nil {
 		r.Payload = lexical(f)
 	}
 	return nil
