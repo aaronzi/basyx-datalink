@@ -110,6 +110,12 @@ github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJw
 github.com/opencontainers/image-spec v1.1.1/go.mod h1:qpqAh3Dmcf36wStyyWU+kCeDgrGnAve2nCC8+7h8Q0M=
 github.com/otfabric/go-bacnet v0.25.0 h1:FgC6yJB4G7s+Mf5v9CQ2fsvqCjUqIq98LJI73tndntc=
 github.com/otfabric/go-bacnet v0.25.0/go.mod h1:0Kd5QJ0o7uo+hpOGzeYyXL+1LPK3RKQETI3cjGR3Nts=
+github.com/otfabric/go-cotp v1.4.4 h1:vHTtdIME5vN66fllhWno25DiSLOLnHXxa4Q13DiioVA=
+github.com/otfabric/go-cotp v1.4.4/go.mod h1:i5HSjrovB4iUUYbsLag6H18vaJOdVu3YD9Z6E7FO/I0=
+github.com/otfabric/go-s7comm v0.27.0 h1:+sTiWDEDvCAg7oD99V4y4HeKHCBE0TTN+e4mnKB2/J8=
+github.com/otfabric/go-s7comm v0.27.0/go.mod h1:N+KaOUNcDQVtjynIRAhTecIr4oOJ6n7nlJwuGgmIaRk=
+github.com/otfabric/go-tpkt v1.2.2 h1:E4n2M4t8wI92sspi7ZjgnwC43eb8paTRLOW8HlkKMRw=
+github.com/otfabric/go-tpkt v1.2.2/go.mod h1:qGkrTZ03mIwhCQZCL9S3OaOAVyw9TVdZXJf1lSYRLog=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
 github.com/pandatix/go-abnf v0.5.5/go.mod h1:AE0KD3/VNoCjGzc1gqetRKshbI4SYErXQ/8kPenR5mc=
 github.com/pierrec/lz4/v4 v4.1.34 h1:5cPY8+z/ffHDpF6Pvv5FffjtZOJJQEiG75267Ol3QtU=
