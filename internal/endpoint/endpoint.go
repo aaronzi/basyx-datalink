@@ -143,6 +143,12 @@ func (p *Pool) fetch(ctx context.Context, src plan.Source) (any, error) {
 	switch d := src.Device; {
 	case d == nil:
 		return p.aas.Value(ctx, src.Submodel, src.Path)
+	case d.Binding == aid.BindingMTConnect:
+		a, err := p.fetchHTTP(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		return parseMTConnect(a.body)
 	case d.Modbus != nil:
 		return p.fetchModbus(ctx, d)
 	case d.S7 != nil:
@@ -165,6 +171,8 @@ func decode(src plan.Source, raw any) (any, error) {
 		return raw, nil
 	case d.Modbus != nil:
 		return decodeModbusValue(d, raw.([]byte))
+	case d.Binding == aid.BindingMTConnect:
+		return raw.(mtSnapshot).value(d.MTConnectID, d.Type)
 	case d.S7 != nil:
 		return decodeS7(d.S7, raw.([]byte))
 	case d.OPCUA != nil:
@@ -208,7 +216,7 @@ func requestKey(src plan.Source) string {
 		if name := basicScheme(d); name != "" {
 			credential = d.AIDSubmodelID + "\x00" + d.Interface + "\x00" + name
 		}
-		return "http\x00" + d.Method + "\x00" + d.Href + "\x00" + d.ContentType + "\x00" + credential
+		return d.Binding + "\x00" + d.Method + "\x00" + d.Href + "\x00" + d.ContentType + "\x00" + credential
 	}
 }
 
