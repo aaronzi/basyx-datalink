@@ -563,11 +563,13 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
 	var handlers []*handler
 	// Shared topics may already deliver while the other SUBACKs are
 	// pending. A Sparkplug value requires all earlier lifecycle topics.
+	// Always process lifecycle events so a death cannot go unnoticed.
+	order := sparkplugOrder(pr.Packet.Topic)
 collect:
 	for h := range b.topics[pr.Packet.Topic] {
-		if h.device.SparkplugMetric != "" {
+		if h.device.SparkplugMetric != "" && order > 0 {
 			for _, topic := range h.topics {
-				if err, pending := b.blocked[topic]; pending && (err != nil || sparkplugOrder(topic) < sparkplugOrder(pr.Packet.Topic)) {
+				if err, pending := b.blocked[topic]; pending && (err != nil || sparkplugOrder(topic) < order) {
 					continue collect
 				}
 			}

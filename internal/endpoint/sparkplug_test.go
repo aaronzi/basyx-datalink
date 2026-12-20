@@ -160,55 +160,69 @@ func TestSparkplugCommand(t *testing.T) {
 	}
 }
 
-func TestSparkplugRefusedDeath(t *testing.T) {
+func TestSparkplugRefusedSubscription(t *testing.T) {
+	const data = "spBv1.0/g/DDATA/e/d"
 	const death = "spBv1.0/g/DDEATH/e/d"
 	const birth = "spBv1.0/g/DBIRTH/e/d"
 	old := subscribeRetry
 	subscribeRetry = 100 * time.Millisecond
 	t.Cleanup(func() { subscribeRetry = old })
-	b := mqtttest.New(t, death)
-	pool := sparkplugTestPool()
-	d := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "spBv1.0/g/DDATA/e/d", SparkplugMetric: "T", Type: "number"}
-	deliveries := make(chan delivery, 32)
-	for range 2 {
-		stop, err := pool.Subscribe(t.Context(), plan.Source{Device: d}, func(v any, err error) { deliveries <- delivery{v, err} })
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer stop()
-		if got := receive(t, deliveries); got.err == nil {
-			t.Fatalf("wanted subscription error, got %+v", got)
-		}
-	}
-	await(t, b.Subscribed, birth)
-	raw, _ := hex.DecodeString(birth0)
-	b.Publish(birth, string(raw))
-	// A second refusal fences off the first birth.
-	for b.Count(death) < 2 {
-		await(t, b.Subscribed, death)
-	}
-	if got := receive(t, deliveries); got.err == nil {
-		t.Fatalf("accepted a value without DDEATH: %+v", got)
-	}
-	b.Refuse("")
-	raw, _ = hex.DecodeString(birth9)
-	timeout := time.After(4 * time.Second)
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-tick.C:
-			b.Publish(birth, string(raw))
-		case got := <-deliveries:
-			if got.err == nil {
-				if got.value != 3.25 {
-					t.Fatalf("accepted blocked birth: %+v", got)
+	for _, refused := range []string{death, data} {
+		t.Run(refused, func(t *testing.T) {
+			b := mqtttest.New(t, refused)
+			pool := sparkplugTestPool()
+			d := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "spBv1.0/g/DDATA/e/d", SparkplugMetric: "T", Type: "number"}
+			deliveries := make(chan delivery, 32)
+			for range 2 {
+				stop, err := pool.Subscribe(t.Context(), plan.Source{Device: d}, func(v any, err error) { deliveries <- delivery{v, err} })
+				if err != nil {
+					t.Fatal(err)
 				}
-				return
+				defer stop()
+				if got := receive(t, deliveries); got.err == nil {
+					t.Fatalf("wanted subscription error, got %+v", got)
+				}
 			}
-		case <-timeout:
-			t.Fatal("subscription did not recover")
-		}
+			await(t, b.Subscribed, birth)
+			raw, _ := hex.DecodeString(birth0)
+			b.Publish(birth, string(raw))
+			// A second refusal fences off the first birth.
+			for b.Count(refused) < 2 {
+				await(t, b.Subscribed, refused)
+			}
+			if got := receive(t, deliveries); got.err == nil {
+				t.Fatalf("accepted a value with a refused subscription: %+v", got)
+			}
+			if refused == data {
+				// DDEATH still applies during a DDATA refusal. After the retry,
+				// even a named update must wait for a fresh birth.
+				b.Publish(death, "")
+			}
+			b.Refuse("")
+			update, _ := hex.DecodeString(named)
+			raw, _ = hex.DecodeString(birth9)
+			timeout := time.After(4 * time.Second)
+			tick := time.NewTicker(20 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-tick.C:
+					if refused == data {
+						b.Publish(data, string(update))
+					}
+					b.Publish(birth, string(raw))
+				case got := <-deliveries:
+					if got.err == nil {
+						if got.value != 3.25 {
+							t.Fatalf("accepted blocked birth: %+v", got)
+						}
+						return
+					}
+				case <-timeout:
+					t.Fatal("subscription did not recover")
+				}
+			}
+		})
 	}
 }
 
