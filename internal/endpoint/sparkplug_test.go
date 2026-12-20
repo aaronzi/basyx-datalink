@@ -6,20 +6,15 @@ package endpoint
 
 import (
 	"encoding/hex"
-	"io"
-	"log/slog"
-	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/eclipse/paho.golang/autopaho"
+	"google.golang.org/protobuf/encoding/protowire"
 
-	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
-	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
-	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
 // Eclipse Tahu Python payloads. The alias-only updates omit datatype.
@@ -31,16 +26,12 @@ const (
 	named  = "120e0a0154200a690000000000001540"
 )
 
-func sparkplugTestPool() *Pool {
-	return NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), secrets.Store{}, aasclient.Repository{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-}
-
 func TestSparkplugBroker(t *testing.T) {
 	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
 	t.Cleanup(func() { reconnectBackoff = old })
 	b := mqtttest.New(t, "")
-	pool := sparkplugTestPool()
+	pool := localPool()
 	topic := func(verb string) string {
 		name := "spBv1.0/plant/" + verb + "/edge"
 		if verb[0] == 'D' {
@@ -207,7 +198,7 @@ func TestSparkplugRefusedSubscription(t *testing.T) {
 	for _, refused := range []string{death, data} {
 		t.Run(refused, func(t *testing.T) {
 			b := mqtttest.New(t, refused)
-			pool := sparkplugTestPool()
+			pool := localPool()
 			d := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "spBv1.0/g/DDATA/e/d", SparkplugMetric: "T", Type: "number"}
 			deliveries := make(chan delivery, 32)
 			for range 2 {
@@ -276,7 +267,7 @@ func TestSparkplugInitialNodeBirth(t *testing.T) {
 
 func TestSparkplugOverlappingReaders(t *testing.T) {
 	b := mqtttest.New(t, "")
-	pool := sparkplugTestPool()
+	pool := localPool()
 	// Keep the shared connection up while the one-off reader stops.
 	other := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "other"}
 	end, err := pool.Subscribe(t.Context(), plan.Source{Device: other}, func(any, error) {})
@@ -350,5 +341,32 @@ func TestSparkplugOverlappingReaders(t *testing.T) {
 	b.Publish("spBv1.0/g/DBIRTH/e/d", string(raw))
 	if got := receive(t, deliveries); got.err != nil || got.value != 1.25 {
 		t.Fatalf("new reader got %+v", got)
+	}
+}
+
+func TestSparkplugPublish(t *testing.T) {
+	b := mqtttest.New(t, "")
+	pool := localPool()
+	defer pool.Close()
+	d := &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "spBv1.0/g/DCMD/e/d", SparkplugMetric: "T", Type: "number", ContentType: "application/vnd.sparkplug.b"}
+	before := time.Now().UnixMilli()
+	if _, o := write(t, pool, d, 5.25); o.Result != Sent {
+		t.Fatalf("%+v", o)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(b.Published()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := b.Published()
+	if len(got) != 1 || got[0].Topic != d.Href || got[0].Retain || got[0].QoS != 0 || got[0].ContentType != d.ContentType {
+		t.Fatalf("published %+v", got)
+	}
+	body := []byte(got[0].Payload)
+	if len(body) == 0 || body[0] != 0x08 {
+		t.Fatalf("missing timestamp: %x", body)
+	}
+	ms, n := protowire.ConsumeVarint(body[1:])
+	if n < 0 || int64(ms) < before || int64(ms) > time.Now().UnixMilli() || hex.EncodeToString(body[1+n:]) != named {
+		t.Fatalf("unexpected DCMD: %x", body)
 	}
 }
