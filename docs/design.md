@@ -75,7 +75,7 @@ Non-goals (in line with #1):
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
-* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA, BACnet/IP, SNMP and IO-Link
+* Protocols beyond HTTP, MQTT, Modbus TCP, OPC UA, Siemens S7, BACnet/IP, SNMP and IO-Link
   through a master's REST API. SNMP traps and SNMPv3. IO-Link over
   PROFINET.
 
@@ -388,7 +388,7 @@ element is an AAS source.
 For a device source, the compiler takes from the AID:
 
 * the binding, from the interface's supplemental semantic ID (HTTP, MQTT,
-  Modbus, OPC UA, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
+  Modbus, OPC UA, S7, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
   endpoint's, as in WoT, if it refers to a scheme; the AID template has an
@@ -429,6 +429,41 @@ A death or new node birth fails the source until a new DBIRTH. Losing
 the MQTT session invalidates aliases. A new subscription, including
 a one-off read, can miss the birth and wait for named data or another
 birth. DataLink sends no STATE or rebirth requests.
+
+**Siemens S7** is a BaSyx extension of AID 1.2. Give the interface
+the supplemental semantic ID `https://eclipse.dev/basyx/datalink/s7`.
+Each extension term below is a Property. Its semantic ID is the same URI
+with `#` and the name without `s7_`, for example
+`https://eclipse.dev/basyx/datalink/s7#rack`. DataLink reads the idShort.
+
+| Collection | Term | Value |
+|---|---|---|
+| EndpointMetadata | `base` | `s7://host[:port]`, default TCP port 102 |
+| EndpointMetadata | `s7_rack`, `s7_slot` | Integers 0–7 and 0–31 respectively |
+| forms | `s7_area` | String `DB` (data block), `I` (inputs), `Q` (outputs) or `M` (markers) |
+| forms | `s7_db` | Integer 1–65535 for DB only |
+| forms | `s7_offset` | Byte offset from zero. The last byte must fit the 24-bit bit address. |
+| forms | `s7_bit` | Integer 0–7 for BOOL only |
+| forms | `s7_type` | S7 type name as a string, see below |
+| forms | `s7_length` | Declared capacity 1–254 for STRING only |
+
+Use a top-level property, no `href`, and the security scheme `nosec`.
+For DB1.DBD32 as a temperature, set type `number`, area `DB`, block 1,
+offset 32 and S7 type `REAL`. The wire format is big-endian.
+
+* `boolean` uses `BOOL`. DB1.DBX4.2 has offset 4 and bit 2.
+* `integer` or `number` accepts `SINT`, `INT`, `DINT` (8, 16, 32 bits),
+  their unsigned counterparts `USINT`, `UINT`, `UDINT`, and the unsigned
+  aliases `BYTE`, `WORD`, `DWORD`.
+* `number` also accepts `REAL` (32 bits) and `LREAL` (64 bits).
+* `string` uses `STRING`. The offset addresses the capacity byte, followed
+  by the current length and the ASCII bytes. Reserve capacity plus two bytes.
+
+Classic S7comm over ISO-on-TCP provides no authentication or encryption.
+Use a trusted, isolated network and allow only the PLC host and port.
+S7-1200 and S7-1500 require PUT/GET access from remote partners. Use
+standard (non-optimized) data blocks with absolute addressing. No symbolic
+access, discovery or S7comm-plus. See [writes](writing-to-assets.md).
 
 A BACnet interface (AID 1.2, section 2.24.5 and Annex B) has a base
 such as `bacnet://1234` or `bacnet://.this`. The operator maps the device
@@ -643,6 +678,7 @@ How a device source is read depends on the binding:
 | MQTT | none | subscribe (`mqv_controlPacket: subscribe`) |
 | Modbus TCP | polled | none |
 | OPC UA | polled if not `observable` | subscription if `observable` |
+| Siemens S7 | absolute byte or bit address | no |
 | BACnet/IP | ReadProperty | SubscribeCOV for present values when selected |
 | SNMP | polled with GET | none; traps are not supported |
 | IO-Link | polled through the master's REST API | none |
@@ -697,6 +733,9 @@ binding, address and credential, and counts the plans that use them:
   or read, the device is dialed again only after a backoff from one second
   to 30 seconds, with jitter. Until then its reads fail at once with that
   error. A connection that no poll used for a minute is closed.
+* S7 uses one guarded connection per host, port, rack and slot, with one
+  request at a time, a five-second timeout, the read circuit breaker and a
+  one-minute idle timeout. A transport failure drops the session.
 * BACnet/IP: a connected UDP socket per request or COV subscription,
   dialed through the allowlist. The client renews the subscription every
   30 seconds and cancels it when the source stops.
@@ -1129,7 +1168,7 @@ redirects can not lead around it. Allowlist entries are CIDR ranges, or host
 names with optional ports, which are resolved and pinned for the connection.
 An empty allowlist denies all connections.
 
-HTTP, MQTT and Modbus get a `net.Conn` from this dialer directly (paho
+HTTP, MQTT, S7 and Modbus get a `net.Conn` from this dialer directly (paho
 takes a connection that we dial, and the Modbus TCP client is DataLink's
 own). gopcua takes a `net.Dialer` rather than a dial function, so the guard
 gives it one for the endpoint's host and port whose control hook checks the
@@ -1544,7 +1583,7 @@ Studio's ADR 0055 keeps live device access out of Studio.
   * `datalink_writes_total{result}`, writes to the AAS: `ok`, `refused` by
     the server, or `failed` and retried. The AAS client picks the server,
     so writes are not by endpoint;
-  * `datalink_connections{protocol}`, the MQTT, Modbus and OPC UA
+  * `datalink_connections{protocol}`, the MQTT, Modbus, S7 and OPC UA
     connections DataLink holds. MQTT connections and unsecured OPC UA
     sessions reconnect on their own and count while they do, so a broker
     or server that is down shows in the read errors rather than here.
@@ -1608,8 +1647,8 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/admin` | the admin API |
 | `internal/dryrun` | one-off reads and dry runs for the admin API |
 
-`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, BACnet/IP, SNMP, IO-Link and AAS
-reads in one package. Modbus, OPC UA, BACnet/IP, SNMP and IO-Link have files of their
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, Siemens S7, BACnet/IP, SNMP, IO-Link and AAS
+reads in one package. Modbus, OPC UA, Siemens S7, BACnet/IP, SNMP and IO-Link have files of their
 own. The bindings share the
 pool, its lock and the value conversion, so splitting them into packages
 would mostly move that shared code around.
@@ -1633,6 +1672,7 @@ Foundation in the change that first uses it.
 | OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
+| Siemens S7 | `github.com/otfabric/go-s7comm`, `go-cotp` and `go-tpkt` | MIT | #46 |
 | BACnet/IP | `github.com/otfabric/go-bacnet` | MIT | #43 |
 | SNMP | `github.com/gosnmp/gosnmp` | BSD-2-Clause, BSD-3-Clause (code from Go's ASN.1 package) | #42 |
 | OIDC | `golang.org/x/oauth2` | BSD-3-Clause | 3 |
@@ -1772,3 +1812,35 @@ content.
 [aas-client]: https://github.com/eclipse-aascw/aas-client3.2-golang
 [aas-core]: https://github.com/eclipse-aascw/aas-core3.2-golang
 [gopher-lua]: https://github.com/yuin/gopher-lua
+
+## Testing the S7 extension with Snap7
+
+Run this disposable fixture with Python 3.12 and `python-snap7==2.0.2`
+(the native Snap7 wrapper) in a virtual environment. It binds only to
+loopback. The test writes to all four simulated memory areas.
+
+```python
+import ctypes
+import struct
+import time
+import snap7
+from snap7.type import SrvArea
+
+server = snap7.server.Server()
+buffers = {}
+for area in (SrvArea.DB, SrvArea.PE, SrvArea.PA, SrvArea.MK):
+    data = buffers[area] = (ctypes.c_uint8 * 512)()
+    data[:4] = struct.pack(">f", 23.5)
+    data[8:14] = b"\x08\x04Test"
+    server.register_area(area, 1 if area == SrvArea.DB else 0, data)
+server.start_to("127.0.0.1", tcp_port=11046)
+try:
+    while True:
+        time.sleep(1)
+finally:
+    server.stop()
+```
+
+With this fixture running, use
+`DATALINK_TEST_SNAP7=1 go test -race -count=1 ./internal/endpoint -run '^TestSnap7$'`.
+Stop the fixture with Ctrl+C afterwards.

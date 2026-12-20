@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Poll absolute Siemens S7 addresses and write scalar values through
+  the BaSyx AID extension when `devices.writes.allow` permits it (#46).
+
 * Read Sparkplug B device metrics over MQTT by name or DBIRTH alias.
   Publish named DCMD metrics when `devices.writes.allow` permits the
   interface (#48).

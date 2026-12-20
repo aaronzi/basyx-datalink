@@ -260,6 +260,7 @@ as the runner gets it today.
 | Modbus TCP | `modv_function` is a write function, or `modv_entity` is Coil or HoldingRegister | function 05, 06, 15 or 16 |
 | OPC UA | always; the binding has no operation term | Write service on the Value attribute of the node |
 | MQTT | `mqv_controlPacket` is `publish` | PUBLISH to the topic, with `mqv_qos` and `mqv_retain` |
+| Siemens S7 | the same absolute address as for a read | a single bit or a scalar in one request |
 | BACnet/IP | `bacv_useService` is `WriteProperty` | WriteProperty of the scalar named by `bacv_hasDataType`, without a priority override |
 | SNMP | `snmpv_pduType` is `SetRequestPDU` or not set | SET of the OID, with the type the agent reports for it |
 | IO-Link | `iolv_accessRights` is `W`, `WO` or `RW`, without case, and `iolv_method` is `POST` or not set | POST of the device's output process data, or of the parameter, to the master's REST API |
@@ -321,6 +322,20 @@ of the matching type. DataLink sends `number` as Double, `integer` as
 Int64, `boolean` as Boolean and `string` as String. Alias-only targets
 are unsupported. The loop check treats DDATA and DCMD for the same
 broker, group, node, device and metric as one datapoint.
+
+For Siemens S7 use the [AID extension](design.md) with the same address
+terms as for a read. For example, allow origin `s7://plc.example.org`
+and list a `Setpoint` property of type `number` at DB1.DBD40
+(`s7_area=DB`, `s7_db=1`, `s7_offset=40`, `s7_type=REAL`).
+The dry run shows the target address and the value after conversion.
+The PLC determines which areas are writable. A BOOL write changes one bit.
+A STRING write replaces the two length bytes and the entire configured
+capacity. Check that capacity against the PLC project before enabling
+writes. A value larger than one negotiated request is refused at send time.
+
+The loop and duplicate checks use host, port, rack, slot, area, block,
+starting byte and, for BOOL, bit. They do not detect overlapping ranges
+or a byte and one of its bits. Assign each field a separate address range.
 
 BACnet/IP: use a separate form for writing, for example a property of
 type `number` with href `/2,1/85` and the supplemental semantic ID
@@ -400,7 +415,7 @@ The device writer works like the AAS writer of
 * A write that may have reached the device and got no clear answer, such
   as a timeout after sending, is retried only if the operation is
   idempotent: HTTP PUT, Modbus writes, the OPC UA Write service, MQTT
-  publishes, SNMP SETs and IO-Link writes. BACnet writes, HTTP POST and PATCH and IO-Link
+  publishes, SNMP SETs and IO-Link writes. S7 and BACnet writes, HTTP POST and PATCH and IO-Link
   commands are not retried. The plan is `failing`
   with the error that the outcome is unknown, until the next value.
 * A refused write is not retried. It is sent again only when the value

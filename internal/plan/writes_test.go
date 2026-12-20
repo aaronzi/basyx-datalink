@@ -405,3 +405,54 @@ func TestSparkplugLoop(t *testing.T) {
 		t.Fatalf("expected a loop, got %q", f)
 	}
 }
+
+func TestS7Mapping(t *testing.T) {
+	setup := func(env map[string]any) {
+		const itf = "InterfaceMQTT"
+		dig(env, "submodels", 0, "submodelElements", itf, "supplementalSemanticIds", 0, "keys", 0).(map[string]any)["value"] = "https://eclipse.dev/basyx/datalink/s7"
+		ep := endpoint(env, itf)
+		set(ep, "base", "s7://PLC")
+		set(ep, "s7_rack", "0")
+		set(ep, "s7_slot", "1")
+		for name, offset := range map[string]string{"power_total": "0", "energy_total": "4"} {
+			f := forms(env, itf, name)
+			set(f, "href", "")
+			set(f, "s7_area", "DB")
+			set(f, "s7_db", "1")
+			set(f, "s7_offset", offset)
+			set(f, "s7_type", "REAL")
+		}
+	}
+	allow := mqttAllow
+	allow.Origin = "s7://plc:102"
+	p := edited(t, setup)[0]
+	if len(p.Findings) != 0 || p.Sources[0].Interval == 0 || p.Sources[0].Node != "s7://plc:102/0/1/DB1/0" {
+		t.Fatalf("poll: %+v", p)
+	}
+	write := func(env map[string]any) { setup(env); reverse(env, 0, false) }
+	if f := compileWrites(t, writeOptions(allow), write)[0].Findings; len(f) != 0 {
+		t.Fatal(f)
+	}
+	if len(compileWrites(t, writeOptions(), write)[0].Findings) == 0 {
+		t.Fatal("unapproved write")
+	}
+	same := func(env map[string]any) { set(forms(env, "InterfaceMQTT", "energy_total"), "s7_offset", "00") }
+	p = compileWrites(t, writeOptions(allow), func(env map[string]any) { write(env); same(env) })[0]
+	if !strings.Contains(strings.Join(p.Findings, " "), "same property") {
+		t.Fatal(p.Findings)
+	}
+	allow.From = []string{aidID}
+	p = compileWrites(t, writeOptions(allow), func(env map[string]any) {
+		setup(env)
+		same(env)
+		m := mapping(env, 0)
+		sources := dig(m, "value", "Sources").(map[string]any)
+		sinks := dig(m, "value", "Sinks").(map[string]any)
+		dig(sinks, "value", 0, "value", "Sink").(map[string]any)["value"] = dig(sources, "value", 1, "value", "Source", "value")
+		sources["value"] = sources["value"].([]any)[:1]
+		sinks["value"] = sinks["value"].([]any)[:1]
+	})[0]
+	if !strings.Contains(strings.Join(p.Findings, " "), "a loop") {
+		t.Fatal(p.Findings)
+	}
+}
