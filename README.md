@@ -166,6 +166,55 @@ Set [`events.source`](docs/design.md#event-sources) to follow changes through
 the BaSyx Go event feed, MQTT, AMQP or Kafka. Otherwise, mapping edits take
 effect on the next resync. AAS sources that drive device writes need events.
 
+## Device benchmarks
+
+Each mapper writes a reading from an MQTT message to one AAS Property
+on BaSyx Go 1.1.7 with PostgreSQL 18. At ten messages per second,
+we timed each reading from dispatch to the first successful repository
+response for that value. A separate rate sweep used 256 B messages.
+
+| Path | 256 B median / p95 (ms) | 16 KiB median / p95 (ms) | All values (updates/s) | First gap (updates/s) |
+| --- | --- | --- | --- | --- |
+| DataLink 0.3.0 | 3.96 / 9.52 | 6.47 / 10.96 | 50 | 56 |
+| DataLink, higher limit | 3.68 / 7.98 | 5.71 / 12.16 | 200 | 250 |
+| AAS-Camel-DMP | 6.49 / 13.41 | 7.59 / 12.10 | 1000 | 1500 |
+| Node-RED, PATCH | 5.45 / 7.43 | 6.47 / 9.14 | 1500 | — |
+| Node-RED, RWTH flow | 40.12 / 311.10 | 40.83 / 489.88 | 300 | 500 |
+| Direct PATCH | 3.70 / 7.83 | 4.86 / 8.89 | 1000 | — |
+
+“All values” is the highest tested rate where every valid trial
+confirmed every distinct value by the first collection after a
+one-second grace period. Collection overhead could extend that window.
+“First gap” is the lowest tested rate with a missing value. A dash
+means the test found no gap in the valid trials. At 1,500/s the
+Node-RED PATCH flow had one valid trial. The sender fell behind
+on the repeat. Its highest rate without backlog growth was 1,000/s.
+
+DataLink keeps the latest pending value for each sink. At its default
+limit of 50 AAS writes/s, both four-second trials confirmed 200 of 200
+values at 50/s and 202 of 224 at 56/s. Raising the limit to 10,000/s
+allows more writes. It still permits intermediate values to be replaced.
+At 200/s the higher limit delivered 800 of 800. At 250/s it delivered
+1,000 of 1,000 once and 990 of 1,000 on repeat.
+
+We ran these short tests on December 21, 2026 on a shared Apple M4 Pro
+with Docker Desktop.
+Each mapper had two CPUs and 2 GiB. Measure your own workload before
+choosing a write limit, especially if every reading matters.
+
+With 1,000 mappings updating once per second, DataLink with the higher
+limit delivered all 8,000 changes across two trials. At ten updates/s
+on one mapping, the default DataLink container averaged 13.89 MiB and
+0.87% of one CPU during the four-second rate test.
+
+All three mappers delivered 90 changes each over HTTP, Modbus TCP,
+OPC UA and SNMP. DataLink also delivered 90 changes on each of its
+seven other bindings. These tests used simulated devices.
+
+[Repeat the benchmarks](benchmarks/README.md) or inspect the
+[results for all 12 bindings](benchmarks/results/0.3.0/summary.md), including
+CPU, memory and the tests with up to 1,000 mappings.
+
 ## Further reading
 
 | Task | Guide |

@@ -1,0 +1,91 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+# SPDX-License-Identifier: MIT
+
+x-runtime: &runtime
+  cpus: 2
+  mem_limit: 2g
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2@sha256:a908c65cc8e67ec9d292ef27c2c0360dbaaee7eb1b935cdd194e67697f15dea1
+    volumes:
+      - ${CAMEL}/evaluation/testbed/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+  postgres:
+    image: postgres:18@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+    environment:
+      POSTGRES_USER: basyx
+      POSTGRES_PASSWORD: basyx
+      POSTGRES_DB: basyx
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U basyx"]
+      interval: 2s
+      retries: 30
+  schema:
+    image: eclipsebasyx/basyxconfigurationservice-go:1.1.7@sha256:24a4274f9d0be8599099fca4308c1736d2360800a9458cd76719228fe15142a3
+    environment: &db
+      POSTGRES_HOST: postgres
+      POSTGRES_USER: basyx
+      POSTGRES_PASSWORD: basyx
+      POSTGRES_DBNAME: basyx
+      POSTGRES_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+  aas-env:
+    build:
+      context: ..
+      dockerfile: benchmarks/shared/Dockerfile
+    depends_on: [repository]
+  repository:
+    image: eclipsebasyx/aasenvironment-go:1.1.7@sha256:808ef7ee2611faa1bec7d5c1de3a01f46eff711e65f36e1370f1562dab2385d9
+    environment:
+      <<: *db
+      SERVER_PORT: "8081"
+      ABAC_ENABLED: "false"
+      GENERAL_EXTERNALURL: http://aas-env:8081
+    depends_on:
+      mosquitto:
+        condition: service_started
+      schema:
+        condition: service_completed_successfully
+  datalink:
+    <<: *runtime
+    image: eclipsebasyx/datalink:0.3.0@sha256:d3db9ac4049927a37e0c6d7e75ff71c7804ffbe256568a9afa147cc5a2fc2432
+    command: ["-config", "/config.yaml"]
+    environment:
+      DATALINK_AAS_WRITES_MAXPERSECOND: ${WRITE_LIMIT:-50}
+    volumes:
+      - ./datalink.yaml:/config.yaml:ro
+  camel:
+    <<: *runtime
+    image: dlbench-camel:67d26f8
+    build: ${CAMEL}
+    environment:
+      DMP_MANAGED_AAS_REPOSITORY_URI: http://aas-env:8081
+      DMP_MANAGED_EVENT_TRANSPORT: poll
+      DMP_MANAGED_AIMC_IDS: '["urn:dmp-eval:aas-property:submodel:AIMC"]'
+      JAVA_OPTS: -Xmx1g
+  nodered:
+    <<: *runtime
+    build:
+      context: shared
+      dockerfile: NodeRED.Dockerfile
+  driver:
+    image: dlbench-driver:67d26f8
+    build: ${CAMEL}/evaluation
+    working_dir: /evaluation
+    entrypoint: ["python", "/bench/benchmark.py"]
+    environment:
+      PYTHONPATH: /evaluation
+    volumes:
+      - ${CAMEL}/evaluation:/evaluation:ro
+      - .:/bench:ro
+  ua:
+    image: dlbench-driver:67d26f8
+    entrypoint: ["python", "/bench/shared/ua.py"]
+    volumes:
+      - .:/bench:ro
+  generator:
+    image: dlbench-generator:67d26f8
+    build: ${CAMEL}/evaluation/testbed/nodered-dmp-generator
+    command: ["http://aas-env:8081", "urn:dmp-eval:aas-property:submodel:AIMC10"]

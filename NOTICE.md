@@ -158,6 +158,18 @@ part of the binary:
 
 * https://github.com/testcontainers/testcontainers-go
 
+The optional [benchmarks](benchmarks/README.md) run these external
+tools separately from the DataLink image.
+
+* [AAS-Camel-DMP and its evaluation tools](https://github.com/AAU-AASPIRE/aas-camel-dmp/tree/67d26f89aecb49f4680a5a35fadd1af8502724a7) (MIT)
+* [nodered-dmp](https://github.com/rwth-iat/nodered-dmp) and [nodered-flowgen](https://github.com/rwth-iat/nodered-flowgen) (MIT)
+* [Node-RED](https://github.com/node-red/node-red) and [Requests](https://github.com/psf/requests) (Apache-2.0)
+* [Eclipse Mosquitto](https://github.com/eclipse-mosquitto/mosquitto) and [Eclipse Paho MQTT Python](https://github.com/eclipse-paho/paho.mqtt.python) (EPL-2.0 or EDL-1.0)
+* [OPC UA nodes](https://github.com/mikakaraila/node-red-contrib-opcua) and [SNMP nodes](https://github.com/node-red/node-red-nodes/tree/master/io/snmp) (Apache-2.0)
+* [Modbus nodes](https://github.com/BiancoRoyal/node-red-contrib-modbus) (BSD-3-Clause)
+* [asyncua](https://github.com/FreeOpcUa/opcua-asyncio) (LGPL-3.0-or-later)
+* [Eclipse BaSyx Go](https://github.com/eclipse-basyx/basyx-go-components) (MIT) and [PostgreSQL](https://www.postgresql.org/) (PostgreSQL License)
+
 ## Cryptography
 
 Content may contain encryption software. The country in which you are

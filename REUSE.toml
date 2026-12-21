@@ -27,3 +27,9 @@ path = "docs/assets/readme/**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["benchmarks/results/*/*.csv", "benchmarks/results/*/run.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
+SPDX-License-Identifier = "MIT"
