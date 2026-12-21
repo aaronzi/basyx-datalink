@@ -79,8 +79,10 @@ func (r *Request) prepareCAN(d *aid.Property, value any) error {
 			return fmt.Errorf("unknown CAN enumeration label %q", x)
 		}
 	case float64:
-		n := x - c.Shift
-		if n < 0 || n > 1<<53-1 || n != math.Trunc(n) || n+c.Shift != x || math.Abs(x) > 1<<53-1 {
+		// Subtracting a fractional offset can leave a rounding error.
+		// Accept only integers that reconstruct the exact requested value.
+		n := math.Round(x - c.Shift)
+		if n < 0 || n > 1<<53-1 || n+c.Shift != x || math.Abs(x) > 1<<53-1 {
 			return fmt.Errorf("cannot encode %v with CAN value offset %v", x, c.Shift)
 		}
 		raw = uint64(n)

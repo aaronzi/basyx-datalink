@@ -22,7 +22,6 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
-	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
 // Results of device writes besides endpoint's: unknown after an unclear
@@ -415,7 +414,7 @@ func (w *Devices) wait(ctx context.Context, endpointKey string, newer chan struc
 func (w *Devices) sendSpan(ctx context.Context, j *job, sink plan.Sink, req *endpoint.Request) endpoint.Outcome {
 	ctx, span := tracer.Start(trace.ContextWithSpanContext(ctx, j.span), "write", trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attribute.String("datalink.plan", j.plan.ID), attribute.String("datalink.sink", sink.ID),
-			attribute.String("datalink.target", "device"), attribute.String("datalink.endpoint", secrets.Origin(sink.Device.Base))))
+			attribute.String("datalink.target", "device"), attribute.String("datalink.endpoint", plan.TelemetryOrigin(sink.Device))))
 	defer span.End()
 	out := w.send.Send(ctx, sink.Device, req)
 	span.SetAttributes(attribute.String("datalink.result", out.Result))
@@ -440,7 +439,7 @@ func (w *Devices) dropPending(j *job, sinks []plan.Sink) {
 // record keeps the outcome for the status, counts and logs it.
 func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value any, out endpoint.Outcome) {
 	// As for reads, so that both name a device the same way.
-	origin := secrets.Origin(sink.Device.Base)
+	origin := plan.TelemetryOrigin(sink.Device)
 	deviceWrites.Add(context.Background(), 1, metric.WithAttributeSet(attribute.NewSet(
 		attribute.String("endpoint", origin), attribute.String("result", out.Result))))
 	now := time.Now()

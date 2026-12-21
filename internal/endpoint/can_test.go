@@ -238,3 +238,19 @@ func TestCANGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCANFractionalOffset(t *testing.T) {
+	d := canPoint()
+	d.CAN.Shift = 0.1
+	v, err := decodeCAN(d, []byte{0xaa, 4, 0, 0x55})
+	if err != nil || v != 4.1 {
+		t.Fatal(v, err)
+	}
+	var req Request
+	if err := req.prepareCAN(d, v); err != nil || req.Payload != "AA040055" {
+		t.Fatal(req.Payload, err)
+	}
+	if err := req.prepareCAN(d, 4.11); err == nil {
+		t.Fatal("rounded an unrepresentable setpoint")
+	}
+}

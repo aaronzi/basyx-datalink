@@ -533,6 +533,15 @@ func checkWrites(p *Plan, m aimc.Mapping, options Options, fail func(string, ...
 	}
 }
 
+// TelemetryOrigin groups reads and writes by endpoint. CAN ignores the
+// AID base and its gateway path identifies the bus.
+func TelemetryOrigin(d *aid.Property) string {
+	if d.CAN != nil {
+		return d.CAN.Origin()
+	}
+	return secrets.Origin(d.Base)
+}
+
 // DeviceOrigin gives the origin a device sink writes to.
 func DeviceOrigin(d *aid.Property) string {
 	switch {
