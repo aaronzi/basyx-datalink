@@ -51,15 +51,14 @@ def summarize(rows, quick=False):
         for system in systems:
             group = samples[system, size]
             times = sorted(ns / 1e6 for _, ns, _ in group if ns is not None)
-            if not times:
-                raise ValueError(f"No matching updates for {system} at {size} bytes")
+            p50 = f"{median(times):.2f}" if times else "-"
+            p95 = f"{times[ceil(0.95 * len(times)) - 1]:.2f}" if times else "-"
             medians = []
             for trial in range(1, trials + 1):
                 matched = by_trial[system, trial, size]
                 medians.append(f"{median(matched):.2f}" if matched else "-")
             yield [system, size, len(group), len(times), sum(max(n - 1, 0) for n, _, _ in group),
-                   f"{median(times):.2f}", f"{times[ceil(0.95 * len(times)) - 1]:.2f}",
-                   f"{max(late for _, _, late in group) / 1e6:.2f}", ",".join(medians)]
+                   p50, p95, f"{max(late for _, _, late in group) / 1e6:.2f}", ",".join(medians)]
 
 
 if __name__ == "__main__":

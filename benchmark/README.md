@@ -27,6 +27,11 @@ matching notification for each of the 300 measured values per size.
 
 Docker Engine 29.10.1 ran the containers with Compose 5.8.1. The repository
 image was `eclipsebasyx/aas-environment:2.0.0-SNAPSHOT-521472d`.
+Camel used Eclipse Temurin 25.0.5.1+2-LTS (base image digest
+`sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a`).
+Its Dockerfile uses a moving JRE tag. Check the image ID and Java version
+in `host.txt` when you repeat the run.
+
 The medians below show how much results varied between trials. Read
 small differences in the pooled numbers in light of this spread.
 
@@ -85,13 +90,14 @@ It sends 256-byte messages for five seconds of warm-up and ten seconds
 of measurement, waits one second, then repeats with 16,384-byte messages.
 Sizes include the JSON envelope. The driver waits two seconds after the last send and
 checks the final Property with a GET. A failed readiness or final check
-stops the run.
+or an interrupted MQTT connection in the driver stops the run.
 
 [Raw samples](samples.csv) include warm-up rows. The report checks for
 missing and duplicate rows and the gap between sizes. It excludes
 warm-up and pools the three trials for each system and size. It reports the median and nearest-rank 95th
 percentile of matched values, plus each trial’s median in run order. The
-`events` column counts all matching notifications. A zero leaves latency blank. A missing event alone cannot
+`events` column counts all matching notifications. A zero leaves latency blank.
+A group without matches shows `-` for both percentiles. A missing event alone cannot
 tell whether a writer skipped an update or the observer missed it.
 `elapsed_ns` is the send time relative to the first send of that trial.
 `late_ns` records how late the driver woke up for the scheduled send.

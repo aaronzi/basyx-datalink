@@ -25,6 +25,14 @@ class TestReport(unittest.TestCase):
         result = list(summarize(rows, quick=True))
         self.assertEqual(result[0][2:7], [20, 19, 1, "21.00", "30.00"])
 
+    def test_no_matches_keeps_other_systems(self):
+        rows = samples()
+        for row in rows[10:30]:
+            row.update(events=0, latency_ns="")
+        result = list(summarize(rows, quick=True))
+        self.assertEqual(result[0][2:], [20, 0, 0, "-", "-", "0.00", "-"])
+        self.assertEqual([r[3] for r in result[1:]], [20, 20, 20])
+
     def test_back_to_back_sizes(self):
         rows = samples()
         rows[0].update(seq=149, phase="measure")

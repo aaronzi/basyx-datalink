@@ -24,6 +24,9 @@ docker compose run --rm -T driver setup
 docker compose run --rm -T generator > "$out/flow.json"
 docker info --format '{{.Architecture}} {{.NCPU}} {{.MemTotal}} {{.ServerVersion}}' > "$out/host.txt"
 docker compose config --images >> "$out/host.txt"
+camel_image=$(docker image inspect dlbench-camel:67d26f8 --format '{{.Id}}')
+echo "Camel $camel_image" >> "$out/host.txt"
+docker run --rm --entrypoint java "$camel_image" -version >> "$out/host.txt" 2>&1
 echo 'system,trial,bytes,phase,seq,elapsed_ns,late_ns,events,latency_ns' > "$out/samples.csv"
 for trial in 1 2 3; do
     case "$trial" in

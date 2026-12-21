@@ -65,6 +65,7 @@ def deploy_flow():
 def measure(system, trial, quick):
     received = {}
     ready = threading.Event()
+    interrupted = threading.Event()
     observer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
 
     def record(client, userdata, msg):
@@ -72,6 +73,7 @@ def measure(system, trial, quick):
         value = json.loads(msg.payload)["value"]
         received.setdefault(value, []).append(now)
 
+    observer.on_disconnect = lambda *_: interrupted.set()
     observer.on_message = record
     observer.on_subscribe = lambda *_: ready.set()
     observer.connect("mosquitto")
@@ -80,6 +82,7 @@ def measure(system, trial, quick):
     if not ready.wait(10):
         raise RuntimeError("No subscription acknowledgement")
     publisher = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+    publisher.on_disconnect = lambda *_: interrupted.set()
     publisher.connect("mosquitto")
     publisher.loop_start()
     session = requests.Session()
@@ -118,6 +121,11 @@ def measure(system, trial, quick):
             value, start = send(len(sent), size)
             sent.append((size, phase, value, start, late))
     time.sleep(2)
+    # End the observation window before deliberate disconnects. A reconnect
+    # cannot recover events missed while the observer was offline.
+    observer.on_disconnect = publisher.on_disconnect = None
+    if interrupted.is_set() or not observer.is_connected() or not publisher.is_connected():
+        raise RuntimeError("Benchmark MQTT connection interrupted")
     observer.disconnect()
     observer.loop_stop()
     publisher.disconnect()
