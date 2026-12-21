@@ -158,7 +158,7 @@ func (p *Property) resolveCAN(form []types.ISubmodelElement, submodel types.ISub
 	c := &CAN{ID: id, Offset: int(off), Length: int(size)}
 	if raw := term("valueOffset"); raw != "" {
 		c.Shift, err = strconv.ParseFloat(raw, 64)
-		if err != nil || math.IsInf(c.Shift, 0) || math.IsNaN(c.Shift) || (p.Type != "number" && (p.Type != "integer" || math.Trunc(c.Shift) != c.Shift)) {
+		if err != nil || math.Abs(c.Shift) > 1<<53-1 || math.IsNaN(c.Shift) || (p.Type != "number" && (p.Type != "integer" || math.Trunc(c.Shift) != c.Shift)) {
 			return fmt.Errorf("invalid canv_valueOffset for %s", p.Type)
 		}
 	}

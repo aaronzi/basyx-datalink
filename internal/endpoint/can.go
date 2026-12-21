@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,12 +42,34 @@ func decodeCAN(d *aid.Property, data []byte) (any, error) {
 		if raw > 1<<53-1 {
 			return nil, fmt.Errorf("CAN value %d exceeds exact integer range", raw)
 		}
-		v := float64(raw) + c.Shift
-		if math.Abs(v) > 1<<53-1 {
-			return nil, fmt.Errorf("shifted CAN value exceeds exact range")
+		v, ok := shiftCAN(float64(raw), c.Shift)
+		if !ok {
+			return nil, fmt.Errorf("shifted CAN value cannot be represented exactly")
 		}
 		return convert(v, d.Type)
 	}
+}
+
+// shiftCAN adds or removes the decimal value offset. For fractional
+// shifts require a lossless decimal round trip through the AAS number.
+// For example, 1 - 0.9 must be 0.1 and two distinct codes must never
+// collapse to a single value at the limit of float64 precision.
+func shiftCAN(value, offset float64) (float64, bool) {
+	const limit = 1<<53 - 1
+	if !(math.Abs(value) <= limit && math.Abs(offset) <= limit) {
+		return 0, false
+	}
+	if math.Trunc(value) == value && math.Trunc(offset) == offset {
+		v := value + offset
+		return v, math.Abs(v) <= limit
+	}
+	decimal := func(v float64) *big.Rat {
+		r, _ := new(big.Rat).SetString(strconv.FormatFloat(v, 'g', -1, 64))
+		return r
+	}
+	exact := new(big.Rat).Add(decimal(value), decimal(offset))
+	v, _ := exact.Float64()
+	return v, math.Abs(v) <= limit && decimal(v).Cmp(exact) == 0
 }
 
 func canBitOffset(c *aid.CAN, i int) int {
@@ -79,10 +103,8 @@ func (r *Request) prepareCAN(d *aid.Property, value any) error {
 			return fmt.Errorf("unknown CAN enumeration label %q", x)
 		}
 	case float64:
-		// Subtracting a fractional offset can leave a rounding error.
-		// Accept only integers that reconstruct the exact requested value.
-		n := math.Round(x - c.Shift)
-		if n < 0 || n > 1<<53-1 || n+c.Shift != x || math.Abs(x) > 1<<53-1 {
+		n, ok := shiftCAN(x, -c.Shift)
+		if !ok || n < 0 || math.Trunc(n) != n {
 			return fmt.Errorf("cannot encode %v with CAN value offset %v", x, c.Shift)
 		}
 		raw = uint64(n)

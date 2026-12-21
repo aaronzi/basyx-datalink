@@ -7,6 +7,7 @@ package endpoint
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"os"
@@ -252,5 +253,35 @@ func TestCANFractionalOffset(t *testing.T) {
 	}
 	if err := req.prepareCAN(d, 4.11); err == nil {
 		t.Fatal("rounded an unrepresentable setpoint")
+	}
+}
+
+func TestCANNegativeOffset(t *testing.T) {
+	d := canPoint()
+	d.CAN.Shift = -0.9
+	var r Request
+	if err := r.prepareCAN(d, 0.1); err != nil || r.Payload != "AA010055" {
+		t.Fatal(r.Payload, err)
+	}
+	if got, err := decodeCAN(d, r.pdu); err != nil || got != 0.1 {
+		t.Fatal(got, err)
+	}
+	if r.prepareCAN(d, 0.11) == nil {
+		t.Fatal("unrepresentable setpoint accepted")
+	}
+}
+
+func TestCANLossyOffset(t *testing.T) {
+	d := canPoint()
+	d.CAN.Length, d.CAN.Offset, d.CAN.Shift = 7, 0, 0.5
+	d.CAN.Template = "00000000000000"
+	for _, code := range []uint64{4503599627370497, 4503599627370498} {
+		data := binary.LittleEndian.AppendUint64(nil, code)
+		if v, err := decodeCAN(d, data[:7]); err == nil {
+			t.Fatalf("decoded %d as %v", code, v)
+		}
+	}
+	if new(Request).prepareCAN(d, 4503599627370498.0) == nil {
+		t.Fatal("accepted ambiguous command")
 	}
 }

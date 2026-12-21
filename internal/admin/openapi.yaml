@@ -243,8 +243,11 @@ paths:
       summary: Read an AID property once
       description: >-
         Reads the property of a stored AID that the reference points to,
-        through the allowlist and with the bound credentials, as a plan
-        would. An MQTT property gives the next message on its topic, or the
+        using the same routes and credentials as a plan. Local SocketCAN
+        requires a devices.can route. Network connections, including
+        socketcand gateways, also require the network allowlist.
+        CAN waits up to 10 seconds for the next matching data frame.
+        An MQTT property gives the next message on its topic, or the
         retained one if no plan subscribes the topic, within 10 seconds.
         Needs the role datalink-device.
       operationId: read
@@ -315,7 +318,7 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
         '504':
-          description: The device did not answer, or no MQTT message arrived, in time.
+          description: The device did not answer, or no matching CAN frame or MQTT message arrived, in time.
           content:
             application/json:
               schema:
@@ -502,7 +505,7 @@ components:
           type: string
           description: >-
             The URL, the Modbus target (modbus+tcp://host:port/unit/address),
-            the enip:// tag or CIP attribute address, the S7 address (s7://host:port/rack/slot/area/offset[.bit]), the OPC UA endpoint, the MQTT broker, the BACnet property URL, or the SNMP agent and OID
+            the CAN bus and frame ID, the enip:// tag or CIP attribute address, the S7 address (s7://host:port/rack/slot/area/offset[.bit]), the OPC UA endpoint, the MQTT broker, the BACnet property URL, or the SNMP agent and OID
             (snmp://host:port/OID), without credentials.
         node:
           type: string
