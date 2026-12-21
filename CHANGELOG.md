@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+* Read and write scalar CAN signals with AID 1.2 over Linux SocketCAN or
+  socketcand over TCP. Configure routes in `devices.can` and supply complete
+  frame templates for permitted writes (#45).
+
 * Poll and write Logix tags and CIP attributes over EtherNet/IP with
   explicit messaging, optionally routed through a backplane slot (#47).
 

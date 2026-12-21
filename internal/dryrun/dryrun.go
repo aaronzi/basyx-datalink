@@ -43,7 +43,7 @@ var transforming = make(chan struct{}, 1)
 var (
 	// ErrUnresolved is wrapped around why a reference can not be read.
 	ErrUnresolved = errors.New("the reference can not be read")
-	// ErrNoMessage is returned when an MQTT source got no message in time.
+	// ErrNoMessage is returned when a CAN or MQTT source got no message in time.
 	ErrNoMessage = errors.New("no message arrived on the topic")
 )
 
@@ -200,9 +200,9 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 	return res
 }
 
-// read reads a device source once; an MQTT source gives its next message.
+// read reads a device source once; a CAN or MQTT source gives its next message.
 func (t Tester) read(ctx context.Context, src plan.Source) (any, error) {
-	if src.Device.Binding != aid.BindingMQTT {
+	if src.Device.Binding != aid.BindingMQTT && src.Device.CAN == nil {
 		return t.Sources.Read(ctx, src)
 	}
 	// shortcut: a topic that a plan already subscribes gives the new
@@ -229,6 +229,9 @@ func (t Tester) read(ctx context.Context, src plan.Source) (any, error) {
 	case r := <-got:
 		return r.value, r.err
 	case <-ctx.Done():
+		if src.Device.CAN != nil {
+			return nil, fmt.Errorf("no CAN frame arrived within %s: %w", mqttWait, ctx.Err())
+		}
 		return nil, fmt.Errorf("%w within %s", ErrNoMessage, mqttWait)
 	}
 }

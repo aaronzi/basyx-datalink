@@ -30,7 +30,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
-	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
 )
 
@@ -206,7 +206,7 @@ func start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, de
 	for _, src := range p.Sources {
 		endpoint := "aas"
 		if src.Device != nil {
-			endpoint = secrets.Origin(src.Device.Base)
+			endpoint = plan.TelemetryOrigin(src.Device)
 		}
 		e := attribute.String("endpoint", endpoint)
 		r.endpoints[src.ID] = source{

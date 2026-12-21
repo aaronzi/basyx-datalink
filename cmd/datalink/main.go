@@ -169,6 +169,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 			CallStackSize:   cfg.Lua.CallStackSize,
 			RegistryMaxSize: cfg.Lua.RegistryMaxSize,
 		},
+		CAN:    cfg.Devices.CAN,
 		BACnet: cfg.Devices.BACnet,
 		Writes: cfg.Devices.Writes.Allow,
 		Events: cfg.Events.Source != "none",

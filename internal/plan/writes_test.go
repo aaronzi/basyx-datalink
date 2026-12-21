@@ -548,3 +548,98 @@ func TestENIPMapping(t *testing.T) {
 		t.Fatal(p.Findings)
 	}
 }
+
+func TestCANMapping(t *testing.T) {
+	const itf = "InterfaceMQTT"
+	setup := func(env map[string]any) {
+		dig(env, "submodels", 0, "submodelElements", itf, "supplementalSemanticIds", 0, "keys", 0).(map[string]any)["value"] = "https://admin-shell.io/idta/AssetInterfacesDescription/1/2/CAN"
+		for name, offset := range map[string]string{"power_total": "0", "energy_total": "2"} {
+			f := forms(env, itf, name)
+			set(f, "href", "can://0x123")
+			set(f, "canv_offset", offset)
+			set(f, "canv_length", "2")
+		}
+	}
+	allow := mqttAllow
+	allow.Origin = "can://vcan0"
+	opts := writeOptions(allow)
+	opts.CAN = []aid.CANRoute{{AID: aidID, Interface: itf, Bus: "vcan0", Href: "can://0x0123", Template: "aa000055"}}
+	p := compileWrites(t, opts, setup)[0]
+	if len(p.Findings) != 0 || p.Sources[0].Interval != 0 || p.Sources[0].Node != "can://vcan0/standard/0x123" {
+		t.Fatal(p.Findings)
+	}
+	write := func(env map[string]any) { setup(env); reverse(env, 0, false) }
+	if f := compileWrites(t, opts, write)[0].Findings; !strings.Contains(strings.Join(f, " "), "same property") {
+		t.Fatal(f)
+	}
+	opts.CAN[0].Gateway = "can.local:29536"
+	for _, origin := range []string{"can://vcan0", "socketcand://can.local:29536/vcan1", "socketcand://other.local:29536/vcan0", "socketcand://can.local:29536/vcan0"} {
+		opts.Writes[0].Origin = origin
+		f := compileWrites(t, opts, write)[0].Findings
+		if strings.Contains(strings.Join(f, " "), "not at") != (origin != opts.CAN[0].Origin()) {
+			t.Errorf("%s: %v", origin, f)
+		}
+	}
+	opts.Writes = nil
+	if f := compileWrites(t, opts, write)[0].Findings; !strings.Contains(strings.Join(f, " "), "does not allow") {
+		t.Fatal(f)
+	}
+	opts.CAN = nil
+	if f := compileWrites(t, opts, setup)[0].Findings; !strings.Contains(strings.Join(f, " "), "no route") {
+		t.Fatal(f)
+	}
+}
+
+func TestCANNestedPermission(t *testing.T) {
+	const itf = "InterfaceMQTT"
+	allow := mqttAllow
+	allow.Origin = "socketcand://plant:29536/can0"
+	allow.Properties = []string{"Frame.Setpoint"}
+	opts := writeOptions(allow)
+	opts.CAN = []aid.CANRoute{{AID: aidID, Interface: itf, Bus: "can0", Gateway: "plant:29536", Href: "can://0x321", Template: "AA000055"}}
+	compile := func(name string) plan.Plan {
+		return compileWrites(t, opts, func(env map[string]any) {
+			m := reverse(env, 0, false)
+			for _, key := range []string{"Sources", "Sinks"} {
+				l := dig(m, "value", key).(map[string]any)
+				l["value"] = l["value"].([]any)[:1]
+			}
+			dig(env, "submodels", 0, "submodelElements", itf, "supplementalSemanticIds", 0, "keys", 0).(map[string]any)["value"] = "https://admin-shell.io/idta/AssetInterfacesDescription/1/2/CAN"
+			prop := dig(env, "submodels", 0, "submodelElements", itf, "value", "InteractionMetadata", "value", "properties", "value", "power_total").(map[string]any)
+			form := forms(env, itf, "power_total").(map[string]any)
+			prop["idShort"] = "Frame"
+			set(prop, "type", "object")
+			set(form, "href", "can://0x321")
+			collection := func(id string) map[string]any {
+				return map[string]any{"idShort": id, "modelType": "SubmodelElementCollection", "value": []any{}}
+			}
+			fields, rows := collection("properties"), collection("canv_payloadMapping")
+			prop["value"] = append(prop["value"].([]any), fields)
+			form["value"] = append(form["value"].([]any), rows)
+			for i, child := range []string{"Setpoint", "Other"} {
+				field, row := collection(child), collection("Signal"+child)
+				set(field, "type", "integer")
+				set(row, "canv_offset", []string{"1", "2"}[i])
+				set(row, "canv_length", "1")
+				keys := []any{map[string]any{"type": "Submodel", "value": aidID}}
+				for _, part := range []string{itf, "InteractionMetadata", "properties", "Frame", "properties", child} {
+					keys = append(keys, map[string]any{"type": "SubmodelElementCollection", "value": part})
+				}
+				ref := map[string]any{"type": "ModelReference", "keys": keys}
+				row["value"] = append(row["value"].([]any), map[string]any{"modelType": "ReferenceElement", "idShort": "canv_referenceToProperty", "value": ref})
+				rows["value"] = append(rows["value"].([]any), row)
+				fields["value"] = append(fields["value"].([]any), field)
+				if child == name {
+					dig(m, "value", "Sinks", "value", 0, "value", "Sink").(map[string]any)["value"] = ref
+				}
+			}
+		})[0]
+	}
+	p := compile("Setpoint")
+	if len(p.Findings) != 0 || p.Sinks[0].IDShort != "Frame.Setpoint" || plan.TelemetryOrigin(p.Sinks[0].Device) != allow.Origin {
+		t.Fatal(p.Findings)
+	}
+	if f := compile("Other").Findings; !strings.Contains(strings.Join(f, " "), "does not list property Frame.Other") {
+		t.Fatal(f)
+	}
+}

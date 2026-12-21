@@ -243,8 +243,11 @@ paths:
       summary: Read an AID property once
       description: >-
         Reads the property of a stored AID that the reference points to,
-        through the allowlist and with the bound credentials, as a plan
-        would. An MQTT property gives the next message on its topic, or the
+        using the same routes and credentials as a plan. Local SocketCAN
+        requires a devices.can route. Network connections, including
+        socketcand gateways, also require the network allowlist.
+        CAN waits up to 10 seconds for the next matching data frame.
+        An MQTT property gives the next message on its topic, or the
         retained one if no plan subscribes the topic, within 10 seconds.
         Needs the role datalink-device.
       operationId: read
@@ -315,7 +318,7 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
         '504':
-          description: The device did not answer, or no MQTT message arrived, in time.
+          description: The device did not answer, or no matching CAN frame or MQTT message arrived, in time.
           content:
             application/json:
               schema:
@@ -497,12 +500,12 @@ components:
       properties:
         binding:
           type: string
-          description: http, mqtt, modbus, ethernetip, s7, opcua, bacnet, snmp or iolink.
+          description: http, mqtt, modbus, can, ethernetip, s7, opcua, bacnet, snmp or iolink.
         target:
           type: string
           description: >-
             The URL, the Modbus target (modbus+tcp://host:port/unit/address),
-            the enip:// tag or CIP attribute address, the S7 address (s7://host:port/rack/slot/area/offset[.bit]), the OPC UA endpoint, the MQTT broker, the BACnet property URL, or the SNMP agent and OID
+            the CAN bus and frame ID, the enip:// tag or CIP attribute address, the S7 address (s7://host:port/rack/slot/area/offset[.bit]), the OPC UA endpoint, the MQTT broker, the BACnet property URL, or the SNMP agent and OID
             (snmp://host:port/OID), without credentials.
         node:
           type: string
@@ -520,13 +523,13 @@ components:
           type: string
           enum: [written, sent, refused, failed, unknown, loop]
           description: >-
-            The last result: written; sent for MQTT with QoS 0, which has
+            The last result: written; sent for CAN or MQTT with QoS 0, which has
             no acknowledgement; refused by the device, or by DataLink for a
             value that does not fit the property's type, min_max or enum,
             or an OPC UA data type, SNMP type or content type it does not
             support;
             failed, which is retried;
-            unknown after an unclear failure of an EtherNet/IP write, S7 write, BACnet write,
+            unknown after an unclear failure of a CAN write, EtherNet/IP write, S7 write, BACnet write,
             IO-Link command or HTTP POST or PATCH,
             which is not retried; loop for a source value that came from
             DataLink's own write to the AAS and that the mapping's device
@@ -583,7 +586,7 @@ components:
         payload:
           type: string
           description: >-
-            The HTTP body or MQTT payload, or the value of an OPC UA write
+            The HTTP body, CAN hex frame payload or MQTT payload, or the value of an OPC UA write
             or EtherNet/IP write, S7 write, BACnet WriteProperty or SNMP SET.
             For Sparkplug B this is a preview such as T = 5.25.
             DataLink builds the binary payload with its timestamp when sending the command.

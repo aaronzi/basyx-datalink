@@ -29,6 +29,7 @@ import (
 
 // Options are DataLink's settings that a plan depends on.
 type Options struct {
+	CAN            []aid.CANRoute
 	BACnet         map[string]string // device instance to UDP peer
 	DefaultPolling time.Duration
 	MinimumPolling time.Duration
@@ -164,6 +165,8 @@ func node(submodel, path string, d *aid.Property) string {
 		return fmt.Sprintf("modbus://%s/%d/%s/%d", m.Host, m.Unit, table, m.Address)
 	case d != nil && d.OPCUA != nil:
 		return d.OPCUA.Endpoint + "#" + d.OPCUA.NodeID
+	case d != nil && d.CAN != nil:
+		return d.CAN.FrameKey()
 	case d != nil && d.ENIP != nil:
 		// A one-element operation on the array name starts at element zero.
 		// Only the comparison key changes. Keep the requested tag on the wire.
@@ -370,6 +373,9 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 		if err == nil && isDevice && device.BACnet != nil {
 			err = device.BindBACnet(options.BACnet)
 		}
+		if err == nil && isDevice && device.CAN != nil {
+			err = device.BindCAN(options.CAN, true)
+		}
 		switch {
 		case err != nil:
 			fail("sink %q: %v", s.ID, err)
@@ -382,8 +388,12 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 				continue
 			}
 			inputs = append(inputs, device.Binding, jsonable(device.Endpoint), jsonable(device.Definition))
+			name := aasutil.IDShort(device.Definition)
+			if device.CAN != nil && len(device.Keys) > 0 {
+				name += "." + target.Keys[len(target.Keys)-1].Value()
+			}
 			p.Sinks = append(p.Sinks, Sink{ID: s.ID, Submodel: target.SubmodelID, Path: target.Path(),
-				IDShort: aasutil.IDShort(device.Definition), Device: device})
+				IDShort: name, Device: device})
 			continue
 		case aid.InActions(sm, target):
 			fail("sink %q: AID 1.2 defines no actions, so an action can not be a sink yet", s.ID)
@@ -440,13 +450,13 @@ func checkDeviceSink(d *aid.Property) error {
 		return err
 	}
 	switch {
-	case len(d.Keys) > 0:
+	case len(d.Keys) > 0 && d.CAN == nil:
 		return errors.New("only a top-level property can be written")
 	case d.Type != "boolean" && d.Type != "integer" && d.Type != "number" && d.Type != "string":
 		return fmt.Errorf("a property of type %q can not be written; it must be boolean, integer, number or string", d.Type)
 	case d.Const != "":
 		return errors.New("a property with const can not be written")
-	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP, aid.BindingIOLink, aid.BindingBACnet, aid.BindingS7, aid.BindingENIP}, d.Binding):
+	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP, aid.BindingIOLink, aid.BindingBACnet, aid.BindingS7, aid.BindingENIP, aid.BindingCAN}, d.Binding):
 		return fmt.Errorf("the %s binding is not supported yet", d.Binding)
 	}
 	return nil
@@ -523,9 +533,20 @@ func checkWrites(p *Plan, m aimc.Mapping, options Options, fail func(string, ...
 	}
 }
 
+// TelemetryOrigin groups reads and writes by endpoint. CAN ignores the
+// AID base and its gateway path identifies the bus.
+func TelemetryOrigin(d *aid.Property) string {
+	if d.CAN != nil {
+		return d.CAN.Origin()
+	}
+	return secrets.Origin(d.Base)
+}
+
 // DeviceOrigin gives the origin a device sink writes to.
 func DeviceOrigin(d *aid.Property) string {
 	switch {
+	case d.CAN != nil:
+		return d.CAN.Origin()
 	case d.Modbus != nil:
 		return WriteOrigin("modbus+tcp://" + d.Modbus.Host)
 	case d.OPCUA != nil:
@@ -539,6 +560,9 @@ func DeviceOrigin(d *aid.Property) string {
 // WriteOrigin gives the origin of devices.writes.allow: tcp:// is MQTT and
 // modbus:// Modbus TCP, as in AIDs.
 func WriteOrigin(raw string) string {
+	if strings.HasPrefix(raw, "socketcand://") {
+		return raw
+	}
 	o := secrets.Origin(raw)
 	for from, to := range map[string]string{"tcp://": "mqtt://", "modbus://": "modbus+tcp://"} {
 		if rest, ok := strings.CutPrefix(o, from); ok {
@@ -596,6 +620,9 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 	if err == nil && isDevice && device.BACnet != nil {
 		err = device.BindBACnet(options.BACnet)
 	}
+	if err == nil && isDevice && device.CAN != nil {
+		err = device.BindCAN(options.CAN, false)
+	}
 	if err != nil {
 		return Source{}, target, err
 	}
@@ -616,7 +643,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 		src.Device = device
 	case device.Binding == aid.BindingMTConnect, device.Binding == aid.BindingENIP, device.Binding == aid.BindingS7, device.Binding == aid.BindingBACnet, device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
 		src.Device, src.Interval = device, interval
-	case device.Binding == aid.BindingMQTT:
+	case device.Binding == aid.BindingMQTT, device.CAN != nil:
 		src.Device = device // pushed
 	case device.Binding == aid.BindingOPCUA && device.Observable:
 		src.Device, src.Sampling = device, interval // pushed
