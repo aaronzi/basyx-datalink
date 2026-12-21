@@ -16,8 +16,14 @@ diff -u summary.md /tmp/datalink-0.3.0.md
 
 The samples cover 2,790 inputs across 93 latency trials. MQTT rate
 points use separate inputs. Read the input validity and late columns
-alongside the number of successes. Every delivery figure covers the
-scheduled load plus a one-second grace period.
+alongside the number of successes. The baseline counted the first batch
+collected after a one-second grace period. Scheduling and collection
+overhead could extend that window. The raw rate totals lack individual
+timestamps, so we cannot retrospectively enforce a nanosecond cutoff.
+The current driver applies the cutoff to each recorded response.
+In the baseline, the driver checked for unrelated values in the main
+batch. It did not reject residual writes between trials or during
+recovery. The new checks apply to future runs.
 
 | Raw data | Contents |
 | --- | --- |

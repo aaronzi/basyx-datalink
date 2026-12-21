@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from report import latency, limits, report, usage
-from scalability.drain import drain
-from shared.observe import NS, match, summarize
+from scalability.drain import check_quiet, drain
+from shared.observe import NS, match, split_responses, summarize
 from throughput.sweep import sweep
 
 
@@ -19,6 +19,28 @@ class ObservationTests(unittest.TestCase):
         with redirect_stdout(StringIO()) as rendered:
             report(base)
         self.assertEqual(rendered.getvalue(), (base / "summary.md").read_text())
+
+    @patch("scalability.drain.time.sleep")
+    def test_end_of_grace_period(self, _sleep):
+        sent = {("A", "1"): 0, ("A", "2"): 1}
+        batch = [
+            {"Path": "A", "Value": str(i + 1), "At": 5 * NS + i, "Status": 204}
+            for i in range(2)
+        ]
+        window, tail = split_responses(batch, 4 * NS)
+        self.assertEqual(window, batch[:1])
+        self.assertEqual(summarize(sent, window, 0, 4 * NS)["success"], 1)
+        result = drain(sent, window, list, True, tail)
+        self.assertEqual((result["extra"], result["missing"]), (1, 0))
+
+    @patch("scalability.drain.time.sleep")
+    def test_reject_stale_responses(self, _sleep):
+        stale = [{"Path": "A", "Value": "old", "At": 1, "Status": 204}]
+        batches = iter([stale, []])
+        with self.assertRaises(RuntimeError):
+            drain({}, [], lambda: next(batches), False)
+        with self.assertRaises(RuntimeError):
+            check_quiet(stale)
 
     def test_exact_value_path_and_first_success(self):
         sent = {("A", "1"): 1, ("A", "2"): 2}

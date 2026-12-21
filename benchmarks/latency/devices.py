@@ -8,7 +8,7 @@ import time
 from time import time_ns as now
 
 from shared.client import Publisher, base, collect, emit, http, path, stored
-from shared.observe import match
+from shared.observe import match, split_responses
 
 
 def run(protocols, quick):
@@ -58,12 +58,15 @@ def run(protocols, quick):
             time.sleep(0.237)
         end = now()
         time.sleep(1)
-        writes = collect()
+        writes, beyond = split_responses(collect(), end)
         for p in protocols:
             subset = [w for w in writes if w["Path"] == path(p)]
             first, stats = match(sent[p], subset, end)
+            later = [w for w in beyond if w["Path"] == path(p)]
+            all_matches, _ = match(sent[p], subset + later, end)
             emit(
                 "devices",
+                after_grace=len(all_matches) - len(first),
                 protocol=p,
                 trial=trial,
                 sent=n,

@@ -14,9 +14,10 @@ from time import time_ns as now
 from tools.loadgen import message
 
 import model
+from scalability.drain import check_quiet, drain
 from shared.client import Publisher, collect, emit, path, pause, stored
 from shared.flows import deploy
-from shared.observe import NS, match, percentile, summarize
+from shared.observe import NS, match, percentile, split_responses, summarize
 
 
 class Load:
@@ -64,6 +65,7 @@ class Load:
         start = now()
         time.sleep(2)
         emit("idle", start=start, end=now())
+        collect()  # Discard only the remaining warm-up traffic.
         return True
 
     def point(self, work, rate, duration, size, trial):
@@ -76,7 +78,7 @@ class Load:
             self.http_calls += calls
         refs, scheduled, sent, futures = {}, {}, {}, {}
         pad = b"x" * size
-        collect()
+        check_quiet(collect())
         if self.pub:
             self.pub.seen.clear()
         start = now() + 100_000_000
@@ -96,7 +98,7 @@ class Load:
             else:
                 futures[key] = self.pool.submit(self.patch, key)
         pause(end + NS)
-        writes = collect()
+        writes, beyond = split_responses(collect(), end)
         if self.pub:
             arrival = [self.pub.seen.get(k) for k in refs]
             input_errors = sum(not x.is_published() for x in refs.values())
@@ -157,9 +159,7 @@ class Load:
                     start=t,
                     ack=first.get(k),
                 )
-        if stats["success"] < len(sent):
-            from scalability.drain import drain
-
+        if beyond or stats["success"] < len(sent):
             emit(
                 "drain",
                 work=work,
@@ -167,7 +167,11 @@ class Load:
                 bytes=size,
                 trial=trial,
                 **drain(
-                    sent, writes, collect, self.system in ("nodered", "rwth", "patch")
+                    sent,
+                    writes,
+                    collect,
+                    self.system in ("nodered", "rwth", "patch"),
+                    beyond,
                 ),
             )
         return valid, stats["success"] / len(sent)

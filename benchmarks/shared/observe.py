@@ -48,3 +48,11 @@ def summarize(sent, writes, start, end):
     return dict(
         stats, sent=len(sent), start=start, end=end, mid_pending=half, end_pending=last
     )
+
+
+def split_responses(batch, end):
+    """Use observer time even if the driver wakes up late."""
+    window, tail = [], []
+    for w in batch:
+        (window if w["At"] <= end + NS else tail).append(w)
+    return window, tail

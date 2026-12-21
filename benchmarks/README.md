@@ -116,6 +116,8 @@ alone cannot prove that a mapper received a particular publication.
 
 The delivery count includes responses observed through a one-second
 grace period. Late counts are the subset after the scheduled end.
+The driver checks the observer timestamps. The [0.3.0 baseline](results/0.3.0/README.md)
+used collection time and a less strict check between trials.
 [Drain checks](scalability/drain.py) continue after incomplete trials
 until a one-second check sees no further writes. For the direct and
 Node-RED paths the driver also waits for a response for every input.
