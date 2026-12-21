@@ -75,7 +75,7 @@ Non-goals (in line with #1):
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
-* Protocols beyond HTTP, MTConnect, MQTT, Modbus TCP, OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link
+* Protocols beyond HTTP, MTConnect, MQTT, Modbus TCP, OPC UA, CAN, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link
   through a master's REST API. SNMP traps and SNMPv3. IO-Link over
   PROFINET.
 
@@ -388,7 +388,7 @@ element is an AAS source.
 For a device source, the compiler takes from the AID:
 
 * the binding, from the interface's supplemental semantic ID (HTTP, MTConnect, MQTT,
-  Modbus, OPC UA, EtherNet/IP, S7, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
+  Modbus, OPC UA, CAN, EtherNet/IP, S7, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
   endpoint's, as in WoT, if it refers to a scheme; the AID template has an
@@ -448,6 +448,51 @@ structured and `UNAVAILABLE` observations give that source an error and
 no value. Other data items in the same response can still be read.
 Polling can miss intermediate changes. No JSON, sequence tracking
 through `/sample` or MTConnect device sinks.
+
+**CAN** (AID 1.2, section 2.24.8 and Annex E.2) is a broadcast bus.
+Use `nosec`, `application/octet-stream` and a form href such as
+`can://0x123`. The endpoint base is unused. Each operator-configured
+route names exactly one AID, interface and hexadecimal message ID.
+No route means no access. Linux SocketCAN must see the configured bus
+in DataLink's network namespace. A deployment without a CAN adapter
+can set `gateway: can-gw.plant.example:29536` on a route to connect to
+[socketcand](https://github.com/linux-can/socketcand/blob/master/doc/protocol.md)
+over TCP on any supported OS. Also add the host and port to the network
+allowlist. No discovery, bitrate changes or other bus management.
+The gateway has no authentication or encryption. Use an isolated network
+or a protected tunnel and restrict who can reach the daemon. A RAW
+connection receives the entire bus and filters locally. Each signal
+subscribes separately. A broken connection triggers a reconnect.
+
+```yaml
+devices:
+  can:
+    - aid: urn:example:aid
+      interface: InterfaceCAN
+      href: can://0x123
+      bus: can0
+    - aid: urn:example:aid
+      interface: InterfaceCAN
+      href: can://0x321
+      bus: can0
+      template: "aa000055"
+```
+
+By default use Classical CAN and standard IDs through 0x7ff. Higher IDs
+up to 0x1fffffff use extended frames. Set `extended: true` for a low
+extended ID, `fd: true` for CAN FD and `byteOrder: big` for big-endian
+signals (default little). The subscription accepts data frames matching
+the configured ID and format. Read once waits for the next frame.
+
+Use byte positions as in Table 42. A scalar form has zero-based
+`canv_offset` and `canv_length` (1–8 bytes). For an object, put the href
+and `canv_payloadMapping` list on its form instead. Each entry points at
+a direct child via `canv_referenceToProperty` and gives the same signal
+terms. DataLink accepts an unsigned value, adds `canv_valueOffset` if
+present and checks the result against the property type. Use 0 and 1
+for Booleans. For string labels supply `canv_enumeratedValues` entries
+with distinct `canv_encodedPayload` integers and `canv_decodedPayload`
+strings. See [writes](writing-to-assets.md) for the frame template.
 
 **EtherNet/IP** is a BaSyx extension of AID 1.2. Set the interface's
 supplemental semantic ID to `https://eclipse.dev/basyx/datalink/ethernetip`.
@@ -729,6 +774,7 @@ How a device source is read depends on the binding:
 | MQTT | none | subscribe (`mqv_controlPacket: subscribe`) |
 | Modbus TCP | polled | none |
 | OPC UA | polled if not `observable` | subscription if `observable` |
+| CAN | none | next matching frame via SocketCAN or socketcand |
 | EtherNet/IP | Logix tag or class, instance and attribute | no |
 | Siemens S7 | absolute byte or bit address | no |
 | BACnet/IP | ReadProperty | SubscribeCOV for present values when selected |
@@ -1214,14 +1260,15 @@ reaches beyond the AAS content on the operator's side.
 
 ### Outbound Connections
 
-Every connection to an asset goes through one dialer that checks the
+Local CAN access is restricted separately by `devices.can`.
+Every IP connection to an asset goes through one dialer that checks the
 allowlist. The check runs on the resolved IP address in the dialer's
 `Control` function, right before the socket connects, so DNS rebinding and
 redirects can not lead around it. Allowlist entries are CIDR ranges, or host
 names with optional ports, which are resolved and pinned for the connection.
 An empty allowlist denies all connections.
 
-HTTP, MQTT, EtherNet/IP, S7 and Modbus get a `net.Conn` from this dialer directly (paho
+HTTP, MQTT, socketcand, EtherNet/IP, S7 and Modbus get a `net.Conn` from this dialer directly (paho
 takes a connection that we dial, and the Modbus TCP client is DataLink's
 own). gopcua takes a `net.Dialer` rather than a dial function, so the guard
 gives it one for the endpoint's host and port whose control hook checks the
@@ -1603,7 +1650,7 @@ browsing. No answer of browse, read or dry run has the address a name
 resolved to or the DNS server asked, also when a device refuses the
 connection or a name does not resolve; browse and read log it. A read
 answers 422 for a reference that does not point to a readable AID
-property, 403 outside the allowlist, 504 without an answer or MQTT message
+property, 403 outside the allowlist, 504 without an answer, CAN frame or MQTT message
 in time and 502 for other errors of the device. A dry run of an invalid
 mapping answers 422 with its findings and reads nothing.
 
@@ -1700,8 +1747,8 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/admin` | the admin API |
 | `internal/dryrun` | one-off reads and dry runs for the admin API |
 
-`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP, IO-Link and AAS
-reads in one package. Modbus, OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link have files of their
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, CAN, EtherNet/IP, Siemens S7, BACnet/IP, SNMP, IO-Link and AAS
+reads in one package. Modbus, OPC UA, CAN, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link have files of their
 own. The bindings share the
 pool, its lock and the value conversion, so splitting them into packages
 would mostly move that shared code around.
@@ -1725,6 +1772,7 @@ Foundation in the change that first uses it.
 | OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
+| CAN | `golang.org/x/sys/unix` (Linux) | BSD-3-Clause | #45 |
 | EtherNet/IP | `github.com/otfabric/go-ethernetip` | MIT | #47 |
 | Siemens S7 | `github.com/otfabric/go-s7comm`, `go-cotp` and `go-tpkt` | MIT | #46 |
 | BACnet/IP | `github.com/otfabric/go-bacnet` | MIT | #43 |
@@ -1910,6 +1958,28 @@ CFG
   DATALINK_TEST_MTCONNECT=1 go test -count=1 -run MTConnect ./internal/endpoint
 )
 ```
+
+## Testing CAN with can-utils and socketcand
+
+On an isolated Linux test machine with iproute2 and can-utils, create a
+disposable virtual bus. Never use a physical bus for this test. Run
+`candump -L vcan0` in another terminal. For the TCP test start
+`socketcand -i vcan0 -l lo -p 29536 -n` there as well, using a version
+supporting `fdframe` and `fdsend` (tested at upstream commit
+`343fad6ff62fb3dd1275c4e33a08dc382c987020`). The daemon needs CAN BCM
+at startup and CAN RAW for the frame exchange.
+
+```sh
+sudo ip link add dev vcan0 type vcan
+sudo ip link set vcan0 up
+DATALINK_TEST_VCAN=1 go test -count=1 -run TestCANVcan ./internal/endpoint
+DATALINK_TEST_VCAN=1 DATALINK_TEST_SOCKETCAND=1 go test -count=1 -run TestCANVcan ./internal/endpoint
+```
+
+The test uses `cansend` to exercise ID and format filtering and short
+frames. Look for `123#AA5E0155` and an extended FD frame with ID
+`00000123` and data `112233445566778899002DAA` from each run. Stop the
+daemon and candump, then remove the test bus with `sudo ip link del vcan0`.
 
 ## Testing EtherNet/IP with cpppo
 

@@ -548,3 +548,44 @@ func TestENIPMapping(t *testing.T) {
 		t.Fatal(p.Findings)
 	}
 }
+
+func TestCANMapping(t *testing.T) {
+	const itf = "InterfaceMQTT"
+	setup := func(env map[string]any) {
+		dig(env, "submodels", 0, "submodelElements", itf, "supplementalSemanticIds", 0, "keys", 0).(map[string]any)["value"] = "https://admin-shell.io/idta/AssetInterfacesDescription/1/2/CAN"
+		for name, offset := range map[string]string{"power_total": "0", "energy_total": "2"} {
+			f := forms(env, itf, name)
+			set(f, "href", "can://0x123")
+			set(f, "canv_offset", offset)
+			set(f, "canv_length", "2")
+		}
+	}
+	allow := mqttAllow
+	allow.Origin = "can://vcan0"
+	opts := writeOptions(allow)
+	opts.CAN = []aid.CANRoute{{AID: aidID, Interface: itf, Bus: "vcan0", Href: "can://0x0123", Template: "aa000055"}}
+	p := compileWrites(t, opts, setup)[0]
+	if len(p.Findings) != 0 || p.Sources[0].Interval != 0 || p.Sources[0].Node != "can://vcan0/standard/0x123" {
+		t.Fatal(p.Findings)
+	}
+	write := func(env map[string]any) { setup(env); reverse(env, 0, false) }
+	if f := compileWrites(t, opts, write)[0].Findings; !strings.Contains(strings.Join(f, " "), "same property") {
+		t.Fatal(f)
+	}
+	opts.CAN[0].Gateway = "can.local:29536"
+	for _, origin := range []string{"can://vcan0", "socketcand://can.local:29536/vcan1", "socketcand://other.local:29536/vcan0", "socketcand://can.local:29536/vcan0"} {
+		opts.Writes[0].Origin = origin
+		f := compileWrites(t, opts, write)[0].Findings
+		if strings.Contains(strings.Join(f, " "), "not at") != (origin != opts.CAN[0].Origin()) {
+			t.Errorf("%s: %v", origin, f)
+		}
+	}
+	opts.Writes = nil
+	if f := compileWrites(t, opts, write)[0].Findings; !strings.Contains(strings.Join(f, " "), "does not allow") {
+		t.Fatal(f)
+	}
+	opts.CAN = nil
+	if f := compileWrites(t, opts, setup)[0].Findings; !strings.Contains(strings.Join(f, " "), "no route") {
+		t.Fatal(f)
+	}
+}

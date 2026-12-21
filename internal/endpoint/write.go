@@ -36,7 +36,7 @@ import (
 // The results of a write.
 const (
 	Written = "written" // the device took the value
-	Sent    = "sent"    // sent without an acknowledgement: MQTT with QoS 0
+	Sent    = "sent"    // sent without an acknowledgement: CAN or MQTT with QoS 0
 	Refused = "refused" // the device answered that it does not take the value
 	Failed  = "failed"  // no clear answer
 )
@@ -95,6 +95,8 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 		err = r.modbus(d.Modbus, v)
 	case d.S7 != nil:
 		err = r.prepareS7(d, v)
+	case d.CAN != nil:
+		err = r.prepareCAN(d, v)
 	case d.ENIP != nil:
 		err = r.prepareENIP(d, v)
 	case d.OPCUA != nil:
@@ -139,6 +141,8 @@ func (p *Pool) Prepare(ctx context.Context, d *aid.Property, value any) (*Reques
 func TargetOf(d *aid.Property) *Request {
 	r := &Request{Binding: d.Binding, Target: redact(d.Href)}
 	switch {
+	case d.CAN != nil:
+		r.Target = d.CAN.FrameKey()
 	case d.OPCUA != nil:
 		r.Target, r.Node = d.OPCUA.Endpoint, d.OPCUA.NodeID
 	case d.Binding == aid.BindingMQTT:
@@ -161,6 +165,11 @@ func (p *Pool) Send(ctx context.Context, d *aid.Property, r *Request) Outcome {
 		return p.sendModbus(ctx, d, r)
 	case d.S7 != nil:
 		return p.sendS7(ctx, d.S7, r)
+	case d.CAN != nil:
+		if d.CAN.Gateway != "" {
+			return p.sendGatewayCAN(ctx, d.CAN, r.pdu)
+		}
+		return sendCAN(ctx, d.CAN, r.pdu)
 	case d.ENIP != nil:
 		return p.sendENIP(ctx, d.ENIP, r)
 	case d.OPCUA != nil:

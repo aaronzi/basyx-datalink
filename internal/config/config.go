@@ -24,6 +24,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
@@ -89,6 +90,7 @@ type Config struct {
 
 	// Device addresses and write permissions.
 	Devices struct {
+		CAN    []aid.CANRoute    `yaml:"can"`
 		BACnet map[string]string `yaml:"bacnet"`
 		Writes struct {
 			MaxPerSecond float64           `yaml:"maxPerSecond"` // per device endpoint
@@ -420,11 +422,22 @@ func (c *Config) check() error {
 	if v := c.Devices.Writes.MaxPerSecond; !(v > 0 && v <= 10000) {
 		problems = append(problems, "devices.writes.maxPerSecond must be above 0 and at most 10000")
 	}
+	if err := aid.CheckCANRoutes(c.Devices.CAN); err != nil {
+		problems = append(problems, err.Error())
+	}
 	for i, a := range c.Devices.Writes.Allow {
 		if a.AID == "" || a.Interface == "" || a.Origin == "" || len(a.From) == 0 {
 			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d] needs aid, interface, origin and from", i))
 		}
-		if err := secrets.CheckOrigin(a.Origin); a.Origin != "" && err != nil {
+		if strings.HasPrefix(a.Origin, "can://") {
+			if !aid.ValidCANBus(strings.TrimPrefix(a.Origin, "can://")) {
+				problems = append(problems, fmt.Sprintf("devices.writes.allow[%d] needs can://bus", i))
+			}
+		} else if strings.HasPrefix(a.Origin, "socketcand://") {
+			if !slices.ContainsFunc(c.Devices.CAN, func(r aid.CANRoute) bool { return r.Origin() == a.Origin }) {
+				problems = append(problems, fmt.Sprintf("devices.writes.allow[%d] needs socketcand://host:port/bus matching a CAN route", i))
+			}
+		} else if err := secrets.CheckOrigin(a.Origin); a.Origin != "" && err != nil {
 			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d]: %v", i, err))
 		}
 	}

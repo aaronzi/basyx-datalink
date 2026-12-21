@@ -497,7 +497,7 @@ components:
       properties:
         binding:
           type: string
-          description: http, mqtt, modbus, ethernetip, s7, opcua, bacnet, snmp or iolink.
+          description: http, mqtt, modbus, can, ethernetip, s7, opcua, bacnet, snmp or iolink.
         target:
           type: string
           description: >-
@@ -520,13 +520,13 @@ components:
           type: string
           enum: [written, sent, refused, failed, unknown, loop]
           description: >-
-            The last result: written; sent for MQTT with QoS 0, which has
+            The last result: written; sent for CAN or MQTT with QoS 0, which has
             no acknowledgement; refused by the device, or by DataLink for a
             value that does not fit the property's type, min_max or enum,
             or an OPC UA data type, SNMP type or content type it does not
             support;
             failed, which is retried;
-            unknown after an unclear failure of an EtherNet/IP write, S7 write, BACnet write,
+            unknown after an unclear failure of a CAN write, EtherNet/IP write, S7 write, BACnet write,
             IO-Link command or HTTP POST or PATCH,
             which is not retried; loop for a source value that came from
             DataLink's own write to the AAS and that the mapping's device
@@ -583,7 +583,7 @@ components:
         payload:
           type: string
           description: >-
-            The HTTP body or MQTT payload, or the value of an OPC UA write
+            The HTTP body, CAN hex frame payload or MQTT payload, or the value of an OPC UA write
             or EtherNet/IP write, S7 write, BACnet WriteProperty or SNMP SET.
             For Sparkplug B this is a preview such as T = 5.25.
             DataLink builds the binary payload with its timestamp when sending the command.

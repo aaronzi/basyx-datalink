@@ -312,6 +312,9 @@ func basicScheme(d *aid.Property) string {
 // subscription.
 func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
 	d := src.Device
+	if d.CAN != nil {
+		return p.subscribeCAN(ctx, d, deliver)
+	}
 	if d.BACnet != nil {
 		return p.subscribeBACnet(ctx, d, deliver)
 	}

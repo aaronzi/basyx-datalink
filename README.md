@@ -61,7 +61,7 @@ edits the two submodels, and DataLink picks up each change.
   finds them in a submodel repository or through the AAS and submodel
   registries.
 - **Many protocols.** HTTP, MTConnect (read-only), MQTT (including Sparkplug B), Modbus TCP,
-  OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link
+  OPC UA, CAN (SocketCAN and socketcand), EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link
   devices (through the master's REST API), with
   subscriptions where the protocol has them and shared polling otherwise,
   and AAS elements as sources. OPC UA channels can be signed and encrypted.
@@ -75,7 +75,7 @@ edits the two submodels, and DataLink picks up each change.
   BaSyx Go's event feed or the MQTT, AMQP or Kafka broker it publishes to;
   without it, changes wait for the next resync. DataLink restarts only the
   mappings that a change affects.
-- **Secure by default.** Devices are reached only through an allowlist, with
+- **Secure by default.** Local CAN access needs explicit routes. Network devices need an allowlist, with
   credentials bound to an AID security scheme and an origin. DataLink
   authenticates to the AAS servers with OIDC client credentials or a client
   certificate, and reads its secrets from files, environment variables or
