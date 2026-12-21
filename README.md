@@ -166,6 +166,29 @@ Set [`events.source`](docs/design.md#event-sources) to follow changes through
 the BaSyx Go event feed, MQTT, AMQP or Kafka. Otherwise, mapping edits take
 effect on the next resync. AAS sources that drive device writes need events.
 
+## MQTT benchmark
+
+At ten messages per second, how long did a subscriber wait from MQTT
+publish to the matching AAS update event? Each mapper updated one string
+Property on the same BaSyx Java repository.
+
+| Path | 256 B median | 256 B p95 | 16 KiB median | 16 KiB p95 |
+| --- | ---: | ---: | ---: | ---: |
+| BaSyx DataLink 0.3.0 | 4.41 ms | 9.94 ms | 4.84 ms | 10.61 ms |
+| AAS-Camel-DMP | 7.08 ms | 12.56 ms | 7.54 ms | 12.13 ms |
+| Node-RED 5.0.8 with nodered-dmp | 9.59 ms | 14.45 ms | 10.13 ms | 14.60 ms |
+| Direct PATCH | 4.52 ms | 11.22 ms | 4.89 ms | 11.00 ms |
+
+The run used Docker Desktop on an Apple M4 Pro (Linux ARM64, 14 virtual
+CPUs, 23.4 GiB). Other containers were running on the host. The Java
+repository kept the data in memory. All four paths produced exactly one
+matching notification for each of the 300 measured values per size.
+
+The direct PATCH skips the inbound MQTT message and the mapping.
+These timings cover one local workload. See the [benchmark](benchmark/README.md)
+for trial variation, [raw samples](benchmark/samples.csv) and instructions
+to repeat the run.
+
 ## Further reading
 
 | Task | Guide |
