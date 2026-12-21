@@ -44,12 +44,17 @@ AAS Core Works:
 * https://github.com/eclipse-aascw/aas-client3.2-golang
 * https://github.com/eclipse-aascw/aas-core3.2-golang
 
-go-bacnet, go-s7comm, go-cotp and go-tpkt (MIT), Copyright (c) 2026 OT Fabric
+go-bacnet, go-ethernetip, go-s7comm, go-cotp and go-tpkt (MIT), Copyright (c) 2026 OT Fabric
 
 * https://github.com/otfabric/go-bacnet
+* https://github.com/otfabric/go-ethernetip
 * https://github.com/otfabric/go-s7comm
 * https://github.com/otfabric/go-cotp
 * https://github.com/otfabric/go-tpkt
+
+The CIP vendor list in go-ethernetip comes from pycomm3 (MIT),
+Copyright (c) 2020 Ian Ottoway. See its
+[third-party notices](https://github.com/otfabric/go-ethernetip/blob/v0.20.4/THIRD_PARTY_NOTICES.md).
 
 gopher-lua (MIT). `internal/luasandbox/pm` is a modified copy of its
 pattern matcher, Copyright (c) 2015 Yusuke Inuzuka.

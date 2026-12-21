@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT
     <img alt="AID 1.2" src="https://img.shields.io/badge/AID-1.2-blue">
     <img alt="AIMC 2.0" src="https://img.shields.io/badge/AIMC-2.0-blue">
     <a href="https://github.com/eclipse-basyx/basyx-datalink/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/eclipse-basyx/basyx-datalink/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-    <a href="https://hub.docker.com/r/eclipsebasyx/datalink"><img alt="Docker image" src="https://img.shields.io/docker/v/eclipsebasyx/datalink?sort=semver&label=image"></a>
+    <a href="https://hub.docker.com/r/eclipsebasyx/datalink"><img alt="Docker pulls" src="https://img.shields.io/docker/pulls/eclipsebasyx/datalink"></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/eclipse-basyx/basyx-datalink"></a>
   </p>
 
@@ -61,7 +61,7 @@ edits the two submodels, and DataLink picks up each change.
   finds them in a submodel repository or through the AAS and submodel
   registries.
 - **Many protocols.** HTTP, MTConnect (read-only), MQTT (including Sparkplug B), Modbus TCP,
-  OPC UA, Siemens S7, BACnet/IP, SNMP and IO-Link
+  OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link
   devices (through the master's REST API), with
   subscriptions where the protocol has them and shared polling otherwise,
   and AAS elements as sources. OPC UA channels can be signed and encrypted.

@@ -164,6 +164,15 @@ func node(submodel, path string, d *aid.Property) string {
 		return fmt.Sprintf("modbus://%s/%d/%s/%d", m.Host, m.Unit, table, m.Address)
 	case d != nil && d.OPCUA != nil:
 		return d.OPCUA.Endpoint + "#" + d.OPCUA.NodeID
+	case d != nil && d.ENIP != nil:
+		// A one-element operation on the array name starts at element zero.
+		// Only the comparison key changes. Keep the requested tag on the wire.
+		for _, suffix := range []string{"[0]", "[0,0]", "[0,0,0]"} {
+			if base, ok := strings.CutSuffix(d.Href, suffix); ok {
+				return base
+			}
+		}
+		return d.Href
 	case d != nil && (d.BACnet != nil || d.S7 != nil):
 		return d.Href
 	case d != nil && d.SNMP != nil:
@@ -437,7 +446,7 @@ func checkDeviceSink(d *aid.Property) error {
 		return fmt.Errorf("a property of type %q can not be written; it must be boolean, integer, number or string", d.Type)
 	case d.Const != "":
 		return errors.New("a property with const can not be written")
-	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP, aid.BindingIOLink, aid.BindingBACnet, aid.BindingS7}, d.Binding):
+	case !slices.Contains([]string{aid.BindingHTTP, aid.BindingMQTT, aid.BindingModbus, aid.BindingOPCUA, aid.BindingSNMP, aid.BindingIOLink, aid.BindingBACnet, aid.BindingS7, aid.BindingENIP}, d.Binding):
 		return fmt.Errorf("the %s binding is not supported yet", d.Binding)
 	}
 	return nil
@@ -605,7 +614,7 @@ func source(id string, ref types.IReference, interval time.Duration, get Getter,
 		return src, target, nil
 	case device.BACnet != nil && device.BACnet.COV:
 		src.Device = device
-	case device.Binding == aid.BindingMTConnect, device.Binding == aid.BindingS7, device.Binding == aid.BindingBACnet, device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
+	case device.Binding == aid.BindingMTConnect, device.Binding == aid.BindingENIP, device.Binding == aid.BindingS7, device.Binding == aid.BindingBACnet, device.Binding == aid.BindingHTTP, device.Binding == aid.BindingModbus, device.Binding == aid.BindingSNMP, device.Binding == aid.BindingIOLink:
 		src.Device, src.Interval = device, interval
 	case device.Binding == aid.BindingMQTT:
 		src.Device = device // pushed

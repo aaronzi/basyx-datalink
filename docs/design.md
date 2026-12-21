@@ -75,7 +75,7 @@ Non-goals (in line with #1):
 * Stateful transformations, and buffering for high load.
 * AID 1.0 and 1.1, AIMC 1.0. Studio converts AIMC 1.0 to 2.0.
 * A UI. BaSyx Studio is the UI.
-* Protocols beyond HTTP, MTConnect, MQTT, Modbus TCP, OPC UA, Siemens S7, BACnet/IP, SNMP and IO-Link
+* Protocols beyond HTTP, MTConnect, MQTT, Modbus TCP, OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link
   through a master's REST API. SNMP traps and SNMPv3. IO-Link over
   PROFINET.
 
@@ -388,7 +388,7 @@ element is an AAS source.
 For a device source, the compiler takes from the AID:
 
 * the binding, from the interface's supplemental semantic ID (HTTP, MTConnect, MQTT,
-  Modbus, OPC UA, S7, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
+  Modbus, OPC UA, EtherNet/IP, S7, BACnet, SNMP or IO-Link; any other gives an invalid mapping),
 * `EndpointMetadata`: `base`, `contentType`, `security` and the referenced
   entries of `securityDefinitions`. A form's own `security` replaces the
   endpoint's, as in WoT, if it refers to a scheme; the AID template has an
@@ -448,6 +448,35 @@ structured and `UNAVAILABLE` observations give that source an error and
 no value. Other data items in the same response can still be read.
 Polling can miss intermediate changes. No JSON, sequence tracking
 through `/sample` or MTConnect device sinks.
+
+**EtherNet/IP** is a BaSyx extension of AID 1.2. Set the interface's
+supplemental semantic ID to `https://eclipse.dev/basyx/datalink/ethernetip`.
+Use `nosec` and restrict access to a trusted network. The protocol here
+provides no authentication or encryption.
+
+| Location | idShort | Value |
+|---|---|---|
+| EndpointMetadata | `base` | `enip://host[:port]`, default TCP port 44818 |
+| EndpointMetadata | `enip_slot` | optional decimal 0–255 for backplane port 1, absent for direct access |
+| forms | `enip_type` | the CIP scalar type below |
+| forms | `enip_tag` | a Logix tag, e.g. `Temp` or `Program:Main.Line[2].Speed` |
+| forms | `enip_class`, `enip_instance`, `enip_attribute` | alternative to a tag, decimal class and attribute 1–65535 and instance 0–4294967295 |
+
+Use one top-level property per scalar, without `href`. Use a `boolean`
+for BOOL, a `number` for REAL or LREAL and an `integer` or `number` for
+SINT, INT, DINT, LINT, USINT, UINT, UDINT or ULINT. Integers must fit
+the CIP type and the exact range −(2^53−1) to 2^53−1. Use individual
+array elements with up to three decimal indices per member and no leading
+zeros. A tag path can have up to 120 ASCII characters and each name up
+to 40 letters, digits or underscores, starting with a letter or underscore.
+
+Polling and [writing](writing-to-assets.md) use explicit messaging only.
+Logix reads check the returned type. Get Attribute Single returns bytes
+without a type identifier. Check the device manual for the exact type
+before enabling a mapping. No implicit I/O, bit suffixes, structures,
+whole arrays, browsing or CIP Security. Packed Logix BOOL arrays are
+addressed as DWORDs, so their individual bits cannot be read or written
+as BOOL. A scalar BOOL tag or BOOL member of an indexed structure is fine.
 
 **Siemens S7** is a BaSyx extension of AID 1.2. Give the interface
 the supplemental semantic ID `https://eclipse.dev/basyx/datalink/s7`.
@@ -700,6 +729,7 @@ How a device source is read depends on the binding:
 | MQTT | none | subscribe (`mqv_controlPacket: subscribe`) |
 | Modbus TCP | polled | none |
 | OPC UA | polled if not `observable` | subscription if `observable` |
+| EtherNet/IP | Logix tag or class, instance and attribute | no |
 | Siemens S7 | absolute byte or bit address | no |
 | BACnet/IP | ReadProperty | SubscribeCOV for present values when selected |
 | SNMP | polled with GET | none; traps are not supported |
@@ -755,7 +785,8 @@ binding, address and credential, and counts the plans that use them:
   or read, the device is dialed again only after a backoff from one second
   to 30 seconds, with jitter. Until then its reads fail at once with that
   error. A connection that no poll used for a minute is closed.
-* S7 uses one guarded connection per host, port, rack and slot, with one
+* EtherNet/IP and S7 use one guarded connection per host, port and route
+  (backplane slot or direct for EtherNet/IP, rack and slot for S7), with one
   request at a time, a five-second timeout, the read circuit breaker and a
   one-minute idle timeout. A transport failure drops the session.
 * BACnet/IP: a connected UDP socket per request or COV subscription,
@@ -1190,7 +1221,7 @@ redirects can not lead around it. Allowlist entries are CIDR ranges, or host
 names with optional ports, which are resolved and pinned for the connection.
 An empty allowlist denies all connections.
 
-HTTP, MQTT, S7 and Modbus get a `net.Conn` from this dialer directly (paho
+HTTP, MQTT, EtherNet/IP, S7 and Modbus get a `net.Conn` from this dialer directly (paho
 takes a connection that we dial, and the Modbus TCP client is DataLink's
 own). gopcua takes a `net.Dialer` rather than a dial function, so the guard
 gives it one for the endpoint's host and port whose control hook checks the
@@ -1605,7 +1636,7 @@ Studio's ADR 0055 keeps live device access out of Studio.
   * `datalink_writes_total{result}`, writes to the AAS: `ok`, `refused` by
     the server, or `failed` and retried. The AAS client picks the server,
     so writes are not by endpoint;
-  * `datalink_connections{protocol}`, the MQTT, Modbus, S7 and OPC UA
+  * `datalink_connections{protocol}`, the MQTT, Modbus, EtherNet/IP, S7 and OPC UA
     connections DataLink holds. MQTT connections and unsecured OPC UA
     sessions reconnect on their own and count while they do, so a broker
     or server that is down shows in the read errors rather than here.
@@ -1669,8 +1700,8 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/admin` | the admin API |
 | `internal/dryrun` | one-off reads and dry runs for the admin API |
 
-`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, Siemens S7, BACnet/IP, SNMP, IO-Link and AAS
-reads in one package. Modbus, OPC UA, Siemens S7, BACnet/IP, SNMP and IO-Link have files of their
+`internal/endpoint` holds HTTP, MQTT, Modbus, OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP, IO-Link and AAS
+reads in one package. Modbus, OPC UA, EtherNet/IP, Siemens S7, BACnet/IP, SNMP and IO-Link have files of their
 own. The bindings share the
 pool, its lock and the value conversion, so splitting them into packages
 would mostly move that shared code around.
@@ -1694,6 +1725,7 @@ Foundation in the change that first uses it.
 | OPC UA | `github.com/gopcua/opcua` | MIT | 2 |
 | AMQP | `github.com/Azure/go-amqp` | MIT | 2 |
 | Kafka | `github.com/twmb/franz-go` | BSD-3-Clause | 2 |
+| EtherNet/IP | `github.com/otfabric/go-ethernetip` | MIT | #47 |
 | Siemens S7 | `github.com/otfabric/go-s7comm`, `go-cotp` and `go-tpkt` | MIT | #46 |
 | BACnet/IP | `github.com/otfabric/go-bacnet` | MIT | #43 |
 | SNMP | `github.com/gosnmp/gosnmp` | BSD-2-Clause, BSD-3-Clause (code from Go's ASN.1 package) | #42 |
@@ -1877,6 +1909,26 @@ CFG
   done
   DATALINK_TEST_MTCONNECT=1 go test -count=1 -run MTConnect ./internal/endpoint
 )
+```
+
+## Testing EtherNet/IP with cpppo
+
+Start this disposable Python simulator on loopback in a Python 3.11
+virtual environment. The test changes the simulated values.
+
+```sh
+python -m pip install cpppo==6.0.0
+python -m cpppo.server.enip --no-config -U -a 127.0.0.1:44847 -p \
+  Temp=REAL Setpoint=REAL Count@100/1/5=DINT Limit@100/1/6=DINT \
+  Enabled=BOOL 'Samples=INT[4]'
+```
+
+In another terminal run the following from the repository root.
+It checks both direct access and routed requests through slot 0,
+including a missing tag and recovery.
+
+```sh
+DATALINK_TEST_CPPPO=1 go test -race -count=1 -run TestENIPCpppo ./internal/endpoint
 ```
 
 ## Testing the S7 extension with Snap7
