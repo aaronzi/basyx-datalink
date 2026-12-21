@@ -35,12 +35,20 @@ class ObservationTests(unittest.TestCase):
 
     @patch("scalability.drain.time.sleep")
     def test_reject_stale_responses(self, _sleep):
-        stale = [{"Path": "A", "Value": "old", "At": 1, "Status": 204}]
-        batches = iter([stale, []])
-        with self.assertRaises(RuntimeError):
-            drain({}, [], lambda: next(batches), False)
-        with self.assertRaises(RuntimeError):
-            check_quiet(stale)
+        sent = {("A", "current"): 0}
+        for status in (204, 500):
+            stale = [{"Path": "A", "Value": "old", "At": 1, "Status": status}]
+            self.assertEqual(match(sent, stale, 2)[1]["foreign"], 1)
+            batches = iter([stale, []])
+            with self.assertRaises(RuntimeError):
+                drain(sent, [], batches.__next__, False)
+            with self.assertRaises(RuntimeError):
+                check_quiet(stale)
+        failed = [{"Path": "A", "Value": "current", "At": 1, "Status": 500}]
+        stats = match(sent, failed, 2)[1]
+        self.assertEqual(
+            (stats["errors"], stats["foreign"], stats["success"]), (1, 0, 0)
+        )
 
     def test_exact_value_path_and_first_success(self):
         sent = {("A", "1"): 1, ("A", "2"): 2}
@@ -67,7 +75,7 @@ class ObservationTests(unittest.TestCase):
     def test_stalled_queue_is_not_empty(self, sleep):
         sent = {("A", "1"): 0}
         batches = iter([[], [{"Path": "A", "Value": "1", "Status": 204, "At": 10}], []])
-        stats = drain(sent, [], lambda: next(batches), True)
+        stats = drain(sent, [], batches.__next__, True)
         self.assertEqual((stats["missing"], stats["extra"]), (0, 1))
         self.assertEqual(sleep.call_count, 3)
 

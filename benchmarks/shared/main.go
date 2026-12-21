@@ -45,9 +45,6 @@ func (r *recorder) proxy(dst *url.URL) http.Handler {
 			return
 		}
 		req.Body = io.NopCloser(bytes.NewReader(b))
-		response := &statusWriter{ResponseWriter: w}
-		proxy.ServeHTTP(response, req)
-		at := time.Now().UnixNano()
 		var value any
 		if err := json.Unmarshal(b, &value); err != nil {
 			value = nil
@@ -55,8 +52,12 @@ func (r *recorder) proxy(dst *url.URL) http.Handler {
 		if element, ok := value.(map[string]any); ok {
 			value = element["value"]
 		}
+		reading := fmt.Sprint(value)
+		response := &statusWriter{ResponseWriter: w}
+		proxy.ServeHTTP(response, req)
+		// Collection and timestamp assignment must agree on batch membership.
 		r.Lock()
-		r.writes = append(r.writes, write{at, req.URL.Path, fmt.Sprint(value), response.status})
+		r.writes = append(r.writes, write{time.Now().UnixNano(), req.URL.Path, reading, response.status})
 		r.Unlock()
 	})
 }

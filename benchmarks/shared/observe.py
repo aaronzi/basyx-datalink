@@ -17,11 +17,15 @@ def match(sent, writes, end):
     errors = duplicates = foreign = late = 0
     for w in sorted(writes, key=lambda x: x["At"]):
         key = w["Path"], w["Value"]
-        if not 200 <= w["Status"] < 300:
+        success = 200 <= w["Status"] < 300
+        if not success:
             errors += 1
-        elif key not in sent:
+        if key not in sent:
             foreign += 1
-        elif key in first:
+            continue
+        if not success:
+            continue
+        if key in first:
             duplicates += 1
         else:
             first[key] = w["At"]
