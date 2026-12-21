@@ -6,64 +6,62 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-21)
 
-* Read and write scalar CAN signals with AID 1.2 over Linux SocketCAN or
-  socketcand over TCP. Configure routes in `devices.can` and supply complete
-  frame templates for permitted writes (#45).
+DataLink adds seven device protocols and Sparkplug B over MQTT.
+The [protocol table](README.md#supported-protocols) lists the read and
+write operations for each one.
 
-* Poll and write Logix tags and CIP attributes over EtherNet/IP with
-  explicit messaging, optionally routed through a backplane slot (#47).
+### Upgrading from 0.2.0
 
-* Read scalar MTConnect data items by ID from the agent's XML
-  `/current` snapshot. Skip unavailable observations (#49).
+Device writes remain off by default. If you already allow writes in
+`devices.writes.allow`, review the mappings that use AAS values as inputs.
 
-* Poll absolute Siemens S7 addresses and write scalar values through
-  the BaSyx AID extension when `devices.writes.allow` permits it (#46).
+* A mapping can now forward a value another mapping wrote to the AAS,
+  even across AIMCs. For example, one mapping can store a sensor reading
+  in the AAS and another can use it to control a fan (#50).
+* DataLink checks whether a write would feed back to its AAS source.
+  It treats all interfaces of one AID as the same asset for this check.
+  It blocks detected loops on the same replica. If you run multiple
+  replicas, check for [loops across AIMCs](docs/writing-to-assets.md#loops)
+  before upgrading.
+* Within one AIMC, DataLink now flags cycles through the same HTTP URL
+  or MQTT broker and topic even when the read and write use separate
+  property definitions. Affected mappings are invalid at startup.
+  The duplicate sink check for HTTP and ordinary MQTT still compares
+  AID property definitions.
 
-* Read Sparkplug B device metrics over MQTT by name or DBIRTH alias.
-  Publish named DCMD metrics when `devices.writes.allow` permits the
-  interface (#48).
+### Device protocols
 
-* Read BACnet/IP properties by polling or change-of-value subscription.
-  Write scalar properties with WriteProperty when `devices.writes.allow`
-  permits the interface. Map device IDs to UDP peers in `devices.bacnet`
-  or give the host directly (#43).
+* BACnet/IP (#43) supports polling, change-of-value subscriptions and
+  scalar `WriteProperty` requests. Specify the host directly or map
+  device IDs to UDP peers in `devices.bacnet`.
+* CAN (#45) reads Classical CAN and CAN FD signals through Linux
+  SocketCAN or socketcand over TCP. Configure routes in `devices.can`.
+  Each write sets one signal in a complete frame template. A result of
+  `sent` confirms submission to the socket. Neither transport confirms
+  delivery to the device.
+* EtherNet/IP (#47) reads and writes Logix tags and CIP attributes
+  through explicit messaging, optionally via a backplane slot.
+* IO-Link (#44) polls input process data and parameters through the
+  master's REST API. It decodes byte and bit ranges, enumerations and
+  nested properties. Writes to output process data or parameters must
+  cover the whole payload. IO-Link over PROFINET is unsupported.
+* MTConnect (#49) is read-only. DataLink polls the agent's XML
+  `/current` snapshot by data item ID and skips unavailable observations.
+* Siemens S7 (#46) polls absolute addresses and writes individual bits
+  or scalar values.
+* SNMP (#42) polls OIDs with `GET` and writes with `SET` over SNMPv1 or
+  SNMPv2c. Configure the community string in the credential binding's
+  `key` for `psk`. With `nosec`, DataLink sends `public`. Traps and
+  SNMPv3 are unsupported.
+* Sparkplug B (#48) reads MQTT device metrics by name or by an alias
+  learned from `DBIRTH`. Commands publish one named metric to `DCMD`
+  with QoS 0 and retain off.
 
-* IO-Link devices (AID 1.2): a source reads a device's input process data
-  or a parameter through the REST API of its IO-Link master (JSON
-  Integration for IO-Link) and is polled, and a device sink writes its
-  output process data or a parameter when `devices.writes.allow` allows
-  the interface. The datapoint is decoded by `iolv_type`, the byte and bit
-  offsets and lengths and `iolv_enumeratedValues`, and nested properties
-  by `iolv_payloadMapping`. A sink must write the whole payload. IO-Link
-  over PROFINET is not supported (#44).
-* SNMP devices (AID 1.2): a source reads an OID with GET over SNMPv1 or
-  SNMPv2c and is polled, and a device sink sets it with SET when
-  `devices.writes.allow` allows the interface. The community string is
-  the new `key` of the credential binding of the property's `psk` scheme;
-  with `nosec`, DataLink sends `public`. Traps and SNMPv3 are not
-  supported (#42).
-* A write plan passes on a value that another mapping, of the same or
-  another AIMC, wrote to the AAS, unless the plan's device sinks lead
-  back to that element through the plans running on the replica. Before,
-  it refused every value DataLink had written, also in a chain without a
-  cycle, such as a sensor's value written to the AAS by one AIMC and to a
-  fan by another (#50). A device sink also leads back to what the
-  sources of its asset's AID read, over any interface, since a device may
-  report what it was sent under another address, such as a state and a
-  command topic. So a chain between two datapoints of one AID is still
-  held back. A loop through the AAS that runs through a plan on another
-  replica is no longer stopped, which the old check did whenever the AAS
-  write was this replica's.
-* The loop checks name an HTTP property by its URL and an MQTT property
-  by its broker and topic, as they name Modbus registers and OPC UA nodes
-  by their address. The property definitions that read and write one URL
-  or topic are one node, so mappings of one AIMC that read and write it in
-  a cycle are invalid, with a loop finding. Before, they ran and the
-  write plan was failing with the result `loop` on each value it got
-  back. The check of two sinks that write the same property still
-  compares HTTP and MQTT properties as AID elements.
+EtherNet/IP, MTConnect and Siemens S7 use BaSyx extensions to AID 1.2.
+See [device configuration](docs/design.md#configuration) and
+[writing to assets](docs/writing-to-assets.md#writes-per-binding).
 
 ## 0.2.0 (2026-12-17)
 
