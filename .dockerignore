@@ -5,5 +5,5 @@
 .git
 .github
 docs
-benchmark
+benchmarks
 *.md

@@ -1,0 +1,133 @@
+{
+  "version": "0.3.0",
+  "date": "2026-12-21",
+  "host": {
+    "processor": "Apple M4 Pro",
+    "engine": "Docker Desktop",
+    "container_os": "Linux",
+    "arch": "aarch64",
+    "virtual_cpus": 14,
+    "memory_bytes": 25158971392,
+    "docker_engine": "29.10.1",
+    "compose": "5.8.1",
+    "dedicated": false
+  },
+  "images": [
+    "eclipse-mosquitto:2@sha256:a908c65cc8e67ec9d292ef27c2c0360dbaaee7eb1b935cdd194e67697f15dea1",
+    "postgres:18@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1",
+    "eclipsebasyx/basyxconfigurationservice-go:1.1.7@sha256:24a4274f9d0be8599099fca4308c1736d2360800a9458cd76719228fe15142a3",
+    "eclipsebasyx/aasenvironment-go:1.1.7@sha256:808ef7ee2611faa1bec7d5c1de3a01f46eff711e65f36e1370f1562dab2385d9",
+    "eclipsebasyx/datalink:0.3.0@sha256:d3db9ac4049927a37e0c6d7e75ff71c7804ffbe256568a9afa147cc5a2fc2432",
+    "nodered/node-red:5.0.8@sha256:b5adb6c9dd29ab80c852d82bc87daed84e729dcff9b00ca1bf958e6de470f2c1",
+    "golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a"
+  ],
+  "camel": {
+    "commit": "67d26f89aecb49f4680a5a35fadd1af8502724a7",
+    "bases": [
+      "docker.io/library/eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a",
+      "docker.io/library/maven:3.9.16-eclipse-temurin-25@sha256:93b8a14ea2f412782e4e842651273b4d903e35cc496284f178fbbe2d67d00976"
+    ],
+    "built_image": "sha256:940950b426388d96ad38e881eb58a89c197960451b16f37c9d5492dbcabef54b",
+    "jre": "Temurin 25.0.5.1+2-LTS",
+    "java_opts": "-Xmx1g",
+    "driver": "evaluation/uv.lock"
+  },
+  "node_red": {
+    "nodes": [
+      "node-red-contrib-opcua@0.2.355",
+      "node-red-contrib-modbus@5.62.1",
+      "node-red-node-snmp@2.2.0"
+    ],
+    "nodered_dmp": "8990adcf27d6c48f8edb15fe7998fa3cf3df1918",
+    "nodered_flowgen": "efe76ce8670ea94d5eea8b13f7a5e7e628da30ee"
+  },
+  "workload": {
+    "mode": "full",
+    "mapper_cpus": 2,
+    "mapper_memory_bytes": 2147483648,
+    "datalink_config": "datalink.yaml",
+    "writes_per_second": {
+      "datalink": 50,
+      "tuned": 10000
+    },
+    "mqtt": {
+      "qos": 1,
+      "tcp_nodelay": true,
+      "template": "aas-property",
+      "direct_patch_workers": 24
+    },
+    "latency": {
+      "rate": 10,
+      "seconds": 3,
+      "trials": 3,
+      "bytes": [
+        256,
+        16384
+      ]
+    },
+    "hot": {
+      "rates": [
+        10,
+        50,
+        100,
+        500,
+        1000,
+        5000
+      ],
+      "seconds": 4,
+      "bytes": 256,
+      "bisections": 3,
+      "stop_below_delivery": 0.9,
+      "endpoint_repeats": 1
+    },
+    "scale": {
+      "counts": [
+        1,
+        10,
+        100,
+        1000
+      ],
+      "per_mapping_hz": 1,
+      "trials": 2,
+      "seconds": 4,
+      "bytes": 256
+    },
+    "input_checks_ms": {
+      "dispatch_p99": 20,
+      "dispatch_max": 50,
+      "reference_p99": 20,
+      "reference_last_overrun": 50
+    },
+    "recovery": {
+      "grace_seconds": 1,
+      "node_red_call_threshold": 28000,
+      "cooldown_seconds": 65,
+      "drain_timeout_seconds": 120
+    },
+    "resources": {
+      "sampling_delay_ms": 200,
+      "warm_idle_seconds": 2
+    },
+    "devices": {
+      "shared": [
+        "http",
+        "modbus",
+        "opcua",
+        "snmp"
+      ],
+      "datalink": [
+        "mtconnect",
+        "iolink",
+        "s7",
+        "enip",
+        "bacnet",
+        "can",
+        "sparkplug"
+      ],
+      "poll_ms": 100,
+      "sleep_between_rounds_ms": 237,
+      "changes": 30,
+      "trials": 3
+    }
+  }
+}

@@ -166,28 +166,53 @@ Set [`events.source`](docs/design.md#event-sources) to follow changes through
 the BaSyx Go event feed, MQTT, AMQP or Kafka. Otherwise, mapping edits take
 effect on the next resync. AAS sources that drive device writes need events.
 
-## MQTT benchmark
+## Device benchmarks
 
-At ten messages per second, how long did a subscriber wait from MQTT
-publish to the matching AAS update event? Each mapper updated one string
-Property on the same BaSyx Java repository.
+Each mapper writes a reading from an MQTT message to one AAS Property
+on BaSyx Go 1.1.7 with PostgreSQL 18. At ten messages per second,
+we timed each reading from dispatch to the first successful repository
+response for that value. A separate rate sweep used 256 B messages.
 
-| Path | 256 B median | 256 B p95 | 16 KiB median | 16 KiB p95 |
-| --- | ---: | ---: | ---: | ---: |
-| BaSyx DataLink 0.3.0 | 4.41 ms | 9.94 ms | 4.84 ms | 10.61 ms |
-| AAS-Camel-DMP | 7.08 ms | 12.56 ms | 7.54 ms | 12.13 ms |
-| Node-RED 5.0.8 with nodered-dmp | 9.59 ms | 14.45 ms | 10.13 ms | 14.60 ms |
-| Direct PATCH | 4.52 ms | 11.22 ms | 4.89 ms | 11.00 ms |
+| Path | 256 B median / p95 (ms) | 16 KiB median / p95 (ms) | All values (updates/s) | First gap (updates/s) |
+| --- | --- | --- | --- | --- |
+| DataLink 0.3.0 | 3.96 / 9.52 | 6.47 / 10.96 | 50 | 56 |
+| DataLink, higher limit | 3.68 / 7.98 | 5.71 / 12.16 | 200 | 250 |
+| AAS-Camel-DMP | 6.49 / 13.41 | 7.59 / 12.10 | 1000 | 1500 |
+| Node-RED, PATCH | 5.45 / 7.43 | 6.47 / 9.14 | 1500 | — |
+| Node-RED, RWTH flow | 40.12 / 311.10 | 40.83 / 489.88 | 300 | 500 |
+| Direct PATCH | 3.70 / 7.83 | 4.86 / 8.89 | 1000 | — |
 
-The run used Docker Desktop on an Apple M4 Pro (Linux ARM64, 14 virtual
-CPUs, 23.4 GiB). Other containers were running on the host. The Java
-repository kept the data in memory. All four paths produced exactly one
-matching notification for each of the 300 measured values per size.
+“All values” is the highest tested rate where every valid trial
+delivered every distinct value within a one-second grace period.
+“First gap” is the lowest tested rate with a missing value. A dash
+means the test found no gap in the valid trials. At 1,500/s the
+Node-RED PATCH flow had one valid trial. The sender fell behind
+on the repeat. Its highest rate without backlog growth was 1,000/s.
 
-The direct PATCH skips the inbound MQTT message and the mapping.
-These timings cover one local workload. See the [benchmark](benchmark/README.md)
-for trial variation, [raw samples](benchmark/samples.csv) and instructions
-to repeat the run.
+DataLink keeps the latest pending value for each sink. At its default
+limit of 50 AAS writes/s, both four-second trials confirmed 200 of 200
+values at 50/s and 202 of 224 at 56/s. Raising the limit to 10,000/s
+allows more writes. It still permits intermediate values to be replaced.
+At 200/s the higher limit delivered 800 of 800. At 250/s it delivered
+1,000 of 1,000 once and 990 of 1,000 on repeat.
+
+We ran these short tests on December 21, 2026 on a shared Apple M4 Pro
+with Docker Desktop.
+Each mapper had two CPUs and 2 GiB. Measure your own workload before
+choosing a write limit, especially if every reading matters.
+
+With 1,000 mappings updating once per second, DataLink with the higher
+limit delivered all 8,000 changes across two trials. At ten updates/s
+on one mapping, the default DataLink container averaged 13.89 MiB and
+0.87% of one CPU during the four-second rate test.
+
+All three mappers delivered 90 changes each over HTTP, Modbus TCP,
+OPC UA and SNMP. DataLink also delivered 90 changes on each of its
+seven other bindings. These tests used simulated devices.
+
+[Repeat the benchmarks](benchmarks/README.md) or inspect the
+[results for all 12 bindings](benchmarks/results/0.3.0/summary.md), including
+CPU, memory and the tests with up to 1,000 mappings.
 
 ## Further reading
 

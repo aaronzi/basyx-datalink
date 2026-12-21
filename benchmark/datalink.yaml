@@ -1,9 +1,0 @@
-# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
-# SPDX-License-Identifier: MIT
-
-aas:
-  submodelRegistry: http://registry:8000
-  origins: [http://aas-env:8081]
-allowlist:
-  - host: mosquitto
-    ports: [1883]
