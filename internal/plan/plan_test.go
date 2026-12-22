@@ -72,6 +72,20 @@ func compile(t *testing.T, edit func(string) string) []plan.Plan {
 	return plans
 }
 
+func TestQueueCapacity(t *testing.T) {
+	before := compile(t, nil)
+	sm, get := demo(t, nil)
+	o := options
+	o.Queues = map[string]int{aimcID + "#0": 3}
+	after, err := plan.Compile(sm, get, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before[0].QueueCapacity != 0 || after[0].QueueCapacity != 3 || before[0].Fingerprint == after[0].Fingerprint || before[1].Fingerprint != after[1].Fingerprint {
+		t.Fatal("only the selected mapping should restart with a queue")
+	}
+}
+
 func TestCompileDemo(t *testing.T) {
 	plans := compile(t, nil)
 	if len(plans) != 4 {

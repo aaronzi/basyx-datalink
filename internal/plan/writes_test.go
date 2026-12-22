@@ -82,7 +82,9 @@ func writeOptions(allow ...plan.WriteAllow) plan.Options {
 }
 
 func TestWritePlan(t *testing.T) {
-	plans := compileWrites(t, writeOptions(mqttAllow), func(env map[string]any) {
+	o := writeOptions(mqttAllow)
+	o.Queues = map[string]int{aimcID + "#0": 3}
+	plans := compileWrites(t, o, func(env map[string]any) {
 		reverse(env, 0, false)
 		publish(env)
 	})
@@ -90,7 +92,7 @@ func TestWritePlan(t *testing.T) {
 	if len(p.Findings) != 0 {
 		t.Fatal(p.Findings)
 	}
-	if !p.Writes() || p.Ordered || len(p.Follows) != 1 || p.Follows[0] != operationalID {
+	if !p.Writes() || p.QueueCapacity != 0 || p.Ordered || len(p.Follows) != 1 || p.Follows[0] != operationalID {
 		t.Fatalf("%+v", p)
 	}
 	d := p.Sinks[0].Device

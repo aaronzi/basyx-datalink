@@ -35,6 +35,7 @@ import (
 type key struct{ plan, sink string }
 
 type item struct {
+	done    chan struct{} // ordered runner waits through retries
 	queued  time.Time
 	delayed bool
 	planID  string // for logs
@@ -138,10 +139,10 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 		return errors.Join(errs...)
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	// Under the lock: a plan is cancelled before it is forgotten, so nothing
 	// it writes after Forget stays queued.
 	if err := ctx.Err(); err != nil {
+		w.mu.Unlock()
 		return err
 	}
 	for _, it := range items {
@@ -164,10 +165,26 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 		default:
 			replaced.Add(ctx, 1)
 		}
+		if p.QueueCapacity > 0 {
+			it.done = make(chan struct{})
+		}
 		w.live[k] = true
 		w.pending[k] = it
 	}
+	w.mu.Unlock()
 	w.signal()
+	// One runner per plan. Its next evaluation cannot replace this one.
+	if p.QueueCapacity > 0 {
+		for _, it := range items {
+			if it.done != nil {
+				select {
+				case <-it.done:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -420,6 +437,9 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 		return
 	}
 	w.active = nil
+	if it.done != nil && (err == nil || permanent(err)) {
+		close(it.done)
+	}
 	if err == nil {
 		w.last[k] = it.lexical
 		w.written[k] = written{it.lexical, time.Now()}

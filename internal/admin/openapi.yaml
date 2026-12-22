@@ -446,6 +446,14 @@ components:
             device sink also after an unknown outcome or a loop; invalid
             for a plan that does not run. A plan being stopped keeps its
             last state until it has stopped.
+        queued:
+          type: integer
+          minimum: 1
+          description: Admitted updates including active work. Omitted when empty.
+        oldest:
+          type: string
+          format: date-time
+          description: Arrival of the oldest admitted update. Omitted when empty.
         since:
           type: string
           format: date-time

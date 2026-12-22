@@ -19,6 +19,9 @@ func TestLoad(t *testing.T) {
 	err := os.WriteFile(path, []byte(`
 aas:
   submodelRepository: http://localhost:8081
+  writes:
+    queues:
+      "urn:aimc#0": 3
 polling:
   default: 5s
 allowlist:
@@ -47,6 +50,9 @@ credentials:
 	c, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if c.AAS.Writes.Queues["urn:aimc#0"] != 3 {
+		t.Fatal(c.AAS.Writes.Queues)
 	}
 	if c.Replicas.Lease != "none" || c.Replicas.Group != "datalink" {
 		t.Errorf("replicas %+v", c.Replicas)
@@ -249,6 +255,8 @@ func TestBrokerClientCertificates(t *testing.T) {
 
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
+		"zero queue":                  "aas:\n  submodelRepository: http://x\n  writes:\n    queues: {'urn:aimc#0': 0}\n",
+		"bad mapping":                 "aas:\n  submodelRepository: http://x\n  writes:\n    queues: {'urn:aimc#-1': 3}\n",
 		"NaN writes":                  "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: .nan\n",
 		"too many writes":             "aas:\n  submodelRepository: http://x\n  writes:\n    maxPerSecond: 2e9\n",
 		"unknown replicas.lease":      "aas:\n  submodelRepository: http://x\nreplicas: { lease: etcd }\n",

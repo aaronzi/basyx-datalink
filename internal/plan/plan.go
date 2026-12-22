@@ -29,6 +29,7 @@ import (
 
 // Options are DataLink's settings that a plan depends on.
 type Options struct {
+	Queues         map[string]int // AAS delivery capacity by mapping ID
 	CAN            []aid.CANRoute
 	BACnet         map[string]string // device instance to UDP peer
 	DefaultPolling time.Duration
@@ -54,12 +55,13 @@ type WriteAllow struct {
 
 // Plan is one compiled mapping configuration.
 type Plan struct {
-	ID          string // AIMC submodel ID and index, such as urn:…:aimc#1
-	Fingerprint string
-	Sources     []Source
-	Sinks       []Sink
-	Script      *luasandbox.Script // nil without a transformation
-	Findings    []string           // if not empty, the plan is invalid and does not run
+	ID            string // AIMC submodel ID and index, such as urn:…:aimc#1
+	Fingerprint   string
+	QueueCapacity int // zero for latest-value delivery
+	Sources       []Source
+	Sinks         []Sink
+	Script        *luasandbox.Script // nil without a transformation
+	Findings      []string           // if not empty, the plan is invalid and does not run
 	// Reads are the submodels whose change can change the plan: the AIMC,
 	// the AIDs of device sources, and the submodel of each source or sink
 	// that could not be resolved. Values of AAS sources and sinks are not
@@ -120,6 +122,10 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 	var inputs [][]any
 	for _, m := range mappings {
 		p, in := compile(submodel.ID(), m, get, options)
+		if capacity := options.Queues[p.ID]; capacity > 0 && !p.Writes() {
+			p.QueueCapacity = capacity
+			in = append(in, capacity)
+		}
 		plans, inputs = append(plans, p), append(inputs, in)
 	}
 	checkCycles(plans)

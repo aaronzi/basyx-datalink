@@ -76,7 +76,8 @@ type Config struct {
 			} `yaml:"oidc"`
 		} `yaml:"auth"`
 		Writes struct {
-			MaxPerSecond float64 `yaml:"maxPerSecond"`
+			MaxPerSecond float64        `yaml:"maxPerSecond"`
+			Queues       map[string]int `yaml:"queues"`
 		} `yaml:"writes"`
 	} `yaml:"aas"`
 
@@ -418,6 +419,13 @@ func (c *Config) check() error {
 	}
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	for id, capacity := range c.AAS.Writes.Queues {
+		at := strings.LastIndexByte(id, '#')
+		index, err := strconv.Atoi(id[at+1:])
+		if at < 1 || err != nil || index < 0 || strconv.Itoa(index) != id[at+1:] || capacity < 1 {
+			problems = append(problems, fmt.Sprintf("aas.writes.queues[%q] needs a mapping ID ending in #<index> and a positive capacity", id))
+		}
 	}
 	if v := c.Devices.Writes.MaxPerSecond; !(v > 0 && v <= 10000) {
 		problems = append(problems, "devices.writes.maxPerSecond must be above 0 and at most 10000")

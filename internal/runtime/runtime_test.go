@@ -20,15 +20,19 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/eclipse-aascw/aas-client3.2-golang/client"
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
+	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -436,6 +440,136 @@ func TestSubscribeIsRetried(t *testing.T) {
 	waitFor(t, "subscription", sources.subscribed)
 	sources.push(4.0)
 	waitFor(t, "x 4", func() bool { return sinks.get("x") == 4.0 })
+}
+
+type pausedRepository struct {
+	aasclient.Submodels
+	gate     chan struct{}
+	attempts []string
+}
+
+func (a *pausedRepository) Patch(ctx context.Context, _, _ string, e types.ISubmodelElement) error {
+	a.attempts = append(a.attempts, *e.(types.IProperty).Value())
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.gate:
+	}
+	if *e.(types.IProperty).Value() == "7" {
+		return client.ErrForbidden
+	}
+	if len(a.attempts) == 1 {
+		return errors.New("temporary outage")
+	}
+	return nil
+}
+
+func TestOrderedDelivery(t *testing.T) {
+	telemetrytest.Start()
+	synctest.Test(t, func(t *testing.T) {
+		before := telemetrytest.Value(t, "datalink.queue.overflows")
+		repo := &pausedRepository{gate: make(chan struct{})}
+		w := writer.New(repo, 50, quiet)
+		go w.Run(t.Context())
+		src := &fakeSources{}
+		p := plan.Plan{ID: "urn:aimc#0", Fingerprint: "fp", QueueCapacity: 3, Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x", ValueType: types.DataTypeDefXSDDouble}}}
+		s := NewSupervisor(src, w, quiet)
+		s.Apply(t.Context(), []plan.Plan{p})
+		r := s.runners[p.Fingerprint]
+		synctest.Wait()
+		src.push(1.0)
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		for _, v := range []float64{2, 3, 4} {
+			src.push(v)
+		}
+		synctest.Wait()
+		if st := r.Status(); st.Queued != 3 || time.Since(st.Oldest) != 100*time.Millisecond || len(repo.attempts) != 1 {
+			t.Fatalf("paused: %+v, attempts %v", st, repo.attempts)
+		}
+		if n := telemetrytest.Value(t, "datalink.queue.overflows") - before; n != 1 {
+			t.Fatalf("overflow %v", n)
+		}
+		close(repo.gate)
+		synctest.Wait()
+		if st := s.Status()[0]; st.State != "failing" || st.Sink != "x" || st.Error != "temporary outage" {
+			t.Fatalf("first retry %+v", st)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if !slices.Equal(repo.attempts, []string{"1", "1", "2", "3"}) || r.Status().Queued != 0 {
+			t.Fatalf("after drain: %+v, attempts %v", r.Status(), repo.attempts)
+		}
+		src.push(7.0)
+		src.push(8.0)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if st := s.Status()[0]; st.State != "running" || st.Queued != 0 || st.SinkValues["x"].Value != "8" || !slices.Equal(repo.attempts, []string{"1", "1", "2", "3", "7", "8"}) {
+			t.Fatalf("after refusal: %+v, attempts %v", st, repo.attempts)
+		}
+		repo.gate = make(chan struct{})
+		src.push(5.0)
+		src.push(6.0)
+		synctest.Wait()
+		r.Stop()
+		w.Forget(&p)
+		close(repo.gate)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if n, _ := w.Backlog(); n != 0 || slices.Contains(repo.attempts, "6") {
+			t.Fatalf("stopped: %d pending, attempts %v", n, repo.attempts)
+		}
+	})
+}
+
+func TestOrderedRetryAfterConversionError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		repo := &pausedRepository{gate: make(chan struct{})}
+		close(repo.gate)
+		w := writer.New(repo, 50, quiet)
+		go w.Run(t.Context())
+		src := &fakeSources{}
+		s := NewSupervisor(src, w, quiet)
+		defer s.StopAll()
+		s.Apply(t.Context(), []plan.Plan{{ID: "urn:aimc#0", Fingerprint: "fp", QueueCapacity: 1, Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x", ValueType: types.DataTypeDefXSDByte}}}})
+		synctest.Wait()
+		src.push(300.0)
+		synctest.Wait()
+		if st := s.Status()[0]; st.State != "failing" || !strings.Contains(st.Error, "does not fit") {
+			t.Fatal(st)
+		}
+		src.push(1.0)
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		if st := s.Status()[0]; st.Sink != "x" || st.Error != "temporary outage" {
+			t.Fatal(st)
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if st := s.Status()[0]; st.State != "running" || st.Error != "" {
+			t.Fatal(st)
+		}
+	})
+}
+
+func TestOverflowInvalidatesSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sinks := newSinks()
+		sinks.gate = make(chan struct{})
+		p := plan.Plan{QueueCapacity: 1, Sources: []plan.Source{{ID: "a"}, {ID: "b"}}, Sinks: []plan.Sink{{ID: "a"}, {ID: "b"}}}
+		r := Start(t.Context(), p, &fakeSources{}, sinks, quiet)
+		r.send(update{source: "a", value: 1.0})
+		synctest.Wait()
+		r.send(update{source: "a", err: errors.New("offline")})
+		close(sinks.gate)
+		synctest.Wait()
+		r.send(update{source: "b", value: 2.0})
+		synctest.Wait()
+		r.Stop()
+		if st := r.Status(); st.State != "degraded" || st.Source != "a" || !slices.Equal(sinks.history, []any{1.0, 2.0}) {
+			t.Fatalf("%+v, writes %v", st, sinks.history)
+		}
+	})
 }
 
 func TestReplacedBeforeEvaluation(t *testing.T) {

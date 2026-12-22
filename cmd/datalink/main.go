@@ -162,6 +162,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	defer supervisor.StopAll()
 
 	options := plan.Options{
+		Queues:         cfg.AAS.Writes.Queues,
 		DefaultPolling: cfg.Polling.Default,
 		MinimumPolling: cfg.Polling.Minimum,
 		Lua: luasandbox.Limits{
@@ -365,20 +366,36 @@ func serveMetrics(addr string, plans func() []runtime.Status, w *writer.Writer, 
 	if err != nil {
 		return "", nil, err
 	}
+	queued, err := meter.Int64ObservableGauge("datalink.queue.pending", metric.WithDescription("Admitted updates in ordered mappings"))
+	if err != nil {
+		return "", nil, err
+	}
+	ageQueued, err := meter.Float64ObservableGauge("datalink.queue.oldest", metric.WithUnit("s"), metric.WithDescription("Age of the oldest admitted update"))
+	if err != nil {
+		return "", nil, err
+	}
 	callback, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
 		count, age := w.Backlog()
 		o.ObserveInt64(pending, count)
 		o.ObserveFloat64(oldest, age.Seconds())
 		// Every state, so that a state no plan has shows as 0.
 		n := map[string]int64{"starting": 0, "running": 0, "degraded": 0, "failing": 0, "invalid": 0}
+		var updates int64
+		var ageMax time.Duration
 		for _, s := range plans() {
 			n[s.State]++
+			updates += int64(s.Queued)
+			if s.Queued > 0 {
+				ageMax = max(ageMax, time.Since(s.Oldest))
+			}
 		}
+		o.ObserveInt64(queued, updates)
+		o.ObserveFloat64(ageQueued, ageMax.Seconds())
 		for state, count := range n {
 			o.ObserveInt64(gauge, count, metric.WithAttributes(attribute.String("state", state)))
 		}
 		return nil
-	}, gauge, pending, oldest)
+	}, gauge, pending, oldest, queued, ageQueued)
 	if err != nil {
 		return "", nil, err
 	}

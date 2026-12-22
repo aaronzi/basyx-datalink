@@ -79,6 +79,7 @@ var (
 		metric.WithDescription("Evaluations of a plan by result: ok, error, or waiting for sources a transformation needs"),
 		metric.WithExplicitBucketBoundaries(0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1))
 	luaErrors, _ = meter.Int64Counter("datalink.lua.errors", metric.WithDescription("Evaluations that failed with an error of the transformation"))
+	overflows, _ = meter.Int64Counter("datalink.queue.overflows", metric.WithDescription("Source updates dropped at queue capacity"))
 	replaced, _  = meter.Int64Counter("datalink.source.replaced", metric.WithDescription("Source updates superseded before evaluation"))
 	reads, _     = meter.Int64Counter("datalink.reads", metric.WithDescription("Values and errors that sources delivered, by endpoint origin, or aas for AAS sources, and result"))
 )
@@ -86,6 +87,7 @@ var (
 // InitMetrics exposes zero counters before the first overload.
 func InitMetrics(ctx context.Context) {
 	replaced.Add(ctx, 0)
+	overflows.Add(ctx, 0)
 }
 
 var tracer = otel.Tracer("github.com/eclipse-basyx/basyx-datalink/internal/runtime")
@@ -114,6 +116,13 @@ type update struct {
 	cause  string // the event that caused the read of an AAS source
 }
 
+type queuedUpdate struct {
+	update
+	// An overflow must not leave a failed or empty source fresh. Invalidate
+	// after the admitted tail and before any later evaluation.
+	invalidate map[string]error
+}
+
 // Runner runs one plan.
 type Runner struct {
 	plan    plan.Plan
@@ -127,6 +136,7 @@ type Runner struct {
 	// Sources deliver into latest without blocking, so a slow plan does not
 	// hold up an MQTT connection that other plans share.
 	mu     sync.Mutex
+	queue  []queuedUpdate // includes the update being evaluated, until its writes finish
 	latest map[string]update
 	wake   chan struct{}
 	status Status
@@ -146,9 +156,11 @@ type Runner struct {
 
 // Status is the state of a plan, for the admin API.
 type Status struct {
-	ID    string    `json:"id"`
-	State string    `json:"state"` // starting, running, degraded, failing or invalid
-	Since time.Time `json:"since,omitzero"`
+	Queued int       `json:"queued,omitempty"`
+	Oldest time.Time `json:"oldest,omitzero"`
+	ID     string    `json:"id"`
+	State  string    `json:"state"` // starting, running, degraded, failing or invalid
+	Since  time.Time `json:"since,omitzero"`
 	// Error is why the plan is failing, or why its source is degraded.
 	Error    string   `json:"error,omitempty"`
 	Source   string   `json:"source,omitempty"` // the stale source of a degraded plan
@@ -174,6 +186,9 @@ type Value struct {
 func (r *Runner) Status() Status {
 	r.mu.Lock()
 	st := r.status
+	if len(r.queue) > 0 {
+		st.Queued, st.Oldest = len(r.queue), r.queue[0].at
+	}
 	st.SourceValues = maps.Clone(st.SourceValues)
 	r.mu.Unlock()
 	// Outside the lock, which the sources need to deliver. JSON has no NaN
@@ -337,7 +352,7 @@ func (r *Runner) Stop() {
 	<-r.done
 }
 
-// send keeps the newest update per source and wakes the runner.
+// send admits updates without waiting for evaluation or a PATCH.
 func (r *Runner) send(us ...update) {
 	r.mu.Lock()
 	for _, u := range us {
@@ -348,6 +363,21 @@ func (r *Runner) send(us ...update) {
 				opt = src.failed
 			}
 			reads.Add(context.Background(), 1, opt)
+		}
+		if capacity := r.plan.QueueCapacity; capacity > 0 {
+			if len(r.queue) == capacity {
+				overflows.Add(context.Background(), 1)
+				if u.err != nil || u.value == nil {
+					tail := &r.queue[len(r.queue)-1]
+					if tail.invalidate == nil {
+						tail.invalidate = map[string]error{}
+					}
+					tail.invalidate[u.source] = u.err
+				}
+			} else {
+				r.queue = append(r.queue, queuedUpdate{update: u})
+			}
+			continue
 		}
 		if _, exists := r.latest[u.source]; exists {
 			replaced.Add(context.Background(), 1)
@@ -427,7 +457,7 @@ func (r *Runner) run(ctx context.Context) {
 			return
 		case <-r.wake:
 		}
-		// Values that arrived meanwhile fold into one evaluation.
+		// Ordered plans evaluate only the head. Other plans fold updates together.
 		var changed, first []string
 		var loop error
 		newLoop := false              // a source that was no loop is one now
@@ -438,6 +468,10 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		r.mu.Lock()
 		// A second wake can arrive before the first takes all updates.
+		if r.plan.QueueCapacity > 0 && len(r.queue) > 0 {
+			u := r.queue[0].update
+			r.latest[u.source] = u
+		}
 		if len(r.latest) == 0 {
 			r.mu.Unlock()
 			continue
@@ -602,6 +636,25 @@ func (r *Runner) run(ctx context.Context) {
 			evaluations.Record(ctx, took, outcome)
 			span.SetAttributes(attribute.String("datalink.result", result))
 			span.End()
+		}
+		if r.plan.QueueCapacity > 0 {
+			r.mu.Lock()
+			invalid := r.queue[0].invalidate
+			for source, err := range invalid {
+				apply(update{source: source, err: err}, values, stale, r.status.SourceValues)
+			}
+			r.queue[0] = queuedUpdate{}
+			r.queue = r.queue[1:]
+			if len(r.queue) > 0 {
+				select {
+				case r.wake <- struct{}{}:
+				default:
+				}
+			}
+			r.mu.Unlock()
+			if len(invalid) > 0 {
+				settle()
+			}
 		}
 	}
 }
@@ -826,7 +879,7 @@ func (s *Supervisor) Status() []Status {
 			}
 		}
 		// Writes fail apart from the evaluation, in the writer.
-		if st.State == "running" || st.State == "degraded" {
+		if st.State == "running" || st.State == "degraded" || st.Queued > 0 {
 			if sink, since, err := sinks.Failure(&r.plan); sink != "" {
 				st.State, st.Since, st.Error, st.Source, st.Sink = "failing", since, short(err), "", sink
 			}
