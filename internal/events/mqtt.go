@@ -21,7 +21,9 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-var reconnectBackoff = autopaho.DefaultExponentialBackoff()
+// reconnectBackoff gives the delay before a connection is tried again. It
+// stays short, since changes take effect only once DataLink is connected.
+var reconnectBackoff = autopaho.NewExponentialBackoff(time.Second, 5*time.Second, 2*time.Second, 1.5)
 
 // maxPacket is far above an event, whose data is the submodel's ID, the IDs
 // of its assets and its semantic ID.
@@ -68,7 +70,7 @@ func (m *MQTT) Run(ctx context.Context, deliver func(Event), lost func()) {
 	stopLoop := func() {}
 	cfg := autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{m.Broker},
-		KeepAlive:                     30,
+		KeepAlive:                     10, // seconds, to notice a broker that vanished
 		CleanStartOnInitialConnection: true,
 		ReconnectBackoff:              reconnectBackoff,
 		// Asks MQTT 5 brokers not to send larger packets, since paho reads a

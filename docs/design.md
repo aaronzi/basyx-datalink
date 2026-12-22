@@ -866,7 +866,12 @@ binding, address and credential, and counts the plans that use them:
 * AAS sources and sinks: the `client.Server` of the AAS side.
 
 A connection is closed when its last plan stops. Reconnects use exponential
-backoff with jitter. The polled reads of each HTTP origin and OPC UA
+backoff with jitter. An MQTT connection is tried again after one to five
+seconds, however long the broker was away, and an attempt times out after
+10 seconds, which the addresses of a host name share. A ping every 10
+seconds notices a broker that vanished without closing the connection. So DataLink reconnects within about 15 seconds after the broker
+accepts connections again. Messages published until then are lost, unless
+the broker retains them. The polled reads of each HTTP origin and OPC UA
 endpoint go through a circuit breaker: after three reads in a row that did
 not reach the endpoint, such as a refused connection or a timeout, its
 reads fail at once for a backoff from one second to 30 seconds, with
@@ -1134,7 +1139,8 @@ submodel is created, updated or deleted. The event source is one of:
   a discovery runs, so the events wait in a queue that keeps the latest of
   each submodel, change and semantic ID, such as one for all of DataLink's
   writes to a submodel. Past 10,000 of them, an event is dropped and runs
-  a full discovery. A refused subscription is retried every 10 seconds.
+  a full discovery. A refused subscription is retried every 10 seconds,
+  and a lost connection as for [MQTT devices](#endpoint-pool).
   With `mqtts` or `tls`, TLS 1.2 or later checks the broker's certificate
   against the system's roots, or against the CAs in the PEM file `ca`.
   Two instances with the same `clientId` take over each other's session

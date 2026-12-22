@@ -31,8 +31,9 @@ func TestClientCertificateEachConnection(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Leaf)
 	client := selfSigned(t)
+	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
-	t.Cleanup(func() { reconnectBackoff = autopaho.DefaultExponentialBackoff() })
+	t.Cleanup(func() { reconnectBackoff = old })
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	for name, run := range map[string]func(ctx context.Context, addr string, cert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)){

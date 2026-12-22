@@ -160,9 +160,57 @@ func TestOneRetryPerRefusedTopic(t *testing.T) {
 	}
 }
 
-func TestCredentialIsReadOnEachConnect(t *testing.T) {
+// TestReconnectBackoff: the delay stays short however long the broker is
+// away, and varies, so that replicas do not reconnect at the same moment.
+func TestReconnectBackoff(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for attempt := 1; attempt <= 1000; attempt++ {
+		d := reconnectBackoff(attempt)
+		if d < time.Second || d > 5*time.Second {
+			t.Fatalf("attempt %d waits %s", attempt, d)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("every delay is the same")
+	}
+}
+
+// TestBrokerRestart: a source gets values again after the broker was away.
+func TestBrokerRestart(t *testing.T) {
+	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
-	t.Cleanup(func() { reconnectBackoff = autopaho.DefaultExponentialBackoff() })
+	t.Cleanup(func() { reconnectBackoff = old })
+	b := mqtttest.New(t, "")
+	got := make(chan delivery, 64)
+	stop, err := localPool().Subscribe(t.Context(), plan.Source{Device: &aid.Property{
+		Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "pm200/power", Type: "number",
+	}}, func(v any, err error) { got <- delivery{v, err} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	await(t, b.Subscribed, "pm200/power")
+	b.Stop()
+	for range 3 { // failed attempts
+		if d := receive(t, got); d.err == nil {
+			t.Fatalf("got %v", d.value)
+		}
+	}
+	b.Restart(t)
+	await(t, b.Subscribed, "pm200/power")
+	b.Publish("pm200/power", "1.5")
+	for {
+		if d := receive(t, got); d.value == 1.5 {
+			break
+		}
+	}
+}
+
+func TestCredentialIsReadOnEachConnect(t *testing.T) {
+	old := reconnectBackoff
+	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
+	t.Cleanup(func() { reconnectBackoff = old })
 	t.Setenv("MQTT_USER", "meter")
 	t.Setenv("MQTT_PASSWORD", "wrong")
 	b := mqtttest.New(t, "")
