@@ -8,7 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,20 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
-var limits = Limits{Timeout: 200 * time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536}
+// The tests run in worker processes, as in DataLink, but without a memory
+// limit: the race detector maps more than any. TestLuaMemoryLimit in
+// cmd/datalink tests the limit.
+var (
+	workers = NewWorkers(2, 0, slog.New(slog.DiscardHandler))
+	limits  = Limits{Timeout: 200 * time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536, Workers: workers}
+)
+
+func TestMain(m *testing.M) {
+	ServeWorker()
+	code := m.Run()
+	workers.Close()
+	os.Exit(code)
+}
 
 func run(t *testing.T, source string, sources map[string]any) (map[string]any, error) {
 	t.Helper()
@@ -73,46 +88,6 @@ end`, map[string]any{"date": "2026-12-09", "text": "a  b c"})
 	}
 	if result["day"] != 9.0 || result["words"] != 3.0 || result["trimmed"] != "a b c" || result["at"] != 4.0 {
 		t.Fatalf("got %v", result)
-	}
-}
-
-func TestOverrunBlocksNextRun(t *testing.T) {
-	// The bounds on library functions normally prevent this; an evaluation
-	// that does not return in time must still be given up, and must keep the
-	// next one from starting until it ends.
-	script, err := Compile(`function aimc_main(s) return {} end`, Limits{Timeout: 10 * time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536})
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := make(chan struct{})
-	run := script.eval
-	script.eval = func(ctx context.Context, s map[string]any) (map[string]any, error) {
-		<-release // a library function the time limit can not interrupt
-		return run(ctx, s)
-	}
-	start := time.Now()
-	if _, err := script.Run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "past the time limit") {
-		t.Fatalf("got %v", err)
-	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("gave up after %v", d)
-	}
-	if _, err := script.Run(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "still running") {
-		t.Fatalf("got %v", err)
-	}
-	close(release)
-	for {
-		_, err := script.Run(context.Background(), nil)
-		if err == nil {
-			return
-		}
-		if !strings.Contains(err.Error(), "still running") {
-			t.Fatal(err)
-		}
-		if time.Since(start) > 5*time.Second {
-			t.Fatal("still blocked after the evaluation ended")
-		}
-		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -292,10 +267,10 @@ func TestSandbox(t *testing.T) {
 
 func TestWorkIsBounded(t *testing.T) {
 	// The step budget stops these, long before the time limit would.
-	steps := Limits{Timeout: 10 * time.Second, CallStackSize: 256, RegistryMaxSize: 65536}
+	steps := Limits{Timeout: 10 * time.Second, CallStackSize: 256, RegistryMaxSize: 65536, Workers: workers}
 	// These call Go functions many times in one library call, each within
 	// the budget; the time limit stops them.
-	short := Limits{Timeout: 200 * time.Millisecond, CallStackSize: 256, RegistryMaxSize: 65536}
+	short := limits
 	for name, c := range map[string]struct {
 		limits Limits
 		source string

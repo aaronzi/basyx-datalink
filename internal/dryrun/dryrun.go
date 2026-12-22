@@ -36,8 +36,8 @@ var mqttWait = 10 * time.Second
 // maxReads is the most sources one dry run reads at once.
 const maxReads = 8
 
-// transforming lets one dry run's transformation run at a time, since the
-// sandbox does not bound Lua's memory.
+// transforming lets one dry run's transformation run at a time, so that dry
+// runs leave Lua workers for the plans.
 var transforming = make(chan struct{}, 1)
 
 var (

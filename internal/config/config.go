@@ -17,6 +17,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -233,6 +234,10 @@ type Config struct {
 		Timeout         time.Duration `yaml:"timeout"`
 		CallStackSize   int           `yaml:"callStackSize"`
 		RegistryMaxSize int           `yaml:"registryMaxSize"`
+		// Transformations run in up to Workers processes, each with this
+		// memory limit.
+		Workers        int `yaml:"workers"`
+		MemoryLimitMiB int `yaml:"memoryLimitMiB"`
 	} `yaml:"lua"`
 }
 
@@ -259,6 +264,8 @@ func Load(path string) (*Config, error) {
 	c.Lua.Timeout = 100 * time.Millisecond
 	c.Lua.CallStackSize = 256
 	c.Lua.RegistryMaxSize = 65536
+	c.Lua.Workers = min(4, runtime.GOMAXPROCS(0))
+	c.Lua.MemoryLimitMiB = 128
 
 	if path != "" {
 		b, err := os.ReadFile(path)
@@ -423,6 +430,13 @@ func (c *Config) check() error {
 	}
 	if c.Events.Resync <= 0 || c.Lua.Timeout <= 0 || c.Lua.CallStackSize <= 0 || c.Lua.RegistryMaxSize <= 0 {
 		problems = append(problems, "events.resync and the lua limits must be positive")
+	}
+	if c.Lua.Workers < 1 || c.Lua.Workers > 64 {
+		problems = append(problems, "lua.workers must be from 1 to 64")
+	}
+	// Below, transformations with large values fail.
+	if c.Lua.MemoryLimitMiB < 16 || c.Lua.MemoryLimitMiB > 2048 {
+		problems = append(problems, "lua.memoryLimitMiB must be from 16 to 2048")
 	}
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")

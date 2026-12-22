@@ -58,6 +58,7 @@ import (
 )
 
 func main() {
+	luasandbox.ServeWorker()
 	path := flag.String("config", os.Getenv("DATALINK_CONFIG"), "path of the configuration file")
 	debug := flag.Bool("debug", false, "log at debug level")
 	flag.Parse()
@@ -165,6 +166,8 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		}
 		defer stopMetrics()
 	}
+	workers := luasandbox.NewWorkers(cfg.Lua.Workers, int64(cfg.Lua.MemoryLimitMiB)<<20, log)
+	defer workers.Close() // after the plans stop
 	defer supervisor.StopAll()
 
 	options := plan.Options{
@@ -175,6 +178,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 			Timeout:         cfg.Lua.Timeout,
 			CallStackSize:   cfg.Lua.CallStackSize,
 			RegistryMaxSize: cfg.Lua.RegistryMaxSize,
+			Workers:         workers,
 		},
 		CAN:    cfg.Devices.CAN,
 		BACnet: cfg.Devices.BACnet,
