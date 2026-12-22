@@ -275,6 +275,8 @@ lua:
   timeout: 100ms
   callStackSize: 256
   registryMaxSize: 65536
+  workers: 4          # processes; the CPUs, at most 4, if not set
+  memoryLimitMiB: 128 # of each worker, on top of what an idle one takes
 
 admin:
   listen: :8081     # "" turns the listener off, the probes included
@@ -1018,14 +1020,50 @@ The sandbox:
   `registryMaxSize`.
 * A transformation longer than 64 KiB is an error of the mapping, since
   gopher-lua's parser and compiler recurse once per nesting level.
-* If an evaluation still has not returned after twice `lua.timeout`, the
-  runner stops waiting for it. The plan is failing, and its next evaluation
-  fails until the earlier one has returned, so a plan holds at most one such
-  goroutine. Stopping a plan and shutting down never wait for Lua.
+* An evaluation that has not returned after twice `lua.timeout` is inside a
+  Go function that the time limit can not interrupt. Its worker process is
+  ended, as is that of a plan that stops.
 
-gopher-lua has no limit on the memory of tables and strings that a script
-allocates. A loop of `s = s .. s` or `table.concat` over many large strings
-reaches gigabytes within the timeout. See [Open Questions](#open-questions).
+gopher-lua can not limit the memory of the tables and strings a script
+allocates, and a loop of `s = s .. s` reaches gigabytes within the timeout.
+Counting them would need a copy of its VM, where one missed allocation still
+ends DataLink. So the evaluations run in worker processes:
+
+* A worker is DataLink's own binary, started as `datalink lua-worker`. It
+  gets no environment, so no credentials from there, and talks to DataLink
+  over its stdin and stdout. The messages are binary, since JSON has no NaN
+  and no strings that are not UTF-8, which devices deliver.
+* On Linux, `RLIMIT_DATA` bounds the memory a worker maps to
+  `lua.memoryLimitMiB` more than it has at its start. Go maps some 80 MiB
+  then and uses about 10 of its own, so an absolute limit would say little.
+  A worker that reaches the limit ends. The mapping is `failing` with an
+  error that names the limit, and the next evaluation gets a new worker,
+  which starts in about 3 ms. Other systems have no such limit; DataLink
+  warns at the start.
+* The conversion of the sources to Lua is in the worker too: 1 MiB of empty
+  JSON arrays takes some 600 MiB as tables. DataLink itself still holds the
+  value it read. A result longer than 4 MiB is an error, since DataLink
+  holds it.
+* Up to `lua.workers` evaluations run at a time, and the others wait. The
+  wait does not count towards `lua.timeout`. Workers start when needed, and
+  the last used is taken first, so a light load keeps one.
+* If a used worker ends, the evaluation runs once more in a new one: what
+  earlier evaluations left there, or the death of an idle worker, does not
+  fail a mapping. Evaluations have no side effects.
+* The container needs DataLink's own memory plus `lua.workers` times
+  `lua.memoryLimitMiB` and about 30 MiB, or the kernel can end processes
+  before the limit does. Workers ask to be the first (`oom_score_adj`), but
+  Kubernetes ends all processes of a container with cgroup v2.
+* DataLink's metrics of its process do not include the workers.
+
+The time per evaluation in a Linux container with 4 CPUs (Apple M-series,
+`BenchmarkRun`):
+
+| | In DataLink's process, as before | In a worker |
+|---|---|---|
+| A small script | 27 µs | 57 µs |
+| The same with a string of 1 MiB as a source | 26 µs | 859 µs |
+| A small script, 4 at a time | 38,000/s | 30,000/s |
 
 The runner calls `aimc_main(sources)` with a table keyed by `SourceId` and
 expects a table keyed by `SinkId`, whose values are numbers, booleans or
@@ -1612,10 +1650,10 @@ configured OIDC issuer, with the roles in a configurable claim. Dry runs,
 reads and browsing reach devices with the bound credentials, so they need
 the `device` role, not just `viewer`. They go through the same allowlist and
 credential bindings as the plans: a dry run can not reach anything a stored
-AIMC could not. A dry run runs the caller's Lua, whose memory the sandbox
-does not bound (see [Transformations](#transformations)), so the role is
-for those who may write AIMC submodels, and dry runs run one
-transformation at a time.
+AIMC could not. A dry run runs the caller's Lua, with the limits of
+[Transformations](#transformations), so the role is for those who may write
+AIMC submodels. Dry runs run one transformation at a time, which leaves
+workers for the plans.
 
 The API listens on `admin.listen` (`:8081`) and serves its OpenAPI
 description at `GET /openapi.yaml`. The probes and the description need no
@@ -1863,7 +1901,7 @@ DataLink is a service, not a library. All packages are `internal`:
 | `internal/aasutil` | children, semantic IDs and reference targets of submodel elements |
 | `internal/runtime` | supervisor, runners, last source values |
 | `internal/endpoint` | the pool, poll scheduler, circuit breakers, decoding |
-| `internal/luasandbox` | compiling and running `aimc_main` |
+| `internal/luasandbox` | compiling and running `aimc_main`, the worker processes |
 | `internal/writer` | writes to the AAS with coalescing and rate limits |
 | `internal/events` | event sources |
 | `internal/reconfig` | discovery, resync and events applied to the supervisor, deduplication |
@@ -1928,7 +1966,9 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   Studio writes is what DataLink is tested with.
 * The Lua sandbox is tested with the scripts Studio's block editor generates,
   and with scripts that try to escape it (file access, `load`, endless loops,
-  deep recursion, huge tables).
+  deep recursion, huge tables). An integration test runs scripts that
+  allocate without end in a container with 256 MiB, where another mapping
+  must keep delivering.
 * Runners, the scheduler and the writer are tested with fake endpoints and a
   fake clock. In the spike they use fake endpoints and short real delays,
   set for the tests, and wait for events rather than sleeping. Where a test
@@ -2034,11 +2074,6 @@ content.
 
 * Should DataLink also write its status to the AAS, such as a status
   submodel per AIMC? (from #1)
-* gopher-lua can not limit the memory a script allocates, and a library
-  function that the time limit can not interrupt keeps one goroutine busy
-  until it returns. Is this enough, given that only those who can write AIMC
-  submodels or have the admin API's `device` role can supply Lua? The alternative is running Lua in a separate
-  process with memory and CPU limits, at the cost of latency per evaluation.
 * Sinks other than `Property`: which kinds are needed first?
 * AAS sources are polled. Should they follow the event source instead, which
   would make AAS-to-AAS mappings react immediately but needs a read per event?

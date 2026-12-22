@@ -293,6 +293,8 @@ func TestInvalidValues(t *testing.T) {
 		"origin with a path":          "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"http://h/api\", username: { env: U }, password: { env: P } }\n",
 		"key and password":            "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, origin: \"snmp://h\", key: { env: K }, password: { env: P } }\n",
 		"binding without origin":      "aas:\n  submodelRepository: http://x\ncredentials:\n  - { aid: a, interface: i, scheme: s, username: { env: U }, password: { env: P } }\n",
+		"no lua workers":              "aas:\n  submodelRepository: http://x\nlua:\n  workers: 0\n",
+		"lua memory too low":          "aas:\n  submodelRepository: http://x\nlua:\n  memoryLimitMiB: 8\n",
 		"unknown event source":        "aas:\n  submodelRepository: http://x\nevents:\n  source: nats\n",
 		"amqp without broker":         "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    address: /queues/q\n",
 		"amqp without address":        "aas:\n  submodelRepository: http://x\nevents:\n  source: amqp\n  amqp:\n    broker: amqp://b\n",

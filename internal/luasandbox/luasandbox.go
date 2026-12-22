@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // Package luasandbox runs the transformation of a mapping, aimc_main, in a
-// sandboxed gopher-lua (Lua 5.1) state with a time limit.
+// sandboxed gopher-lua (Lua 5.1) state with a time limit, in worker processes
+// with a memory limit.
 package luasandbox
 
 import (
@@ -23,15 +24,16 @@ type Limits struct {
 	Timeout         time.Duration
 	CallStackSize   int
 	RegistryMaxSize int
+	// Workers evaluate the transformations. Without them, for tests, they run
+	// in this process and nothing bounds their memory.
+	Workers *Workers
 }
 
 // The time limit is checked between Lua instructions, not inside the Go
 // functions of the string library. maxRep bounds what string.rep and
 // string.gsub create in one call; maxMatchSteps bounds the work of one call
 // of a pattern function.
-//
-// shortcut: memory is not bounded in-process (a loop of s = s .. s still
-// grows), until transformations run in a separate process with limits.
+// They do not bound the memory; Workers do.
 const (
 	maxRep        = 1 << 20
 	maxMatchSteps = 10_000_000 // about 50 ms
@@ -52,12 +54,9 @@ var removed = []string{
 
 // Script is a compiled transformation.
 type Script struct {
+	source string
 	proto  *lua.FunctionProto
 	limits Limits
-	// busy holds a token while an evaluation runs, so that one which overran
-	// its time limit inside a Go function blocks the next.
-	busy chan struct{}
-	eval func(context.Context, map[string]any) (map[string]any, error) // run, replaced in tests
 }
 
 // Compile parses and compiles the Lua source once.
@@ -73,43 +72,19 @@ func Compile(source string, limits Limits) (*Script, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lua: %w", err)
 	}
-	s := &Script{proto: proto, limits: limits, busy: make(chan struct{}, 1)}
-	s.eval = s.run
-	return s, nil
-}
-
-type result struct {
-	values map[string]any
-	err    error
+	return &Script{source: source, proto: proto, limits: limits}, nil
 }
 
 // Run calls aimc_main with the sources, keyed by SourceId, in a fresh state
 // and gives its result, keyed by SinkId. Sources are float64, bool, string,
-// []any and map[string]any; results are float64, bool and string. Run returns
-// at the latest twice the time limit after it was called, even if the
-// evaluation does not end; the next Run then fails until it has.
+// []any and map[string]any; results are float64, bool and string. An
+// evaluation that does not end within twice the time limit is ended with its
+// worker. The wait for a free worker does not count.
 func (s *Script) Run(ctx context.Context, sources map[string]any) (map[string]any, error) {
-	select {
-	case s.busy <- struct{}{}:
-	default:
-		return nil, errors.New("lua: an earlier evaluation is still running past the time limit")
+	if s.limits.Workers == nil {
+		return s.run(ctx, sources)
 	}
-	done := make(chan result, 1)
-	go func() {
-		values, err := s.eval(ctx, sources)
-		<-s.busy
-		done <- result{values, err}
-	}()
-	timer := time.NewTimer(2 * s.limits.Timeout)
-	defer timer.Stop()
-	select {
-	case r := <-done:
-		return r.values, r.err
-	case <-ctx.Done():
-		return nil, fmt.Errorf("lua: %w", ctx.Err())
-	case <-timer.C:
-		return nil, fmt.Errorf("lua: a library function ran past the time limit of %s", s.limits.Timeout)
-	}
+	return s.limits.Workers.run(ctx, s.source, s.limits, sources)
 }
 
 func (s *Script) run(ctx context.Context, sources map[string]any) (map[string]any, error) {
