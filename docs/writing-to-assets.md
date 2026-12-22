@@ -200,8 +200,8 @@ another reads B and writes A. The rules:
   definitions, and each mapping links each of its sources to each of its
   sinks, whatever the transformation does with them. A Modbus register or
   coil and an OPC UA node are one node by their address on the device,
-  an HTTP property by its URL and an MQTT property by its broker and
-  topic, also when two property definitions read and write them, so a
+  an HTTP property by its URL and an MQTT property by its broker (with
+  or without TLS, on the default ports) and topic, also when two property definitions read and write them, so a
   mapping that reads and writes the same register, URL or topic is a
   cycle. A write to an AAS element also reaches the collections and
   lists above it, which a source may read whole. All plans of an AIMC are compiled together and run on

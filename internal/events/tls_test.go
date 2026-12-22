@@ -6,31 +6,28 @@ package events
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
 	"log/slog"
-	"math/big"
-	"net"
 	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/eclipse/paho.golang/autopaho"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
 )
 
 // TestClientCertificateEachConnection: every broker client asks for the
 // client certificate again at each connection, so a renewed certificate is
 // shown after the next reconnect without a restart.
 func TestClientCertificateEachConnection(t *testing.T) {
-	server := selfSigned(t)
+	server := mqtttest.SelfSigned(t)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Leaf)
-	client := selfSigned(t)
+	client := mqtttest.SelfSigned(t)
 	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
 	t.Cleanup(func() { reconnectBackoff = old })
@@ -85,24 +82,4 @@ func TestClientCertificateEachConnection(t *testing.T) {
 			}
 		})
 	}
-}
-
-func selfSigned(t *testing.T) tls.Certificate {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, IsCA: true, BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }

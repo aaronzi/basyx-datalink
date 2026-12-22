@@ -366,8 +366,8 @@ func TestFindings(t *testing.T) {
 			form["value"] = append(form["value"].([]any), map[string]any{"idShort": "htv_headers", "modelType": "SubmodelElementCollection",
 				"value": []any{map[string]any{"idShort": "Accept", "modelType": "Property", "valueType": "xs:string", "value": "text/csv"}}})
 		}, "htv_headers"},
-		{"MQTT over TLS", 0, func(env map[string]any) {
-			set(endpoint(env, "InterfaceMQTT"), "base", "mqtts://broker.local:8883")
+		{"MQTT over WebSocket", 0, func(env map[string]any) {
+			set(endpoint(env, "InterfaceMQTT"), "base", "wss://broker.local/mqtt")
 		}, "not supported yet"},
 		{"form security with an undefined scheme", 1, func(env map[string]any) {
 			formSecurity(env, "bearer_sc")

@@ -93,6 +93,13 @@ type Config struct {
 	Devices struct {
 		CAN    []aid.CANRoute    `yaml:"can"`
 		BACnet map[string]string `yaml:"bacnet"`
+		// MQTT is for brokers whose AID base is mqtts://.
+		MQTT struct {
+			CA string `yaml:"ca"` // PEM file of the CAs to trust instead of the system's
+			// Certificates are DataLink's client certificates, each sent
+			// only to the broker of its origin, if that asks for one (mTLS).
+			Certificates []ClientCertificate `yaml:"certificates"`
+		} `yaml:"mqtt"`
 		Writes struct {
 			MaxPerSecond float64           `yaml:"maxPerSecond"` // per device endpoint
 			Allow        []plan.WriteAllow `yaml:"allow"`
@@ -433,6 +440,17 @@ func (c *Config) check() error {
 	if err := aid.CheckCANRoutes(c.Devices.CAN); err != nil {
 		problems = append(problems, err.Error())
 	}
+	origins := map[string]bool{}
+	for i, m := range c.Devices.MQTT.Certificates {
+		o := secrets.Origin(m.Origin)
+		if secrets.CheckOrigin(m.Origin) != nil || !strings.HasPrefix(o, "mqtts://") || m.Certificate == "" || m.Key == "" {
+			problems = append(problems, fmt.Sprintf("devices.mqtt.certificates[%d] needs origin (mqtts://host[:port]), certificate and key", i))
+		}
+		if origins[o] {
+			problems = append(problems, fmt.Sprintf("devices.mqtt.certificates[%d]: %s has a certificate already", i, o))
+		}
+		origins[o] = true
+	}
 	for i, a := range c.Devices.Writes.Allow {
 		if a.AID == "" || a.Interface == "" || a.Origin == "" || len(a.From) == 0 {
 			problems = append(problems, fmt.Sprintf("devices.writes.allow[%d] needs aid, interface, origin and from", i))
@@ -615,6 +633,14 @@ func SecureURL(raw string) bool {
 func loopback(host string) bool {
 	ip, err := netip.ParseAddr(host)
 	return host == "localhost" || err == nil && ip.IsLoopback()
+}
+
+// ClientCertificate is a client certificate for one origin: PEM files of the
+// certificate with its chain and of its private key.
+type ClientCertificate struct {
+	Origin      string `yaml:"origin"`
+	Certificate string `yaml:"certificate"`
+	Key         string `yaml:"key"`
 }
 
 // pairProblems checks that a client certificate and its key are set

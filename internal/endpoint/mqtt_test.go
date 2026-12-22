@@ -181,10 +181,20 @@ func TestBrokerRestart(t *testing.T) {
 	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
 	t.Cleanup(func() { reconnectBackoff = old })
+	for _, scheme := range []string{"mqtt", "mqtts"} {
+		t.Run(scheme, func(t *testing.T) { restart(t, scheme) })
+	}
+}
+
+func restart(t *testing.T, scheme string) {
+	pool := localPool()
 	b := mqtttest.New(t, "")
+	if scheme == "mqtts" {
+		b, pool.MQTTSecurity.RootCAs = mqtttest.NewTLS(t, "", nil)
+	}
 	got := make(chan delivery, 64)
-	stop, err := localPool().Subscribe(t.Context(), plan.Source{Device: &aid.Property{
-		Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "pm200/power", Type: "number",
+	stop, err := pool.Subscribe(t.Context(), plan.Source{Device: &aid.Property{
+		Binding: aid.BindingMQTT, Base: scheme + "://" + b.Addr, Href: "pm200/power", Type: "number",
 	}}, func(v any, err error) { got <- delivery{v, err} })
 	if err != nil {
 		t.Fatal(err)
@@ -204,6 +214,25 @@ func TestBrokerRestart(t *testing.T) {
 		if d := receive(t, got); d.value == 1.5 {
 			break
 		}
+	}
+}
+
+// TestLoginInBaseStaysOut: an error does not show a login that an AID has
+// in its base.
+func TestLoginInBaseStaysOut(t *testing.T) {
+	for _, scheme := range []string{"mqtt", "mqtts"} {
+		pool := localPool()
+		got := make(chan delivery, 16)
+		stop, err := pool.Subscribe(t.Context(), plan.Source{Device: &aid.Property{
+			Binding: aid.BindingMQTT, Base: scheme + "://meter:hunter2@127.0.0.1:1", Href: "pm200/power", Type: "number",
+		}}, func(v any, err error) { got <- delivery{v, err} })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := receive(t, got); d.err == nil || strings.Contains(d.err.Error(), "hunter2") {
+			t.Errorf("%s: %v", scheme, d.err)
+		}
+		stop()
 	}
 }
 

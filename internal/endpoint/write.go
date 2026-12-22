@@ -700,14 +700,11 @@ func (p *Pool) publish(ctx context.Context, d *aid.Property, r *Request) Outcome
 	if _, _, _, err := p.credential(d, d.Base); err != nil {
 		return failed(err, false)
 	}
-	key := u.Host + "\x00"
-	if name := basicScheme(d); name != "" {
-		key += strings.Join([]string{d.AIDSubmodelID, d.Interface, name}, "\x00")
-	}
+	key := brokerKey(u, d)
 	p.mu.Lock()
 	pub := p.publishers[key]
 	if pub == nil {
-		b, err := p.connect(u.Host, func() (string, string, error) {
+		b, err := p.connect(u, func() (string, string, error) {
 			user, password, _, err := p.credential(d, d.Base)
 			return user, password, err
 		})

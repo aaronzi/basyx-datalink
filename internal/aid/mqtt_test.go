@@ -11,7 +11,9 @@ func TestMQTTBroker(t *testing.T) {
 		"mqtt://broker.local":      "broker.local:1883",
 		"tcp://broker.local:1884/": "broker.local:1884",
 		"MQTT://[::1]":             "[::1]:1883",
-		"mqtts://broker.local":     "", // TLS toward devices is not supported yet
+		"mqtts://broker.local":     "broker.local:8883",
+		"MQTTS://[::1]:1883":       "[::1]:1883",
+		"wss://broker.local/mqtt":  "",
 		"mqtt:///":                 "",
 	} {
 		u, err := MQTTBroker(base)
@@ -23,6 +25,23 @@ func TestMQTTBroker(t *testing.T) {
 		}
 		if err != nil || u.Host != want {
 			t.Errorf("%s: %v %v", base, u, err)
+		}
+	}
+}
+
+func TestMQTTTopicKeepsItsBroker(t *testing.T) {
+	for _, c := range []struct {
+		base, href string
+		ok         bool
+	}{
+		{"mqtts://broker.local", "mqtts://broker.local:8883/a/b", true},
+		{"tcp://broker.local", "mqtt://broker.local:1883/a/b", true},
+		{"mqtts://broker.local", "mqtt://broker.local:8883/a/b", false},
+		{"mqtt://broker.local:8883", "mqtts://broker.local/a/b", false},
+		{"mqtts://broker.local", "mqtts://other.local/a/b", false},
+	} {
+		if topic, err := MQTTTopic(c.base, c.href); (err == nil) != c.ok || c.ok && topic != "a/b" {
+			t.Errorf("%s under %s: %q, %v", c.href, c.base, topic, err)
 		}
 	}
 }

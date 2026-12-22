@@ -85,6 +85,8 @@ type Pool struct {
 	// OPCUASecurity is for OPC UA channels with a security policy. Set it
 	// before the pool is used.
 	OPCUASecurity OPCUASecurity
+	// MQTTSecurity is for mqtts brokers. Set it before the pool is used.
+	MQTTSecurity MQTTSecurity
 }
 
 // connections counts the connections to devices and brokers that the pool
@@ -326,7 +328,6 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	if err != nil {
 		return nil, err
 	}
-	host := u.Host
 	// A secret that can not be read yet fails the subscription, which the
 	// runner tries again.
 	if _, _, _, err := p.credential(d, d.Base); err != nil {
@@ -341,10 +342,7 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 
 	// One connection per broker and credential binding, whose secret it
 	// reads on reconnecting; nosec sources share one without a credential.
-	key := host + "\x00"
-	if name := basicScheme(d); name != "" {
-		key += strings.Join([]string{d.AIDSubmodelID, d.Interface, name}, "\x00")
-	}
+	key := brokerKey(u, d)
 	p.mu.Lock()
 	b, ok := p.brokers[key]
 	if !ok {
@@ -354,7 +352,7 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 			user, password, _, err := p.credential(d, d.Base)
 			return user, password, err
 		}
-		b, err = p.connect(host, credential)
+		b, err = p.connect(u, credential)
 		if err != nil {
 			p.mu.Unlock()
 			return nil, err
@@ -419,14 +417,26 @@ type broker struct {
 	retries map[string]*time.Timer // at most one pending retry per topic
 }
 
-func (p *Pool) connect(host string, credential func() (string, string, error)) (*broker, error) {
+// brokerKey names a connection: by TLS or not, broker and credential binding.
+func brokerKey(u *url.URL, d *aid.Property) string {
+	key := u.Host + "\x00"
+	if u.Scheme == "mqtts" {
+		key = "mqtts://" + key
+	}
+	if name := basicScheme(d); name != "" {
+		key += strings.Join([]string{d.AIDSubmodelID, d.Interface, name}, "\x00")
+	}
+	return key
+}
+
+func (p *Pool) connect(server *url.URL, credential func() (string, string, error)) (*broker, error) {
 	id := make([]byte, 6)
 	_, _ = rand.Read(id)
-	b := &broker{log: p.log.With("broker", host), retry: subscribeRetry,
+	b := &broker{log: p.log.With("broker", server.Host), retry: subscribeRetry,
 		blocked: map[string]error{}, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
-	server := &url.URL{Scheme: "mqtt", Host: host}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
-		ServerUrls:                    []*url.URL{server},
+		// Without a login in the base, since autopaho's errors have the URL.
+		ServerUrls:                    []*url.URL{{Scheme: server.Scheme, Host: server.Host}},
 		KeepAlive:                     10, // seconds, to notice a broker that vanished
 		CleanStartOnInitialConnection: true,
 		ReconnectBackoff:              reconnectBackoff,
@@ -447,7 +457,7 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 			return c, nil
 		},
 		AttemptConnection: func(ctx context.Context, _ autopaho.ClientConfig, u *url.URL) (net.Conn, error) {
-			conn, err := p.guard.DialContext(ctx, "tcp", u.Host)
+			conn, err := p.dialMQTT(ctx, u)
 			if err != nil {
 				return nil, err
 			}

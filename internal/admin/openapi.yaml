@@ -127,7 +127,8 @@ paths:
         as the plans do: OPC UA with the channel security of uav_channelsec
         and the login of uav_authentication, MQTT with the credential bound
         to its basic scheme. With a base, it connects without security and
-        credentials. For OPC UA, lists one level below the node, each node
+        credentials, but for mqtts with TLS and the client certificate
+        configured for the broker. For OPC UA, lists one level below the node, each node
         once, at most 1000 nodes. For MQTT, DataLink subscribes the topic
         filter, listens for 5 seconds and lists the topics it got messages on,
         retained ones included, at most 1000; topics that publish nothing
@@ -624,7 +625,8 @@ components:
           type: string
           description: >-
             The base of an AID interface without security: an opc.tcp URL,
-            or an mqtt or tcp URL (plain MQTT, port 1883 by default).
+            or an mqtt or tcp URL (plain MQTT, port 1883 by default) or an
+            mqtts URL (MQTT over TLS, port 8883 by default).
         node:
           type: string
           description: >-

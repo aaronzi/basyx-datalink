@@ -130,6 +130,9 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	if pool.OPCUASecurity, err = opcuaSecurity(cfg); err != nil {
 		return err
 	}
+	if pool.MQTTSecurity, err = mqttSecurity(cfg, log); err != nil {
+		return err
+	}
 	defer pool.Close() // after the runners stop
 	var replicas members.Set = members.Single("datalink")
 	if cfg.Replicas.Lease == "kubernetes" {
@@ -575,6 +578,24 @@ func certificates(setting, path string) (*x509.CertPool, error) {
 		return nil, fmt.Errorf("%s: %s has no PEM certificate", setting, path)
 	}
 	return pool, nil
+}
+
+// mqttSecurity reads the CAs and client certificates for mqtts devices.
+func mqttSecurity(cfg *config.Config, log *slog.Logger) (endpoint.MQTTSecurity, error) {
+	m := cfg.Devices.MQTT
+	roots, err := certificates("devices.mqtt.ca", m.CA)
+	if err != nil {
+		return endpoint.MQTTSecurity{}, err
+	}
+	s := endpoint.MQTTSecurity{RootCAs: roots, ClientCertificates: map[string]func(*tls.CertificateRequestInfo) (*tls.Certificate, error){}}
+	for i, c := range m.Certificates {
+		cert, err := clientCertificate(fmt.Sprintf("devices.mqtt.certificates[%d]", i), c.Certificate, c.Key, log)
+		if err != nil {
+			return endpoint.MQTTSecurity{}, err
+		}
+		s.ClientCertificates[secrets.Origin(c.Origin)] = cert
+	}
+	return s, nil
 }
 
 // opcuaSecurity reads DataLink's OPC UA application certificate, its key and

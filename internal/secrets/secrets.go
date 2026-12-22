@@ -132,7 +132,7 @@ func (s Store) find(aid, itf, scheme, base string) (Binding, error) {
 }
 
 // defaultPorts are left out of origins, so http://h and http://h:80 match.
-var defaultPorts = map[string]string{"http": "80", "https": "443", "mqtt": "1883", "tcp": "1883", "opc.tcp": "4840",
+var defaultPorts = map[string]string{"http": "80", "https": "443", "mqtt": "1883", "mqtts": "8883", "tcp": "1883", "opc.tcp": "4840",
 	"enip": "44818", "s7": "102", "modbus+tcp": "502", "modbus": "502", "snmp": "161", "bacnet": "47808"}
 
 // Origin gives scheme://host[:port] in lower case without a default port,
