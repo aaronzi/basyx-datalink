@@ -427,7 +427,7 @@ func (p *Pool) connect(host string, credential func() (string, string, error)) (
 	server := &url.URL{Scheme: "mqtt", Host: host}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{server},
-		KeepAlive:                     30,
+		KeepAlive:                     10, // seconds, to notice a broker that vanished
 		CleanStartOnInitialConnection: true,
 		ReconnectBackoff:              reconnectBackoff,
 		// Asks MQTT 5 brokers not to send packets DataLink would refuse anyway,

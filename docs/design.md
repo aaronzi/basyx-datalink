@@ -868,7 +868,8 @@ binding, address and credential, and counts the plans that use them:
 A connection is closed when its last plan stops. Reconnects use exponential
 backoff with jitter. An MQTT connection is tried again after one to five
 seconds, however long the broker was away, and an attempt times out after
-10 seconds. So DataLink reconnects within about 15 seconds after the broker
+10 seconds, which the addresses of a host name share. A ping every 10
+seconds notices a broker that vanished without closing the connection. So DataLink reconnects within about 15 seconds after the broker
 accepts connections again. Messages published until then are lost, unless
 the broker retains them. The polled reads of each HTTP origin and OPC UA
 endpoint go through a circuit breaker: after three reads in a row that did

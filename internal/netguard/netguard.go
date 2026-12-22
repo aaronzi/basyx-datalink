@@ -91,7 +91,8 @@ func (g *Guard) DialContext(ctx context.Context, network, address string) (net.C
 		if err != nil {
 			return nil, err
 		}
-		dialer := net.Dialer{Timeout: g.timeout}
+		// Addresses share the timeout, so that a dead one leaves time for the next.
+		dialer := net.Dialer{Timeout: g.timeout / time.Duration(max(1, len(addrs)))}
 		var last error
 		for _, a := range addrs {
 			conn, err := dialer.DialContext(ctx, network, netip.AddrPortFrom(a.Unmap(), uint16(port)).String())

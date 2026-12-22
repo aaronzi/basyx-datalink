@@ -70,7 +70,7 @@ func (m *MQTT) Run(ctx context.Context, deliver func(Event), lost func()) {
 	stopLoop := func() {}
 	cfg := autopaho.ClientConfig{
 		ServerUrls:                    []*url.URL{m.Broker},
-		KeepAlive:                     30,
+		KeepAlive:                     10, // seconds, to notice a broker that vanished
 		CleanStartOnInitialConnection: true,
 		ReconnectBackoff:              reconnectBackoff,
 		// Asks MQTT 5 brokers not to send larger packets, since paho reads a
