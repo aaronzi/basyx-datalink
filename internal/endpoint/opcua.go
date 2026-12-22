@@ -130,10 +130,11 @@ type OPCUASecurity struct {
 // login.
 func (p *Pool) opcuaSecurity(ctx context.Context, server *aid.OPCUA, host string, dialer opcua.Option) ([]opcua.Option, error) {
 	if server.Policy == "" {
+		// Let gopcua select the anonymous policy ID from CreateSession.
+		// AuthAnonymous here would send an empty ID, which some PLCs reject.
 		return []opcua.Option{
 			opcua.SecurityMode(ua.MessageSecurityModeNone),
 			opcua.SecurityPolicy(ua.SecurityPolicyURINone),
-			opcua.AuthAnonymous(),
 		}, nil
 	}
 	sec := p.OPCUASecurity
