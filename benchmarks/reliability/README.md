@@ -113,3 +113,65 @@ On Docker Desktop set `DATALINK_TEST_HOST_IP` to the IPv4 address of
 `host.docker.internal` as resolved inside the kind node. By default
 the test uses the Docker network gateway. The routine CI job selects
 only `TestFailover`.
+
+## One Property at 1,000 updates per second
+
+See the [ordered and Camel trials](results/hot/README.md).
+Use a fresh stack for each run. These commands use the [merged Go
+fixture](https://github.com/eclipse-basyx/basyx-datalink/tree/0c7509e9b6c396a5b7ff89d65ab33e7f60bfe1fd/benchmarks).
+The runner builds the mapper from the local checkout and verifies
+its running image ID in `running.txt`. It records the measured
+service's image ID there for the other controls too.
+
+```sh
+for mode in serial latest queued queued queued camel camel4096 camel camel4096 camel camel4096; do
+    benchmarks/reliability/run.sh hot "$mode" 10000 || echo "Inspect $mode summary"
+done
+```
+
+After a canary and idle sampling, the MQTT driver sends 60,000 unique
+256-byte values at 1 ms intervals over QoS 1. Latest and queued use the
+same limit. The queue holds 4,096 updates including active work. Camel
+uses the suite's AIMC and polling settings. The default `camel` run
+leaves [FanIn](https://github.com/AAU-AASPIRE/aas-camel-dmp/blob/67d26f89aecb49f4680a5a35fadd1af8502724a7/dmp.core/src/main/java/dk/aau/smartproductionlab/dmp/core/configuration/route/pipeline/FanIn.java#L76)
+at 1,024 pending evaluations. The `camel4096` run adds
+`-Ddmp.pendingEvaluations=4096` and keeps the 1 GiB heap and compact
+headers. Check `jvm.txt` for the running options. Camel counts waiting
+evaluations and merges an overflow into the newest waiting item.
+DataLink counts active work too and drops the incoming update on overflow.
+
+The serial control bypasses
+MQTT and sends one PATCH at a time through the same observer on a
+persistent connection. Its CPU and memory samples cover the repository.
+It reports dispatch lag including time blocked on the previous PATCH.
+
+The observer records repository completion times. The driver requires
+the PATCH method, exact path and value, including sequence number, timestamp and
+padding. It checks observer order, matches each success once, separates
+responses in the one-second grace period and reads the final value.
+The disposable observer records the HTTP method. The driver reads
+the raw path before the shared fixture normalizes whole-Property PUTs.
+Observer errors and DataLink failed and refused counter deltas are
+checked independently. An unsuccessful attempt fails the run even
+if a retry succeeds. A
+publish error, missing reference delivery, disconnect or excessive lag
+makes the result inconclusive under the input checks above. Keep these
+runs and repeat until there are three valid runs for each ordered and Camel setting.
+
+In `events.jsonl`, inputs contain dispatch and reference times indexed
+by sequence, with zero for a missing reference. Each response records
+the matched sequence (−1 for a mismatch), time and HTTP status. Times
+are Unix nanoseconds. The report reconstructs sent minus distinct
+successful writes at every second from these timestamps. It checks the
+peak at every dispatch and compares the first and last ten one-second
+samples. The final mean may increase by at most ten. Drain time runs
+from second 60 to the last required success and is zero if all arrived
+earlier. A missing value leaves it undefined.
+
+A pass requires all 60,000 in order by grace, the right final value
+and no duplicates, failed requests, foreign successes, replacements,
+overflows or restarts. DataLink gauges are sampled about twice a second.
+The oldest age is the maximum sampled age across the runner and writer.
+Counter changes exclude warm-up. CPU is in cores and working set in
+bytes during the scheduled minute. Latency percentiles use nearest
+rank from dispatch to first matching success, including drain.

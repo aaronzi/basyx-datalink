@@ -1,0 +1,24 @@
+datalink-1  | PROFILE n=5000 before eval=5.389702ms
+datalink-1  | PROFILE n=5000 reused=5000 wait=3.975µs getconn=10.023µs encode_send=7.224µs response=694.7µs idle=1.090841ms gt1ms=310 allocs=182 bytes=17837 gc=42
+datalink-1  | PROFILE n=10000 before eval=2.714457ms
+datalink-1  | PROFILE n=10000 reused=10000 wait=3.748µs getconn=9.571µs encode_send=7.15µs response=692.349µs idle=692.294µs gt1ms=445 allocs=182 bytes=17698 gc=83
+datalink-1  | PROFILE n=15000 before eval=2.760494ms
+datalink-1  | PROFILE n=15000 reused=15000 wait=3.885µs getconn=9.691µs encode_send=7.203µs response=705.077µs idle=545.632µs gt1ms=763 allocs=182 bytes=17655 gc=124
+datalink-1  | PROFILE n=20000 before eval=2.113112ms
+datalink-1  | PROFILE n=20000 reused=20000 wait=3.848µs getconn=9.354µs encode_send=7.194µs response=703.255µs idle=480.875µs gt1ms=963 allocs=182 bytes=17632 gc=167
+datalink-1  | PROFILE n=25000 before eval=1.910325ms
+datalink-1  | PROFILE n=25000 reused=25000 wait=3.834µs getconn=9.109µs encode_send=7.177µs response=702.588µs idle=441.665µs gt1ms=1184 allocs=182 bytes=17618 gc=207
+datalink-1  | PROFILE n=30000 before eval=1.600866ms
+datalink-1  | PROFILE n=30000 reused=30000 wait=3.779µs getconn=9.077µs encode_send=7.136µs response=701.797µs idle=415.771µs gt1ms=1307 allocs=182 bytes=17609 gc=249
+datalink-1  | PROFILE n=35000 before eval=1.754741ms
+datalink-1  | PROFILE n=35000 reused=35000 wait=3.785µs getconn=9.178µs encode_send=7.12µs response=709.115µs idle=389.242µs gt1ms=1727 allocs=182 bytes=17566 gc=290
+datalink-1  | PROFILE n=40000 before eval=1.611165ms
+datalink-1  | PROFILE n=40000 reused=40000 wait=3.715µs getconn=9.095µs encode_send=7.066µs response=708.548µs idle=375.619µs gt1ms=1930 allocs=182 bytes=17565 gc=326
+datalink-1  | PROFILE n=45000 before eval=1.675713ms
+datalink-1  | PROFILE n=45000 reused=45000 wait=3.69µs getconn=9.073µs encode_send=7.017µs response=711.999µs idle=361.089µs gt1ms=2193 allocs=182 bytes=17565 gc=363
+datalink-1  | PROFILE n=50000 before eval=2.008438ms
+datalink-1  | PROFILE n=50000 reused=50000 wait=3.991µs getconn=9.133µs encode_send=7.247µs response=733.211µs idle=330.772µs gt1ms=2924 allocs=182 bytes=17571 gc=406
+datalink-1  | PROFILE n=55000 before eval=4.124732ms
+datalink-1  | PROFILE n=55000 reused=55000 wait=4.239µs getconn=9.154µs encode_send=7.401µs response=748.392µs idle=308.019µs gt1ms=3849 allocs=182 bytes=17576 gc=448
+datalink-1  | PROFILE n=60000 before eval=3.981977ms
+datalink-1  | PROFILE n=60000 reused=60000 wait=4.175µs getconn=9.124µs encode_send=7.346µs response=743.46µs idle=306.947µs gt1ms=4146 allocs=182 bytes=17576 gc=484

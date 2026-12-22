@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+# SPDX-License-Identifier: MIT
+
+--- a/benchmarks/shared/main.go
++++ b/benchmarks/shared/main.go
+@@ -22,0 +23 @@
++	Method string
+@@ -60 +61 @@
+-		r.writes = append(r.writes, write{time.Now().UnixNano(), req.URL.Path, reading, response.status})
++		r.writes = append(r.writes, write{req.Method, time.Now().UnixNano(), req.URL.Path, reading, response.status})

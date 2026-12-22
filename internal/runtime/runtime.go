@@ -513,7 +513,7 @@ func (r *Runner) run(ctx context.Context) {
 			apply(u, values, stale, r.status.SourceValues)
 			reads[u.source] = u
 		}
-		r.latest = map[string]update{}
+		clear(r.latest)
 		r.mu.Unlock()
 		// owe keeps a change for the next batch.
 		owe := func() {
@@ -574,9 +574,12 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		// Sources without a value yet, or failing ones, are left out, so the
 		// other outputs of the mapping are still written.
-		fresh := maps.Clone(values)
-		for id := range stale {
-			delete(fresh, id)
+		fresh := values
+		if len(stale) != 0 {
+			fresh = maps.Clone(values)
+			for id := range stale {
+				delete(fresh, id)
+			}
 		}
 		var err error
 		span := trace.SpanFromContext(ctx)
@@ -644,7 +647,12 @@ func (r *Runner) run(ctx context.Context) {
 				apply(update{source: source, err: err}, values, stale, r.status.SourceValues)
 			}
 			r.queue[0] = queuedUpdate{}
-			r.queue = r.queue[1:]
+			if len(r.queue) == 1 {
+				// Reuse the slot when delivery keeps up with the source.
+				r.queue = r.queue[:0]
+			} else {
+				r.queue = r.queue[1:]
+			}
 			if len(r.queue) > 0 {
 				select {
 				case r.wake <- struct{}{}:
@@ -784,6 +792,19 @@ func (e *transformError) Unwrap() error { return e.error }
 // evaluate runs the mapping on the values of the sources that have a fresh
 // one and queues the results.
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
+	// Direct AAS pairs are independent. Pass each fresh value to its
+	// sink without first copying all pairs into an intermediate map.
+	if !r.plan.Writes() && r.plan.Script == nil {
+		var errs []error
+		for _, sink := range r.plan.Sinks {
+			if v, ok := values[sink.ID]; ok {
+				if err := r.sinks.Write(ctx, &r.plan, map[string]any{sink.ID: v}); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+		return errors.Join(errs...)
+	}
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
 		return &transformError{err}
@@ -791,22 +812,12 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	if r.plan.Writes() {
 		return r.sinks.Write(ctx, &r.plan, writes)
 	}
-	if r.plan.Script != nil {
-		// The writer refuses only values that do not fit their sink, which
-		// here are the transformation's results.
-		if err := r.sinks.Write(ctx, &r.plan, writes); err != nil {
-			return &transformError{err}
-		}
-		return nil
+	// The writer refuses only values that do not fit their sink, which
+	// here are the transformation's results.
+	if err := r.sinks.Write(ctx, &r.plan, writes); err != nil {
+		return &transformError{err}
 	}
-	// Without a transformation the pairs are independent.
-	var errs []error
-	for _, sink := range r.plan.Sinks {
-		if v, ok := writes[sink.ID]; ok {
-			errs = append(errs, r.sinks.Write(ctx, &r.plan, map[string]any{sink.ID: v}))
-		}
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // Evaluate runs the plan's mapping on the values of the sources and gives

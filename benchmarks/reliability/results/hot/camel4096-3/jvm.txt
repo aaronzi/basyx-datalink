@@ -1,0 +1,7 @@
+java
+-XX:+UseCompactObjectHeaders
+-Xmx1g
+-Ddmp.pendingEvaluations=4096
+-jar
+/usr/share/dmp.jar
+JAVA_OPTS=-Xmx1g -Ddmp.pendingEvaluations=4096
