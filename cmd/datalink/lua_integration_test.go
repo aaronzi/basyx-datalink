@@ -40,7 +40,7 @@ func TestLuaMemoryLimit(t *testing.T) {
 	runaways := []string{
 		`function aimc_main(s) local x = "aaaaaaaaaaaaaaaa" while true do x = x .. x end end`,
 		`function aimc_main(s) local t = {} t[67108863] = 1 return {} end`,
-		`function aimc_main(s) local t = {} while true do t[#t + 1] = {} end end`,
+		`function aimc_main(s) local t = {} while true do local u = {} u[10000] = 1 t[#t + 1] = u end end`,
 		`function aimc_main(s) local t, p = {}, string.rep("x", 2^20) while true do t[#t + 1] = table.concat({p}) .. #t end end`,
 	}
 	const values = "urn:datalink:test:lua:values"
@@ -90,7 +90,7 @@ func TestLuaMemoryLimit(t *testing.T) {
 		testcontainers.WithEnv(map[string]string{
 			"DATALINK_AAS_SUBMODELREPOSITORY": fmt.Sprintf("http://%s:5004", ip),
 			"DATALINK_POLLING_DEFAULT":        "200ms",
-			"DATALINK_LUA_TIMEOUT":            "1s", // so that the memory is the limit on slow machines too
+			"DATALINK_LUA_TIMEOUT":            "5s", // so that the memory is the limit on slow machines too
 			"DATALINK_LUA_WORKERS":            "2",
 			"DATALINK_LUA_MEMORYLIMITMIB":     "64",
 			"DATALINK_ADMIN_TOKEN_ENV":        "TOKEN",
