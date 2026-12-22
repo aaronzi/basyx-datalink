@@ -30,8 +30,9 @@ func runMQTT(t *testing.T, b *mqtttest.Broker, password string) (chan Event, *at
 // runWith runs m with the topic prefix basyx and short delays.
 func runWith(t *testing.T, m *MQTT) (chan Event, *atomic.Int32) {
 	t.Helper()
+	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
-	t.Cleanup(func() { reconnectBackoff = autopaho.DefaultExponentialBackoff() })
+	t.Cleanup(func() { reconnectBackoff = old })
 	got := make(chan Event, 16)
 	var lost atomic.Int32
 	m.TopicPrefix, m.Retry, m.Log = "basyx", 20*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -110,6 +111,43 @@ func TestMQTT(t *testing.T) {
 	b.Drop()
 	subscribed(t, b)
 	eventually(t, "no lost after the reconnection", func() bool { return lost.Load() == 2 })
+}
+
+// TestReconnectBackoff: the delay stays short however long the broker is
+// away, and varies, so that replicas do not reconnect at the same moment.
+func TestReconnectBackoff(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for attempt := 1; attempt <= 1000; attempt++ {
+		d := reconnectBackoff(attempt)
+		if d < time.Second || d > 5*time.Second {
+			t.Fatalf("attempt %d waits %s", attempt, d)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("every delay is the same")
+	}
+}
+
+// TestMQTTRestart: events arrive again after the broker was away.
+func TestMQTTRestart(t *testing.T) {
+	b := mqtttest.New(t, "")
+	got, lost := runMQTT(t, b, "")
+	subscribed(t, b)
+	b.Stop()
+	time.Sleep(200 * time.Millisecond) // several failed attempts
+	b.Restart(t)
+	subscribed(t, b)
+	eventually(t, "no lost after the restart", func() bool { return lost.Load() == 2 })
+	b.Publish("basyx/submodelrepository/submodel/updated", basyxRecord("a", "updated", "urn:sm"))
+	select {
+	case e := <-got:
+		if e.ID != "a" {
+			t.Fatalf("got %+v", e)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no event")
+	}
 }
 
 // TestMQTTRefused: a refused subscription is retried by one loop, also

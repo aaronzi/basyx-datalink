@@ -58,7 +58,8 @@ const (
 var subscribeRetry = 30 * time.Second
 
 // reconnectBackoff gives the delay before an MQTT connection is tried again.
-var reconnectBackoff = autopaho.DefaultExponentialBackoff()
+// It stays short, since messages published until then are lost.
+var reconnectBackoff = autopaho.NewExponentialBackoff(time.Second, 5*time.Second, 2*time.Second, 1.5)
 
 // Pool reads sources.
 type Pool struct {

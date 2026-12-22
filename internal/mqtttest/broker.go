@@ -25,6 +25,7 @@ type Broker struct {
 	Subscribed chan string // each subscribed topic, if there is room
 
 	mu             sync.Mutex
+	ln             net.Listener
 	beforeUnsuback func([]string)
 	refused        string
 	conn           net.Conn
@@ -79,8 +80,16 @@ func NewTLS(t testing.TB, refused string) (*Broker, *x509.CertPool) {
 }
 
 func serve(t testing.TB, ln net.Listener, refused string) *Broker {
-	t.Cleanup(func() { _ = ln.Close() })
 	b := &Broker{Addr: ln.Addr().String(), refused: refused, Subscribed: make(chan string, 16), subscribes: map[string]int{}, qos: map[string]byte{}}
+	b.accept(t, ln)
+	return b
+}
+
+func (b *Broker) accept(t testing.TB, ln net.Listener) {
+	t.Cleanup(func() { _ = ln.Close() })
+	b.mu.Lock()
+	b.ln = ln
+	b.mu.Unlock()
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -94,7 +103,24 @@ func serve(t testing.TB, ln net.Listener, refused string) *Broker {
 			go b.serve(conn)
 		}
 	}()
-	return b
+}
+
+// Stop closes the client's connection and refuses new ones until Restart.
+func (b *Broker) Stop() {
+	b.mu.Lock()
+	_ = b.ln.Close()
+	b.mu.Unlock()
+	b.Drop()
+}
+
+// Restart accepts connections at the same address again, without TLS.
+func (b *Broker) Restart(t testing.TB) {
+	t.Helper()
+	ln, err := net.Listen("tcp", b.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.accept(t, ln)
 }
 
 // BeforeUnsuback runs f before the broker acknowledges an unsubscribe.

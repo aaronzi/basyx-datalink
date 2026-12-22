@@ -21,7 +21,9 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 )
 
-var reconnectBackoff = autopaho.DefaultExponentialBackoff()
+// reconnectBackoff gives the delay before a connection is tried again. It
+// stays short, since changes take effect only once DataLink is connected.
+var reconnectBackoff = autopaho.NewExponentialBackoff(time.Second, 5*time.Second, 2*time.Second, 1.5)
 
 // maxPacket is far above an event, whose data is the submodel's ID, the IDs
 // of its assets and its semantic ID.
