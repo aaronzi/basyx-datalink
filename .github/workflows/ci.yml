@@ -52,8 +52,10 @@ jobs:
                 # Failover also uses the integration setup and write helpers.
                 cmd/datalink/integration_test.go|cmd/datalink/writes_integration_test.go) echo lint integration failover ;;
                 cmd/datalink/*_integration_test.go) echo lint integration ;;
-                # The command's TestMain and certificate helpers span build tags.
-                cmd/datalink/worker_test.go|cmd/datalink/main_test.go) echo test lint integration failover ;;
+                cmd/datalink/mqtt_security_test.go) echo test lint ;;
+                # Other command tests can define shared helpers or carry
+                # integration build tags regardless of their filename.
+                cmd/*_test.go) echo test lint integration failover ;;
                 *_test.go) echo test lint ;;
                 benchmarks/*.go|examples/*.go) echo test lint govulncheck ;;
                 *.go|.github/workflows/ci.yml) echo "$all"; return ;;
