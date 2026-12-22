@@ -57,7 +57,10 @@ jobs:
                 # integration build tags regardless of their filename.
                 cmd/*_test.go) echo test lint integration failover ;;
                 *_test.go) echo test lint ;;
-                benchmarks/*.go|examples/*.go) echo test lint govulncheck ;;
+                # These helpers are outside the binary and the failover scenario.
+                internal/iolinksim/*.go|internal/modbussim/*.go|internal/opcuasim/*.go|internal/snmpsim/*.go|internal/mqtttest/*.go)
+                  echo test lint govulncheck integration ;;
+                internal/telemetrytest/*.go|benchmarks/*.go|examples/*.go) echo test lint govulncheck ;;
                 *.go|.github/workflows/ci.yml) echo "$all"; return ;;
                 *.md|docs/*|benchmarks/*|examples/*|LICENSE|LICENSES/*|REUSE.toml|.gitignore|.github/*) ;;
                 # Includes go.mod, go.sum, embedded files and new inputs.
