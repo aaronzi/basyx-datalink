@@ -229,20 +229,42 @@ func (r *Registries) Get(ctx context.Context, id string, blobs bool) (types.ISub
 
 // Value reads the value of an element at the submodel's endpoint.
 func (r *Registries) Value(ctx context.Context, id, path string) (types.JsonValue, error) {
+	value, _, err := r.ValueAt(ctx, id, path)
+	return value, err
+}
+
+// ValueAt also returns the endpoint selected for this GET. Discovery can
+// change it again before the response arrives.
+func (r *Registries) ValueAt(ctx context.Context, id, path string) (types.JsonValue, string, error) {
 	server, err := r.checked(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, server.BaseURL, err
 	}
-	return submodel.GetSubmodelElementByPathValueOnly(ctx, server, path, nil)
+	value, err := submodel.GetSubmodelElementByPathValueOnly(ctx, server, path, nil)
+	return value, server.BaseURL, err
 }
 
 // Patch writes the value of an element at the submodel's endpoint.
 func (r *Registries) Patch(ctx context.Context, id, path string, element types.ISubmodelElement) error {
+	_, err := r.PatchAt(ctx, id, path, element)
+	return err
+}
+
+// PatchAt also returns the endpoint selected for this PATCH.
+func (r *Registries) PatchAt(ctx context.Context, id, path string, element types.ISubmodelElement) (string, error) {
 	server, err := r.checked(ctx, id)
 	if err != nil {
-		return err
+		return server.BaseURL, err
 	}
-	return submodel.PatchSubmodelElementByPathValueOnly(ctx, server, path, element)
+	return server.BaseURL, submodel.PatchSubmodelElementByPathValueOnly(ctx, server, path, element)
+}
+
+// Endpoint gives the full currently known submodel endpoint, or an empty
+// string if unresolved. Two endpoints may have the same origin.
+func (r *Registries) Endpoint(id string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.endpoints[id].href
 }
 
 // Where gives the origin of the submodel's endpoint, or the submodel
@@ -288,7 +310,7 @@ func (r *Registries) checked(ctx context.Context, id string) (client.Server, err
 	}
 	metadata, err := submodel.GetSubmodelMetadata(ctx, server)
 	if err != nil {
-		return client.Server{}, err
+		return server, err
 	}
 	return server, r.verify(id, server.BaseURL, metadata.ID())
 }

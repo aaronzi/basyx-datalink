@@ -95,9 +95,15 @@ hour, smoke tests, outages and replica handoff.
 The separate kind test extends the existing integration fixture with
 20 changing AAS inputs at two rounds per second before and during a
 stop or freeze. It uses that fixture's BaSyx Go 1.1.6 and PostgreSQL 18.
-A proxy counts attempts and repeated 2xx responses by path and value. The
-test also checks final values, the device command history and the
-existing 20-second stop and 45-second freeze bounds. Use a disposable
+Ten odd-numbered mappings have ordered queues of eight. The other ten
+use latest delivery. The proxy strips a pod name from the repository URL
+and logs completion time in Unix nanoseconds, phase, pod, method, path,
+status and value. It counts consecutive identical successful PATCHes per
+path. A failed attempt followed by success is a retry. A change back to
+an earlier value is legitimate. Steady delivery must make no target GETs.
+The test checks all outputs after scale-down, scale-up, a freeze, the
+old owner's return and a rolling update. It verifies all device commands
+in order and the 20-second stop and 45-second freeze bounds. Use a disposable
 kind cluster with the mapper image loaded. Keep the verbose test log.
 
 ```sh
@@ -105,13 +111,14 @@ kind create cluster --name dl-load
 docker build -t datalink:load .
 kind load docker-image datalink:load --name dl-load
 DATALINK_IMAGE=datalink:load go test -tags integration,kubernetes \
-  -run '^TestLoadedHandoff$' -count=3 -timeout=18m -v ./cmd/datalink
+  -run '^TestLoadedHandoff$' -count=5 -timeout=28m -v ./cmd/datalink
 kind delete cluster --name dl-load
 ```
 
 On Docker Desktop set `DATALINK_TEST_HOST_IP` to the IPv4 address of
 `host.docker.internal` as resolved inside the kind node. By default
-the test uses the Docker network gateway. The routine CI job selects
+the test uses the Docker network gateway. See [measured handoffs and ordered trials](results/handoff/README.md).
+The routine CI job selects
 only `TestFailover`.
 
 ## One Property at 1,000 updates per second

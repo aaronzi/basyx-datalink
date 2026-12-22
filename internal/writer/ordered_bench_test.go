@@ -22,7 +22,7 @@ func BenchmarkOrderedWrite(b *testing.B) {
 		b.Skip("tracing enabled by earlier tests, run with -run '^$'")
 	}
 	w := newWriter(nil)
-	w.patch = func(context.Context, plan.Sink, types.IProperty) error { return nil }
+	w.patch = func(context.Context, plan.Sink, types.IProperty) (string, error) { return "", nil }
 	p := &plan.Plan{ID: "test", Fingerprint: "test", QueueCapacity: 4096, Sinks: []plan.Sink{{ID: "out", Path: "Output", Submodel: "urn:test", ValueType: types.DataTypeDefXSDString}}}
 	values := [2]map[string]any{{"out": "a"}, {"out": "b"}}
 	ctx, cancel := context.WithCancel(b.Context())

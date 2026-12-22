@@ -1517,6 +1517,22 @@ spreads the plans over them:
   crashed pods.
 * The pod's service account needs the verbs list, create, patch and delete
   on `leases` of `coordination.k8s.io` in its namespace.
+* With Kubernetes leases the first evaluated value for each AAS sink
+  is compared with a fresh GET of the target Property's `$value`. A match
+  seeds unchanged-value suppression without counting a PATCH. The reads
+  for one evaluation share a two-second deadline. Missing, denied, failed
+  or late reads fall back to normal delivery. Further evaluations need
+  no extra GET until the plan restarts. Sinks sharing a target within a
+  plan use normal delivery because either could invalidate the other's
+  read. With registries, suppression requires the same resolved endpoint.
+  Device commands keep their own
+  initialization rules. There is no extra read in single-instance mode.
+* A resumed pod disregards its own expired lease even before the next
+  sync. A read and a PATCH are separate requests. An obsolete repository
+  response, overlapping owners, concurrent external writers or the loss
+  of a response after a successful PATCH can still cause missed or repeated
+  writes. This check assumes a fresh repository view and does not provide
+  exactly-once execution.
 * Each replica lists all AIMCs and follows all events, but compiles and
   runs only the AIMCs it owns, and drops events for the others. When the
   replicas change, it stops the AIMCs it no longer owns at once, even

@@ -146,7 +146,10 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		replicas = lease
 	}
 	w := writer.New(aas, cfg.AAS.Writes.MaxPerSecond, log)
-	w.Owns = owned(replicas)
+	if cfg.Replicas.Lease == "kubernetes" {
+		w.Owns = owned(replicas)
+		w.CheckInitial = true
+	}
 	go w.Run(ctx)
 	supervisor := runtime.NewSupervisor(pool, w, log)
 	devices := writer.NewDevices(pool, cfg.Devices.Writes.MaxPerSecond, log)

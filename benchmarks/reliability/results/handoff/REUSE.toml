@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+# SPDX-License-Identifier: MIT
+
+version = 1
+
+[[annotations]]
+path = ["**/*.gz", "**/*.json", "**/*.jsonl", "**/*.txt", "**/*.csv"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
+SPDX-License-Identifier = "MIT"

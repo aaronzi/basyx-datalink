@@ -1,0 +1,16 @@
+98497afa6dd1630a4dbb74ae3d625249d301079f
+0c7509e9b6c396a5b7ff89d65ab33e7f60bfe1fd 67d26f89aecb49f4680a5a35fadd1af8502724a7 hot queued 10000
+aarch64 14 25158971392 29.10.1
+Docker Compose version v5.8.1
+dlrel-dl-reliability-dhzziysm-nodered
+dlbench-generator:67d26f8
+eclipse-mosquitto:2@sha256:a908c65cc8e67ec9d292ef27c2c0360dbaaee7eb1b935cdd194e67697f15dea1
+postgres:18@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+dlrel-dl-reliability-dhzziysm:driver
+eclipsebasyx/aasenvironment-go:1.1.7@sha256:808ef7ee2611faa1bec7d5c1de3a01f46eff711e65f36e1370f1562dab2385d9
+dlbench-driver:67d26f8
+dlrel-dl-reliability-dhzziysm-aas-env
+eclipsebasyx/basyxconfigurationservice-go:1.1.7@sha256:24a4274f9d0be8599099fca4308c1736d2360800a9458cd76719228fe15142a3
+dlbench-camel:67d26f8
+dlrel-dl-reliability-dhzziysm:mapper
+sha256:cd7f4a1500dc0e8ab9824b1a619b16887a01883d5c5c9a6af6808a6f7eedb622

@@ -68,7 +68,13 @@ func (r *recorder) got() []string {
 
 func newWriter(r *recorder) *Writer {
 	w := New(aasclient.Repository{}, 1000, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	w.patch = r.patch
+	w.patch = func(ctx context.Context, s plan.Sink, p types.IProperty) (string, error) {
+		var url string
+		if w.endpoint != nil {
+			url = w.endpoint(s.Submodel)
+		}
+		return url, r.patch(ctx, s, p)
+	}
 	w.backoff = 10 * time.Millisecond
 	w.recheck = 10 * time.Millisecond
 	return w

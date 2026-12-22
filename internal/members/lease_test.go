@@ -547,3 +547,16 @@ func TestLeaseNames(t *testing.T) {
 		t.Errorf("both %s", a.leaseName())
 	}
 }
+
+func TestLeaseResumedBeforeSync(t *testing.T) {
+	lt := newLeaseTest(t)
+	a, b := lt.replica("a"), lt.replica("b")
+	lt.joined(a, b)
+	lt.at(30*time.Second, b)
+	live(t, a, "b")
+	lt.at(35*time.Second, b, a)
+	live(t, a, "b")
+	if !changed(a) {
+		t.Fatal("missing change after the first sync")
+	}
+}

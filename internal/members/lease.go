@@ -111,7 +111,13 @@ func (l *Lease) Self() string { return l.Name }
 func (l *Lease) Live() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.Clone(l.live)
+	live := slices.Clone(l.live)
+	// A paused process may resume its writers before its sync goroutine.
+	// Its previous membership cannot authorize writes after lease expiry.
+	if !l.renewed.IsZero() && l.now().Sub(l.renewed) >= leaseFor {
+		return slices.DeleteFunc(live, func(name string) bool { return name == l.Name })
+	}
+	return live
 }
 
 // Changed receives a value when Live changes.

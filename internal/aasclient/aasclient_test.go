@@ -142,6 +142,9 @@ func TestRegistries(t *testing.T) {
 
 	// Each submodel at the first usable endpoint of its descriptors.
 	for id, want := range map[string]string{aimc: "/sm/aimc", aid: "/sm/aid", aimc10: "/sm/aimc-1-0", "urn:x:twice": "/sm/twice"} {
+		if got := r.Endpoint(id); got != srv.URL+want {
+			t.Errorf("resolved %s to %q, want %s", id, got, srv.URL+want)
+		}
 		if _, err := r.Value(ctx, id, "a.b"); err != nil {
 			t.Errorf("%s: %v", id, err)
 		}

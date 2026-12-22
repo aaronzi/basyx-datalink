@@ -797,6 +797,9 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	// Direct AAS pairs are independent. Pass each fresh value to its
 	// sink without first copying all pairs into an intermediate map.
 	if !r.plan.Writes() && r.plan.Script == nil {
+		if len(values) > 1 {
+			ctx = writer.WithInitialDeadline(ctx)
+		}
 		var errs []error
 		for _, sink := range r.plan.Sinks {
 			if v, ok := values[sink.ID]; ok {
