@@ -14,8 +14,62 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Select CI jobs
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.select.outputs.jobs }}
+    steps:
+      # Compare the PR merge commit with its base, or the whole push with
+      # the previous tip. A sparse checkout avoids downloading result files.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          sparse-checkout: .github
+
+      - id: select
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          all="test integration failover lint govulncheck image"
+          paths="$RUNNER_TEMP/changed-paths"
+          # Include both names of a rename. Run everything on tags, a new
+          # branch or a force push whose previous tip is no longer available.
+          if [[ "$GITHUB_REF_TYPE" == tag || "$BASE" =~ ^0+$ ]] ||
+             ! git diff --no-renames --name-only -z "$BASE" "$GITHUB_SHA" > "$paths"; then
+            echo "jobs=$all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          select_jobs() {
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                .golangci.*) echo lint ;;
+                Dockerfile|.dockerignore) echo image failover ;;
+                testdata/*) echo test integration failover ;;
+                cmd/datalink/failover_integration_test.go) echo lint failover ;;
+                # Failover also uses the integration setup and write helpers.
+                cmd/datalink/integration_test.go|cmd/datalink/writes_integration_test.go) echo lint integration failover ;;
+                cmd/datalink/*_integration_test.go) echo lint integration ;;
+                # The command's TestMain and certificate helpers span build tags.
+                cmd/datalink/worker_test.go|cmd/datalink/main_test.go) echo test lint integration failover ;;
+                *_test.go) echo test lint ;;
+                benchmarks/*.go|examples/*.go) echo test lint govulncheck ;;
+                *.go|.github/workflows/ci.yml) echo "$all"; return ;;
+                *.md|docs/*|benchmarks/*|examples/*|LICENSE|LICENSES/*|REUSE.toml|.gitignore|.github/*) ;;
+                # Includes go.mod, go.sum, embedded files and new inputs.
+                *) echo "$all"; return ;;
+              esac
+            done < "$paths"
+          }
+          jobs=$(select_jobs | xargs -n1 | sort -u | xargs)
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+
   test:
     name: Go tests
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, 'test')
     runs-on: ubuntu-latest
     env:
       GOTOOLCHAIN: local
@@ -28,15 +82,6 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Check Go formatting
-        shell: bash
-        run: |
-          unformatted=$(gofmt -l .)
-          if [[ -n "$unformatted" ]]; then
-            printf '%s\n' "$unformatted"
-            exit 1
-          fi
-
       - name: Vet Go packages
         run: go vet ./...
 
@@ -45,6 +90,8 @@ jobs:
 
   integration:
     name: Integration tests
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, 'integration')
     runs-on: ubuntu-latest
     env:
       GOTOOLCHAIN: local
@@ -72,6 +119,8 @@ jobs:
 
   failover:
     name: Failover test
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, 'failover')
     runs-on: ubuntu-latest
     env:
       GOTOOLCHAIN: local
@@ -109,6 +158,8 @@ jobs:
 
   lint:
     name: Lint
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, 'lint')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,6 +170,15 @@ jobs:
           go-version-file: go.mod
           cache: false
 
+      - name: Check Go formatting
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+
       # The linters and their settings are in .golangci.yml.
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -127,6 +187,8 @@ jobs:
 
   govulncheck:
     name: Vulnerability check
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, 'govulncheck')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,6 +209,8 @@ jobs:
 
   image:
     name: Image build
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, 'image')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
