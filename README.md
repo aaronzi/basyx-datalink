@@ -151,11 +151,6 @@ define the device and its mappings in two submodels.
 | Asset Interfaces Description (AID 1.2, IDTA 02017) | How to connect to the device and address each property |
 | Asset Interfaces Mapping Configuration (AIMC 2.0, IDTA 02027) | Sources, optional [Lua transformations](docs/design.md#transformations) and targets |
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/mapping-editor-dark.webp">
-  <img alt="BaSyx Studio with the mapping editor of its asset interfaces app: three voltage readings of a power meter over HTTP flow through Combine, Calculate, Scale and Round blocks into the average voltage and the voltage imbalance, two Properties with their live values" src="docs/assets/readme/mapping-editor-light.webp">
-</picture>
-
 DataLink discovers the mappings in your repositories or registries. It
 shares device connections across mappings and evaluates a mapping when a
 source delivers a value. AAS elements can also supply values. Studio can
@@ -165,6 +160,32 @@ without writing to the device.
 Set [`events.source`](docs/design.md#event-sources) to follow changes through
 the BaSyx Go event feed, MQTT, AMQP or Kafka. Otherwise, mapping edits take
 effect on the next resync. AAS sources that drive device writes need events.
+
+### A WAGO PFC200 in BaSyx Studio
+
+A physical WAGO PFC200 generates nine simulated signals. DataLink reads the
+same signals over MQTT, OPC UA and Modbus TCP. Each protocol has its own
+mapping and target submodel so you can compare the readings in one AAS.
+Studio’s **Overview** shows the changing numeric values and all three interfaces.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/wago-overview-dark.webp">
+  <img alt="BaSyx Studio Overview showing eight live charts, three WAGO interfaces with nine properties each and four mappings" src="docs/assets/readme/wago-overview-light.webp">
+</picture>
+
+**Mapping 4** reuses four MQTT signals. The blocks convert 1,241 mA to
+1.241 A and multiply by 214 V. The result, **265.574 W**, matches the
+PLC’s `ActivePower` reading above. The other blocks convert 23 °C to 73.4 °F
+and map error code 0 to `Ready` and `HasError = false`. DataLink writes all
+five results to `DerivedData`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/mapping-editor-dark.webp">
+  <img alt="Studio’s block editor showing DataLink running Mapping 4, with current in amps feeding both CurrentA and the calculation of CalculatedPowerW" src="docs/assets/readme/mapping-editor-light.webp">
+</picture>
+
+Both views show the same recorded sample. The PLC address uses an example
+hostname.
 
 ## Device benchmarks
 
