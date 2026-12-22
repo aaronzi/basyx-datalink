@@ -1676,7 +1676,8 @@ would: OPC UA with the channel security of `uav_channelsec` and the login of
 (the first by name if there are several). A reference that points to no AID
 1.2 interface, to one with another binding, without a base or with security
 DataLink does not support, or whose submodel can not be read, gives 422. With a base,
-the browse connects without security and credentials. For OPC UA it takes
+the browse connects without security and credentials, but for `mqtts` with
+[TLS and the broker's client certificate](#mqtt-over-tls). For OPC UA it takes
 a node ID, the Objects folder by default, and lists the objects and
 variables one level below it, each once, at most 1000, with `truncated` set if there are more. It follows
 the server's continuation points. Each node has its node ID, the href for

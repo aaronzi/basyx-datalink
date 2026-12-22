@@ -217,6 +217,25 @@ func restart(t *testing.T, scheme string) {
 	}
 }
 
+// TestLoginInBaseStaysOut: an error does not show a login that an AID has
+// in its base.
+func TestLoginInBaseStaysOut(t *testing.T) {
+	for _, scheme := range []string{"mqtt", "mqtts"} {
+		pool := localPool()
+		got := make(chan delivery, 16)
+		stop, err := pool.Subscribe(t.Context(), plan.Source{Device: &aid.Property{
+			Binding: aid.BindingMQTT, Base: scheme + "://meter:hunter2@127.0.0.1:1", Href: "pm200/power", Type: "number",
+		}}, func(v any, err error) { got <- delivery{v, err} })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := receive(t, got); d.err == nil || strings.Contains(d.err.Error(), "hunter2") {
+			t.Errorf("%s: %v", scheme, d.err)
+		}
+		stop()
+	}
+}
+
 func TestCredentialIsReadOnEachConnect(t *testing.T) {
 	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)

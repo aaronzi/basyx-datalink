@@ -435,7 +435,8 @@ func (p *Pool) connect(server *url.URL, credential func() (string, string, error
 	b := &broker{log: p.log.With("broker", server.Host), retry: subscribeRetry,
 		blocked: map[string]error{}, topics: map[string]map[*handler]bool{}, qos: map[string]byte{}, retries: map[string]*time.Timer{}}
 	cm, err := autopaho.NewConnection(context.Background(), autopaho.ClientConfig{
-		ServerUrls:                    []*url.URL{server},
+		// Without a login in the base, since autopaho's errors have the URL.
+		ServerUrls:                    []*url.URL{{Scheme: server.Scheme, Host: server.Host}},
 		KeepAlive:                     10, // seconds, to notice a broker that vanished
 		CleanStartOnInitialConnection: true,
 		ReconnectBackoff:              reconnectBackoff,
