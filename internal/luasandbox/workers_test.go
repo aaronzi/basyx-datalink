@@ -219,3 +219,26 @@ func BenchmarkRun(b *testing.B) {
 		}
 	}
 }
+
+// TestRetryUsesNewWorker: an evaluation costs at most one used worker, so a
+// transformation that exceeds the memory limit does not end all of them.
+func TestRetryUsesNewWorker(t *testing.T) {
+	w, l := newWorkers(t, 3)
+	for range 3 {
+		p, err := startWorker(t.Context(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		w.idle = append(w.idle, p)
+	}
+	first, second := w.idle[0], w.idle[1]
+	if r, err := eval(t, echo, l, map[string]any{"x": 1.0}); err != nil || r["x"] != 1.0 {
+		t.Fatalf("got %v, %v", r, err)
+	}
+	if len(w.idle) != 3 || w.idle[0] != first || w.idle[1] != second {
+		t.Errorf("%d idle workers; the evaluation used more than one of them", len(w.idle))
+	}
+}

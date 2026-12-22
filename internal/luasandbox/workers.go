@@ -83,8 +83,8 @@ func (w *Workers) run(ctx context.Context, source string, limits Limits, sources
 	if err != nil {
 		return nil, err
 	}
+	p, used := w.takeIdle()
 	for {
-		p, used := w.takeIdle()
 		if !used {
 			if p, err = startWorker(ctx, w.memory); err != nil {
 				return nil, fmt.Errorf("lua: start a worker process: %w", err)
@@ -110,6 +110,7 @@ func (w *Workers) run(ctx context.Context, source string, limits Limits, sources
 		if !used {
 			return nil, fmt.Errorf("lua: the worker process ended, most likely because the transformation needs more than the memory limit of %d MiB (lua.memoryLimitMiB)", w.memory>>20)
 		}
+		used = false
 	}
 }
 
