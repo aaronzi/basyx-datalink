@@ -19,8 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gopcua/opcua/id"
 	"github.com/gopcua/opcua/server"
 	"github.com/gopcua/opcua/ua"
+	"github.com/gopcua/opcua/uasc"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/opcuasim"
@@ -283,6 +285,41 @@ func TestOPCUATrusted(t *testing.T) {
 	byDevice, _ := testCertificate(t, "server", false, year, pinned, pinnedKey)
 	if err := (OPCUASecurity{Trust: []*x509.Certificate{pinned}}).trusted(byDevice.Raw, "127.0.0.1"); err == nil {
 		t.Error("a certificate issued by a pinned device certificate is trusted")
+	}
+}
+
+// Some PLCs reject an anonymous token unless it carries the policy ID
+// advertised by the endpoint. The default gopcua server accepts any ID.
+func TestBrowseOPCUAAnonymousPolicyID(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().(*net.TCPAddr)
+	_ = l.Close()
+	srv := server.New(server.EndPoint(addr.IP.String(), addr.Port),
+		server.EnableSecurity("None", ua.MessageSecurityModeNone),
+		server.EnableAuthMode(ua.UserTokenTypeAnonymous))
+	srv.RegisterHandler(id.ActivateSessionRequest_Encoding_DefaultBinary, func(_ *uasc.SecureChannel, r ua.Request, _ uint32) (ua.Response, error) {
+		req := r.(*ua.ActivateSessionRequest)
+		tok, ok := req.UserIdentityToken.Value.(*ua.AnonymousIdentityToken)
+		if !ok || tok.PolicyID != srv.Endpoints()[0].UserIdentityTokens[0].PolicyID {
+			return nil, ua.StatusBadIdentityTokenInvalid
+		}
+		return &ua.ActivateSessionResponse{ResponseHeader: &ua.ResponseHeader{RequestHandle: req.RequestHeader.RequestHandle}}, nil
+	})
+	if err := srv.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	pool := localPool()
+	t.Cleanup(pool.Close)
+	endpoint, err := aid.OPCUAServer("opc.tcp://" + addr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pool.BrowseOPCUA(t.Context(), endpoint, "i=85", ""); err != nil {
+		t.Fatal(err)
 	}
 }
 
