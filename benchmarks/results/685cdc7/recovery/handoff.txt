@@ -1,0 +1,70 @@
+685cdc73022354842f5244ab276afe13b9e122be
+datalink-comparison:685cdc73022354842f5244ab276afe13b9e122be
+sha256:10b0dacbdfbc481c547e662274ca3927058b86eeecaba197146db75d91f30f39
+docker.io/library/import-2026-12-21@sha256:fe0b3d02fa902aec8e4488244aa47ee6b436afda559d1b5232d25f485af7b8ee
+=== RUN   TestHandoffCounts
+--- PASS: TestHandoffCounts (0.00s)
+=== RUN   TestLoadedHandoff
+=== RUN   TestLoadedHandoff/a_stopped_replica's_AIMCs_move_within_20_s
+    failover_integration_test.go:356: all values arrived 7s after the stop
+    failover_integration_test.go:357: observed new owner after 7.27s
+=== RUN   TestLoadedHandoff/a_frozen_replica's_AIMCs_move_within_45_s
+    failover_integration_test.go:388: all values arrived 24s after the freeze
+    failover_integration_test.go:389: observed new owner after 24.341s
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output8/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output2/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output12/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output4/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output15/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output19/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output11/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output6/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:157: output PATCH attempts 528, successes 528, repeated successes 8
+    failover_integration_test.go:159: missing observation or duplicate output PATCH
+--- FAIL: TestLoadedHandoff (89.45s)
+    --- PASS: TestLoadedHandoff/a_stopped_replica's_AIMCs_move_within_20_s (10.63s)
+    --- PASS: TestLoadedHandoff/a_frozen_replica's_AIMCs_move_within_45_s (46.26s)
+=== RUN   TestHandoffCounts
+--- PASS: TestHandoffCounts (0.00s)
+=== RUN   TestLoadedHandoff
+=== RUN   TestLoadedHandoff/a_stopped_replica's_AIMCs_move_within_20_s
+    failover_integration_test.go:356: all values arrived 7s after the stop
+    failover_integration_test.go:357: observed new owner after 7.281s
+=== RUN   TestLoadedHandoff/a_frozen_replica's_AIMCs_move_within_45_s
+    failover_integration_test.go:388: all values arrived 21s after the freeze
+    failover_integration_test.go:389: observed new owner after 21.282s
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output3/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output1/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output15/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output7/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output8/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output0/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output16/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output6/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output2/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output13/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:157: output PATCH attempts 570, successes 570, repeated successes 10
+    failover_integration_test.go:159: missing observation or duplicate output PATCH
+--- FAIL: TestLoadedHandoff (89.16s)
+    --- PASS: TestLoadedHandoff/a_stopped_replica's_AIMCs_move_within_20_s (10.65s)
+    --- PASS: TestLoadedHandoff/a_frozen_replica's_AIMCs_move_within_45_s (47.12s)
+=== RUN   TestHandoffCounts
+--- PASS: TestHandoffCounts (0.00s)
+=== RUN   TestLoadedHandoff
+=== RUN   TestLoadedHandoff/a_stopped_replica's_AIMCs_move_within_20_s
+    failover_integration_test.go:356: all values arrived 7s after the stop
+    failover_integration_test.go:357: observed new owner after 7.222s
+=== RUN   TestLoadedHandoff/a_frozen_replica's_AIMCs_move_within_45_s
+    failover_integration_test.go:388: all values arrived 21s after the freeze
+    failover_integration_test.go:389: observed new owner after 21.283s
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output8/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output9/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output11/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output2/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output10/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:153: /submodels/dXJuOmRhdGFsaW5rOnRlc3Q6ZmFpbG92ZXI/submodel-elements/Output18/$value "b" attempted 2 times, accepted 2 times
+    failover_integration_test.go:157: output PATCH attempts 521, successes 521, repeated successes 6
+    failover_integration_test.go:159: missing observation or duplicate output PATCH
+--- FAIL: TestLoadedHandoff (89.42s)
+    --- PASS: TestLoadedHandoff/a_stopped_replica's_AIMCs_move_within_20_s (10.57s)
+    --- PASS: TestLoadedHandoff/a_frozen_replica's_AIMCs_move_within_45_s (46.98s)

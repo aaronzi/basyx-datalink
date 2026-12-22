@@ -1,0 +1,186 @@
+{
+  "version": "685cdc7",
+  "commit": "685cdc73022354842f5244ab276afe13b9e122be",
+  "date": "2026-12-21",
+  "host": {
+    "processor": "Apple M4 Pro",
+    "engine": "Docker Desktop",
+    "container_os": "Linux",
+    "arch": "aarch64",
+    "virtual_cpus": 14,
+    "memory_bytes": 25158971392,
+    "docker_engine": "29.10.1",
+    "compose": "5.8.1",
+    "dedicated": false
+  },
+  "candidate_image": "datalink-comparison:685cdc73022354842f5244ab276afe13b9e122be",
+  "image_id": "sha256:10b0dacbdfbc481c547e662274ca3927058b86eeecaba197146db75d91f30f39",
+  "image_bases": [
+    "docker.io/library/golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a",
+    "gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab"
+  ],
+  "fixture": "0c7509e9b6c396a5b7ff89d65ab33e7f60bfe1fd",
+  "baseline_tree": "489a44c635e40cf3af6714df1a78d2cfa26ec142",
+  "camel_commit": "67d26f89aecb49f4680a5a35fadd1af8502724a7",
+  "workload": {
+    "mode": "full",
+    "mapper_cpus": 2,
+    "mapper_memory_bytes": 2147483648,
+    "writes_per_second": {
+      "datalink": 50,
+      "tuned": 10000
+    },
+    "mqtt": {
+      "qos": 1,
+      "tcp_nodelay": true,
+      "template": "aas-property",
+      "direct_patch_workers": 24
+    },
+    "latency": {
+      "rate": 10,
+      "seconds": 3,
+      "trials": 3,
+      "bytes": [
+        256,
+        16384
+      ]
+    },
+    "hot": {
+      "rates": [
+        10,
+        50,
+        100,
+        500,
+        1000,
+        5000
+      ],
+      "seconds": 4,
+      "bytes": 256,
+      "bisections": 3,
+      "stop_below_delivery": 0.9,
+      "endpoint_repeats": 1
+    },
+    "scale": {
+      "counts": [
+        1,
+        10,
+        100,
+        1000
+      ],
+      "per_mapping_hz": 1,
+      "trials": 2,
+      "seconds": 4,
+      "bytes": 256
+    },
+    "input_checks_ms": {
+      "dispatch_p99": 20,
+      "dispatch_max": 50,
+      "reference_p99": 20,
+      "reference_last_overrun": 50
+    },
+    "recovery": {
+      "grace_seconds": 1,
+      "node_red_call_threshold": 28000,
+      "cooldown_seconds": 65,
+      "drain_timeout_seconds": 120
+    },
+    "resources": {
+      "sampling_delay_ms": 200,
+      "warm_idle_seconds": 2
+    },
+    "devices": {
+      "shared": [
+        "http",
+        "modbus",
+        "opcua",
+        "snmp"
+      ],
+      "datalink": [
+        "mtconnect",
+        "iolink",
+        "s7",
+        "enip",
+        "bacnet",
+        "can",
+        "sparkplug"
+      ],
+      "poll_ms": 100,
+      "sleep_between_rounds_ms": 237,
+      "changes": 30,
+      "trials": 3
+    }
+  },
+  "queue_capacity": {
+    "single_mqtt": 4096,
+    "multiple_mqtt_or_device": 8
+  },
+  "runs": {
+    "latest": {
+      "configuration_files": {
+        "datalink.yaml": {
+          "sha256": "778ac66e08ae24f5d3b651bdeeefab3508a1e818073a267fed2621b3f2f9628c",
+          "inputs": [
+            "datalink-http,modbus,opcua,snmp-1.yaml",
+            "datalink-mqtt-1.yaml",
+            "datalink-mqtt-10.yaml",
+            "datalink-mqtt-100.yaml",
+            "datalink-mqtt-1000.yaml",
+            "datalink-mtconnect,iolink,s7,enip,bacnet,can,sparkplug-1.yaml",
+            "tuned-mqtt-1.yaml",
+            "tuned-mqtt-10.yaml",
+            "tuned-mqtt-100.yaml",
+            "tuned-mqtt-1000.yaml"
+          ]
+        }
+      },
+      "host_and_images": "latest/host.txt",
+      "verified_containers": "latest/containers.jsonl"
+    },
+    "queued": {
+      "configuration_files": {
+        "datalink-http,modbus,opcua,snmp-1.yaml": {
+          "sha256": "a54fa39a246035c0a86ac9e51f32c34e6dd99227ccf321385347d543f347aafb",
+          "inputs": [
+            "datalink-http,modbus,opcua,snmp-1.yaml"
+          ]
+        },
+        "datalink-mtconnect,iolink,s7,enip,bacnet,can,sparkplug-1.yaml": {
+          "sha256": "fd5a105ba40a162a1a0dcb3532a4f71747e5ec59c298e9f1f5b3e4e64de777ee",
+          "inputs": [
+            "datalink-mtconnect,iolink,s7,enip,bacnet,can,sparkplug-1.yaml"
+          ]
+        },
+        "datalink-mqtt-100.yaml": {
+          "sha256": "de755576b964f87143d5820ade5b3b4a48f9a6a88636d907bb25527037fbe65a",
+          "inputs": [
+            "datalink-mqtt-100.yaml",
+            "tuned-mqtt-100.yaml"
+          ]
+        },
+        "datalink-mqtt-1.yaml": {
+          "sha256": "6af03f34d5075225b40f52c502da90abcee9fac9c0006f93563942ea29a71fe3",
+          "inputs": [
+            "datalink-mqtt-1.yaml",
+            "tuned-mqtt-1.yaml"
+          ]
+        },
+        "datalink-mqtt-10.yaml": {
+          "sha256": "84023e7b3c39bb00e266fdfc788e34466c2d30aa5345b15a25d3480783eab13e",
+          "inputs": [
+            "datalink-mqtt-10.yaml",
+            "tuned-mqtt-10.yaml"
+          ]
+        },
+        "datalink-mqtt-1000.yaml": {
+          "sha256": "866e7a2f8f86f9ec4cc34534952cdb07832950aa20e273dfcf30af5e9cd347b6",
+          "inputs": [
+            "datalink-mqtt-1000.yaml",
+            "tuned-mqtt-1000.yaml"
+          ]
+        }
+      },
+      "host_and_images": "queued/host.txt",
+      "verified_containers": "queued/containers.jsonl"
+    }
+  }
+}

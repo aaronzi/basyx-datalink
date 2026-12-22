@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+# SPDX-License-Identifier: MIT
+
+aas:
+  writes:
+    queues:
+      "urn:dmp-eval:aas-property:submodel:AIMC#0": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#1": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#2": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#3": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#4": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#5": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#6": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#7": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#8": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#9": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#10": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#11": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#12": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#13": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#14": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#15": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#16": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#17": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#18": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#19": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#20": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#21": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#22": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#23": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#24": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#25": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#26": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#27": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#28": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#29": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#30": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#31": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#32": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#33": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#34": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#35": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#36": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#37": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#38": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#39": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#40": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#41": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#42": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#43": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#44": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#45": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#46": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#47": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#48": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#49": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#50": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#51": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#52": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#53": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#54": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#55": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#56": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#57": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#58": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#59": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#60": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#61": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#62": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#63": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#64": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#65": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#66": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#67": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#68": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#69": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#70": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#71": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#72": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#73": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#74": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#75": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#76": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#77": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#78": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#79": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#80": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#81": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#82": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#83": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#84": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#85": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#86": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#87": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#88": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#89": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#90": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#91": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#92": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#93": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#94": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#95": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#96": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#97": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#98": 8
+      "urn:dmp-eval:aas-property:submodel:AIMC#99": 8
+  submodelRepository: http://aas-env:8081
+allowlist:
+  - host: mosquitto
+    ports: [1883]
+  - host: ua
+    ports: [4840]
+  - host: aas-env
+    ports: [8081, 1502, 1161, 1102, 44818, 47808, 29536]
+polling:
+  default: 100ms
+devices:
+  can:
+    - aid: urn:dmp-eval:aas-property:submodel:AID
+      interface: interface_can
+      href: can://0x123
+      gateway: aas-env:29536
+      bus: can0
+      byteOrder: big

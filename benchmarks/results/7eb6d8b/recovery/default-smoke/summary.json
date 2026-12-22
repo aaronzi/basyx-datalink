@@ -1,0 +1,39 @@
+{
+  "case": "smoke",
+  "queued": false,
+  "limit": 50,
+  "restarts": 0,
+  "windows": [],
+  "investigate": [],
+  "peak_queue": 0.0,
+  "overflows": 0.0,
+  "first_unmet": null,
+  "result": "pass",
+  "outage": [],
+  "trial": {
+    "kind": "trial",
+    "start": 1797910965924354590,
+    "end": 1797910975924354590,
+    "valid": true,
+    "scheduled": 10000,
+    "gaps": 0,
+    "unsent": 0,
+    "disconnected": false,
+    "lag_max_ns": 7481792,
+    "lag_over_20ms": 0,
+    "reference_over_20ms": 0,
+    "last_reference": 1797910975924962137,
+    "success": 550,
+    "late": 50,
+    "after_grace": 925,
+    "repeated": 0,
+    "failed": 0,
+    "foreign": 0,
+    "missing": 8525
+  },
+  "final": {
+    "kind": "final",
+    "correct": 1000,
+    "recovery_ns": null
+  }
+}

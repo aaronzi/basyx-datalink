@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+# SPDX-License-Identifier: MIT
+
+services:
+  datalink:
+    image: ${CANDIDATE_IMAGE:?set CANDIDATE_IMAGE}
+    pull_policy: never

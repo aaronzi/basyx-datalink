@@ -1,0 +1,3 @@
+{"kind": "idle", "start": 1797910963720234923, "end": 1797910965720328715}
+{"kind": "trial", "start": 1797910965924354590, "end": 1797910975924354590, "valid": true, "scheduled": 10000, "gaps": 0, "unsent": 0, "disconnected": false, "lag_max_ns": 7481792, "lag_over_20ms": 0, "reference_over_20ms": 0, "last_reference": 1797910975924962137, "success": 550, "late": 50, "after_grace": 925, "repeated": 0, "failed": 0, "foreign": 0, "missing": 8525}
+{"kind": "final", "correct": 1000, "recovery_ns": null}

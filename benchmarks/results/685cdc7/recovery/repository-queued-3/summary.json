@@ -1,0 +1,51 @@
+{
+  "case": "repository",
+  "queued": true,
+  "limit": 10000,
+  "restarts": 0,
+  "windows": [],
+  "investigate": [],
+  "peak_queue": 8000.0,
+  "overflows": 22000.0,
+  "first_unmet": null,
+  "result": "pass",
+  "outage": [
+    {
+      "kind": "outage",
+      "restored": 1797894589458898468,
+      "sent_before_restore": 29954,
+      "missing_at_restore": 29954,
+      "still_missing": 21954,
+      "after_grace": 8000,
+      "failed": 5000,
+      "repeated": 0,
+      "foreign": 0
+    }
+  ],
+  "trial": {
+    "kind": "trial",
+    "start": 1797894599827531500,
+    "end": 1797894602827531500,
+    "valid": true,
+    "scheduled": 3000,
+    "gaps": 0,
+    "unsent": 0,
+    "disconnected": false,
+    "lag_max_ns": 24898334,
+    "lag_over_20ms": 6,
+    "reference_over_20ms": 1,
+    "last_reference": 1797894602828162335,
+    "success": 3000,
+    "late": 1,
+    "after_grace": 0,
+    "repeated": 0,
+    "failed": 0,
+    "foreign": 0,
+    "missing": 0
+  },
+  "final": {
+    "kind": "final",
+    "correct": 1000,
+    "recovery_ns": 14803453743
+  }
+}

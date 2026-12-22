@@ -1,0 +1,45 @@
+{
+  "case": "mosquitto",
+  "queued": false,
+  "limit": 10000,
+  "restarts": 0,
+  "windows": [],
+  "investigate": [],
+  "peak_queue": 0.0,
+  "overflows": 0.0,
+  "first_unmet": "final values",
+  "result": "fail",
+  "outage": [
+    {
+      "kind": "offline",
+      "scheduled": 30000,
+      "unavailable": 30000
+    }
+  ],
+  "trial": {
+    "kind": "trial",
+    "start": 1797894476043754055,
+    "end": 1797894479043754055,
+    "valid": true,
+    "scheduled": 3000,
+    "gaps": 0,
+    "unsent": 0,
+    "disconnected": false,
+    "lag_max_ns": 4798820,
+    "lag_over_20ms": 0,
+    "reference_over_20ms": 0,
+    "last_reference": 1797894479045055875,
+    "success": 0,
+    "late": 0,
+    "after_grace": 0,
+    "repeated": 0,
+    "failed": 0,
+    "foreign": 0,
+    "missing": 3000
+  },
+  "final": {
+    "kind": "final",
+    "correct": 0,
+    "recovery_ns": 60671767667
+  }
+}

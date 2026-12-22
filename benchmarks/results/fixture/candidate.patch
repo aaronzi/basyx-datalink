@@ -1,0 +1,54 @@
+--- a/benchmarks/run.sh
++++ b/benchmarks/run.sh
+@@ -5,0 +6,2 @@
++: "${CANDIDATE_ID:?set CANDIDATE_ID}"
++export COMPOSE_FILE=compose.yaml:candidate.yaml
+--- a/benchmarks/run.py
++++ b/benchmarks/run.py
+@@ -16,0 +17 @@
++QUEUED = False
+@@ -45,0 +47,16 @@
++
++        if service == "datalink":
++            config = Path("datalink.yaml")
++            original = Path("original.yaml").read_text()
++            if QUEUED:
++                slots = count * len(profile.split(","))
++                capacity = 4096 if profile == "mqtt" and count == 1 else 8
++                queues = "".join(
++                    f'      "urn:dmp-eval:aas-property:submodel:AIMC#{i}": {capacity}\n'
++                    for i in range(slots)
++                )
++                original = original.replace(
++                    "aas:\n", "aas:\n  writes:\n    queues:\n" + queues, 1
++                )
++            config.write_text(original)
++            (out / f"{system}-{profile}-{count}.yaml").write_text(original)
+@@ -46,0 +64,27 @@
++        if service == "datalink":
++            cid = compose("ps", "-q", service)
++            info = json.loads(subprocess.check_output(["docker", "inspect", cid]))[0]
++            key = "DATALINK_AAS_WRITES_MAXPERSECOND="
++            limit = os.environ["WRITE_LIMIT"]
++            if (
++                info["Image"] != os.environ["CANDIDATE_ID"]
++                or key + limit not in info["Config"]["Env"]
++            ):
++                raise RuntimeError(
++                    "Unexpected running DataLink image ID or write limit"
++                )
++            with (out / "containers.jsonl").open("a") as log:
++                print(
++                    json.dumps(
++                        {
++                            "system": system,
++                            "profile": profile,
++                            "mappings": count,
++                            "queued": QUEUED,
++                            "image": info["Image"],
++                            "limit": limit,
++                            "container": cid,
++                        }
++                    ),
++                    file=log,
++                )

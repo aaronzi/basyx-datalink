@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+# SPDX-License-Identifier: MIT
+
+aas:
+  submodelRepository: http://aas-env:8081
+allowlist:
+  - host: mosquitto
+    ports: [1883]
+  - host: ua
+    ports: [4840]
+  - host: aas-env
+    ports: [8081, 1502, 1161, 1102, 44818, 47808, 29536]
+polling:
+  default: 100ms
+devices:
+  can:
+    - aid: urn:dmp-eval:aas-property:submodel:AID
+      interface: interface_can
+      href: can://0x123
+      gateway: aas-env:29536
+      bus: can0
+      byteOrder: big

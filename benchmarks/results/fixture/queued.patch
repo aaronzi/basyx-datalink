@@ -1,0 +1,12 @@
+--- a/benchmarks/run.py
++++ b/benchmarks/run.py
+@@ -17 +17 @@
+-QUEUED = False
++QUEUED = True
+@@ -145,4 +145,2 @@
+-        group(out, mode, "mqtt", count, systems[:-1] if count == 1 else systems)
+-    group(out, mode, "mqtt", 1, ["nodered"])
+-    group(out, mode, "mqtt", 1, ["rwth"])
+-    group(out, mode, common, 1, ["datalink", "camel", "nodered"])
++        group(out, mode, "mqtt", count, ["datalink", "tuned"])
++    group(out, mode, common, 1, ["datalink"])

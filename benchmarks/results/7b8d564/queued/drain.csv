@@ -1,0 +1,13 @@
+system,mappings,work,rate,bytes,trial,extra,tail_responses,missing,total_errors
+datalink,1,hot,100,256,1,149,149,0,0
+datalink,1,hot,75,256,1,49,49,0,0
+datalink,1,hot,68,256,1,22,22,0,0
+datalink,1,hot,68,256,2,22,22,0,0
+tuned,1,hot,5000,256,1,2511,2511,10450,0
+tuned,1,hot,3000,256,1,2289,2289,1839,0
+tuned,1,hot,2500,256,1,2338,2338,0,0
+tuned,1,hot,2500,256,2,2321,2321,159,0
+datalink,100,scale,100,256,1,150,150,0,0
+datalink,100,scale,100,256,2,151,151,0,0
+datalink,1000,scale,1000,256,1,3750,3750,0,0
+datalink,1000,scale,1000,256,2,3749,3749,0,0

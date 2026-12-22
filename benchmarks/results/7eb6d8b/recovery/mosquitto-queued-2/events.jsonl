@@ -1,0 +1,5 @@
+{"kind": "idle", "start": 1797911451996156177, "end": 1797911453997565636}
+{"kind": "interrupt"}
+{"kind": "offline", "scheduled": 30000, "unavailable": 30000}
+{"kind": "trial", "start": 1797911489602334097, "end": 1797911492602334097, "valid": true, "scheduled": 3000, "gaps": 0, "unsent": 0, "disconnected": false, "lag_max_ns": 4136820, "lag_over_20ms": 0, "reference_over_20ms": 0, "last_reference": 1797911492602749917, "success": 0, "late": 0, "after_grace": 0, "repeated": 0, "failed": 0, "foreign": 0, "missing": 3000}
+{"kind": "final", "correct": 0, "recovery_ns": 60404360417}

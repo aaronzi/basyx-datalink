@@ -222,6 +222,7 @@ CPU, memory and the tests with up to 1,000 mappings.
 | Connect a device | [Your first asset](https://wiki.basyx.org/en/latest/content/user_documentation/basyx_components/datalink/first_asset.html) · [Protocol settings](https://wiki.basyx.org/en/latest/content/user_documentation/basyx_components/datalink/protocols.html) |
 | Deploy DataLink | [Starter Kit](https://github.com/eclipse-basyx/basyx-starter-kit) · [Helm chart](https://github.com/eclipse-basyx/charts) · [Configuration](docs/design.md#configuration) |
 | Control access | [Network allowlist and credentials](docs/design.md#security) · [Device writes](docs/writing-to-assets.md) |
+| Compare latest and ordered delivery | [Measured performance and recovery](benchmarks/results/comparison.md) · [Run the reliability tests](benchmarks/reliability/README.md) |
 | Operate DataLink | [Admin API](internal/admin/openapi.yaml) · [Metrics and traces](docs/design.md#observability) · [Scaling](docs/design.md#scaling) |
 | Understand the runtime | [Design](docs/design.md) · [Polling and subscriptions](docs/design.md#polling-and-push) |
 

@@ -1,0 +1,61 @@
+{
+  "case": "hour",
+  "queued": false,
+  "limit": 10000,
+  "restarts": 0,
+  "windows": [
+    {
+      "start": 1797911938187306304,
+      "working": 144452630.82099208,
+      "cpu": 0.16359915519473398,
+      "pending": 13.270588235294118,
+      "queued": 0.0,
+      "writer_age_s": 0.011086856431932773,
+      "queue_age_s": 0.0
+    },
+    {
+      "start": 1797914938187306304,
+      "working": 224841713.2714851,
+      "cpu": 0.16012231054389445,
+      "pending": 22.016806722689076,
+      "queued": 0.0,
+      "writer_age_s": 0.022296374591596637,
+      "queue_age_s": 0.0
+    }
+  ],
+  "investigate": [
+    "working",
+    "pending"
+  ],
+  "peak_queue": 0.0,
+  "overflows": 0.0,
+  "first_unmet": "driver",
+  "result": "inconclusive",
+  "outage": [],
+  "trial": {
+    "kind": "trial",
+    "start": 1797911938187306304,
+    "end": 1797915538187306304,
+    "valid": false,
+    "scheduled": 3600000,
+    "gaps": 0,
+    "unsent": 0,
+    "disconnected": false,
+    "lag_max_ns": 81105410,
+    "lag_over_20ms": 206,
+    "reference_over_20ms": 2,
+    "last_reference": 1797915538187802263,
+    "success": 3595000,
+    "late": 1,
+    "after_grace": 0,
+    "repeated": 0,
+    "failed": 0,
+    "foreign": 0,
+    "missing": 5000
+  },
+  "final": {
+    "kind": "final",
+    "correct": 1000,
+    "recovery_ns": null
+  }
+}
