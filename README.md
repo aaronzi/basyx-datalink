@@ -168,52 +168,36 @@ effect on the next resync. AAS sources that drive device writes need events.
 
 ## Device benchmarks
 
-Each mapper writes a reading from an MQTT message to one AAS Property
-on BaSyx Go 1.1.7 with PostgreSQL 18. At ten messages per second,
-we timed each reading from dispatch to the first successful repository
-response for that value. A separate rate sweep used 256 B messages.
+**For ordered updates on a small CPU and memory budget, choose DataLink.**
+At 1,000 MQTT updates/s to one AAS Property, only DataLink confirmed every
+value in sequence across [five one-minute trials per mapper](benchmarks/reliability/results/mappers/README.md).
+All final reads matched, even when confirmations arrived out of order.
 
-| Path | 256 B median / p95 (ms) | 16 KiB median / p95 (ms) | All values (updates/s) | First gap (updates/s) |
-| --- | --- | --- | --- | --- |
-| DataLink 0.3.0 | 3.96 / 9.52 | 6.47 / 10.96 | 50 | 56 |
-| DataLink, higher limit | 3.68 / 7.98 | 5.71 / 12.16 | 200 | 250 |
-| AAS-Camel-DMP | 6.49 / 13.41 | 7.59 / 12.10 | 1000 | 1500 |
-| Node-RED, PATCH | 5.45 / 7.43 | 6.47 / 9.14 | 1500 | — |
-| Node-RED, RWTH flow | 40.12 / 311.10 | 40.83 / 489.88 | 300 | 500 |
-| Direct PATCH | 3.70 / 7.83 | 4.86 / 8.89 | 1000 | — |
+| Mapper | Confirmed by grace | Complete in order | Peak concurrent PATCHes | p95 / p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| DataLink ordered | 300,000/300,000 | **5/5** | 1 | 95.91 / 268.63 |
+| Node-RED PATCH | 300,000/300,000 | 0/5 | 507 | **8.71 / 149.31** |
+| AAS-Camel-DMP | 299,830/300,000 | 4/5 | 1 | 420.79 / 835.32 |
 
-“All values” is the highest tested rate where every valid trial
-confirmed every distinct value by the first collection after a
-one-second grace period. Collection overhead could extend that window.
-“First gap” is the lowest tested rate with a missing value. A dash
-means the test found no gap in the valid trials. At 1,500/s the
-Node-RED PATCH flow had one valid trial. The sender fell behind
-on the repeat. Its highest rate without backlog growth was 1,000/s.
+The proxy counted overlapping requests. Each run allowed one second of
+grace. DataLink passed the backlog check in four runs. One met both
+latency targets (p95 under 50 ms and p99 under 100 ms).
 
-DataLink keeps the latest pending value for each sink. At its default
-limit of 50 AAS writes/s, both four-second trials confirmed 200 of 200
-values at 50/s and 202 of 224 at 56/s. Raising the limit to 10,000/s
-allows more writes. It still permits intermediate values to be replaced.
-At 200/s the higher limit delivered 800 of 800. At 250/s it delivered
-1,000 of 1,000 once and 990 of 1,000 on repeat.
+![Mean CPU and working set over five minutes per mapper. Ordered DataLink 15.82% and 18.05 MiB, Node-RED PATCH 31.44% and 274.98 MiB, AAS-Camel-DMP 37.37% and 419.87 MiB.](docs/assets/readme/mapper-resources.svg)
 
-We ran these short tests on December 21, 2026 on a shared Apple M4 Pro
-with Docker Desktop.
-Each mapper had two CPUs and 2 GiB. Measure your own workload before
-choosing a write limit, especially if every reading matters.
+The chart below shows **peak confirmed writes/s** in four-second bursts,
+including trials with gaps, and **p95 latency at 10 updates/s** in a
+separate test. Both used 256 B messages.
 
-With 1,000 mappings updating once per second, DataLink with the higher
-limit delivered all 8,000 changes across two trials. At ten updates/s
-on one mapping, the default DataLink container averaged 13.89 MiB and
-0.87% of one CPU during the four-second rate test.
+![Peak confirmed writes per second and p95 latency. Ordered DataLink 1,624 and 9.46 ms, Node-RED PATCH 1,985.50 and 10.77 ms, AAS-Camel-DMP 1,450.75 and 14.16 ms.](docs/assets/readme/mapper-speed.svg)
 
-All three mappers delivered 90 changes each over HTTP, Modbus TCP,
-OPC UA and SNMP. DataLink also delivered 90 changes on each of its
-seven other bindings. These tests used simulated devices.
+These development builds used BaSyx Go with PostgreSQL, a 4,096-slot
+DataLink queue and a 10,000/s write limit. The default keeps the latest
+pending value at up to 50 writes/s per replica.
 
-[Repeat the benchmarks](benchmarks/README.md) or inspect the
-[results for all 12 bindings](benchmarks/results/0.3.0/summary.md), including
-CPU, memory and the tests with up to 1,000 mappings.
+[Compare latency, throughput, resources and scale](benchmarks/README.md#mapper-comparison)
+· [0.3.0 results](benchmarks/results/0.3.0/summary.md)
+· [Reproduce the comparison](benchmarks/results/fixture/README.md)
 
 ## Further reading
 

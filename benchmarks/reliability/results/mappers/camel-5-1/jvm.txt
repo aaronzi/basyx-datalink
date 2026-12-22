@@ -1,0 +1,6 @@
+java
+-XX:+UseCompactObjectHeaders
+-Xmx1g
+-jar
+/usr/share/dmp.jar
+JAVA_OPTS=-Xmx1g

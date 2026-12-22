@@ -3,8 +3,24 @@
 
 --- a/benchmarks/shared/main.go
 +++ b/benchmarks/shared/main.go
-@@ -22,0 +23 @@
-+	Method string
-@@ -60 +61 @@
+@@ -18,0 +19 @@
++	"sync/atomic"
+@@ -23,4 +24,6 @@
+-	At     int64
+-	Path   string
+-	Value  string
+-	Status int
++	Method   string
++	InFlight int64
++	At       int64
++	Path     string
++	Value    string
++	Status   int
+@@ -30,0 +34 @@
++	active atomic.Int64
+@@ -56,0 +61,2 @@
++		active := r.active.Add(1)
++		defer r.active.Add(-1)
+@@ -60 +66 @@
 -		r.writes = append(r.writes, write{time.Now().UnixNano(), req.URL.Path, reading, response.status})
-+		r.writes = append(r.writes, write{req.Method, time.Now().UnixNano(), req.URL.Path, reading, response.status})
++		r.writes = append(r.writes, write{req.Method, active, time.Now().UnixNano(), req.URL.Path, reading, response.status})

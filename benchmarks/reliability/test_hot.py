@@ -38,6 +38,17 @@ class Ordered(unittest.TestCase):
         data = [{"at": t, "cpu": t, "working": 42} for t in (1, NS)]
         return summarize(self.rows, data, 0, "queued")
 
+    def test_parallel_responses(self):
+        self.rows[3]["peak_in_flight"] = 6
+        self.rows.append({"kind": "responses", "writes": [], "peak_in_flight": 0})
+        self.writes[:2] = self.writes[1::-1]
+        data = [{"at": t, "cpu": t, "working": 42} for t in (1, NS)]
+        rows = [r for r in self.rows if r["kind"] != "metrics"]
+        result = summarize(rows, data, 0, "nodered")
+        self.assertEqual(result["peak_in_flight"], 6)
+        self.assertEqual(result["first_unmet"], "order")
+        self.assertTrue(result["final"])
+
     def test_deadlines(self):
         self.writes[-1][1] += NS
         r = self.result()

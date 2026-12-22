@@ -1,0 +1,12 @@
+#14 exporting config sha256:c7e001473e0e99faa8f5264b4772d1f04cb618b2399fffe358b6774c79289c12 done
+#14 exporting manifest list sha256:c1de9f4d1e847e4f56115d2eeb8c9fe49930229e6b82c435e0057fec9a7999e0 done
+#14 naming to docker.io/library/dlrel-dl-reliability-gpkd2t8o:mapper done
+#26 exporting config sha256:1ff0dae08234531a9d2b906192a8f0e92a00b335ed7218aeaff9284371111a32 0.0s done
+#26 exporting manifest list sha256:21460b422df70039eddd8a0f9cc30937a8104829ed96634db353935e5ded748e done
+#26 naming to docker.io/library/dlrel-dl-reliability-gpkd2t8o:driver done
+#27 exporting config sha256:8b2086e368ed872def1dc08fb84421d7cf2cac7cb4c00dfbde881ff8acc5035d 0.0s done
+#27 exporting manifest list sha256:71dd01523678412d08a90f41e660054bb6abf5ee05b46463bf511141c74781b4 done
+#27 naming to docker.io/library/dlrel-dl-reliability-gpkd2t8o-aas-env:latest done
+#17 exporting config sha256:281d98b52a1a9d6410676cb3041a25ac686f087ffbd37bf368b5339a906b2a87 done
+#17 exporting manifest list sha256:6f7358ff5ed4ec12b55743cea6c78618c9fde335a558b3e486b557e90a4e91b5 done
+#17 naming to docker.io/library/dlbench-camel:67d26f8 done

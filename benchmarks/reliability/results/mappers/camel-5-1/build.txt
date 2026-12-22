@@ -1,0 +1,12 @@
+#14 exporting config sha256:c7e001473e0e99faa8f5264b4772d1f04cb618b2399fffe358b6774c79289c12 done
+#14 exporting manifest list sha256:ab1677330bfc41d757ca7f4572d78d47f6f40979bcdd5adbfce90886ab1d0b2a done
+#14 naming to docker.io/library/dlrel-dl-reliability-nmxvquzs:mapper done
+#26 exporting config sha256:5a1bbe08cb1fe6a040aa3b55a2f5b619c5a1b11956507b10c0d646fb41e69f50 0.0s done
+#26 exporting manifest list sha256:362e6ded571b04f6a92b6c53d99bdeb8f315a9b1c7604847c2002a0dd358411c 0.0s done
+#26 naming to docker.io/library/dlrel-dl-reliability-nmxvquzs:driver done
+#27 exporting config sha256:a7f5f06e8e17dcd6165081c370c07539ac374fcbe0b9de0305c4d5c86431fd93 0.0s done
+#27 exporting manifest list sha256:fc49059b53d4dc973166f4574f86116c9cf2539128fcd8ffe693ad6ea21eb594 done
+#27 naming to docker.io/library/dlrel-dl-reliability-nmxvquzs-aas-env:latest done
+#15 exporting config sha256:a7ba9962fbaabab27e91cc9306132c89a9a87b45be2878699d67839c70171591 done
+#15 exporting manifest list sha256:fc855aff380cfd9b00874b834f274e59b3dc895501aad7e0f7cb96137128b49e done
+#15 naming to docker.io/library/dlbench-camel:67d26f8 done

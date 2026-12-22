@@ -131,9 +131,12 @@ def main(out, case, mode):
     queued = mode == "queued"
     count = 1 if case == "hot" else COUNT
     capacity = hot.CAPACITY if case == "hot" else CAPACITY
-    service = {"camel": "camel", "camel4096": "camel", "serial": "repository"}.get(
-        mode, "datalink"
-    )
+    service = {
+        "camel": "camel",
+        "camel4096": "camel",
+        "serial": "repository",
+        "nodered": "nodered",
+    }.get(mode, "datalink")
     config = Path("datalink.yaml")
     if queued:
         entries = "".join(
@@ -151,9 +154,12 @@ def main(out, case, mode):
     if mode != "serial":
         compose("up", "-d", service)
     container = compose("ps", "-q", service)
-    image = subprocess.check_output(
-        ["docker", "inspect", "-f", "{{.Image}}", container], text=True
-    ).strip()
+    info = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
+    image = info["Image"]
+    if case == "hot" and service != "repository":
+        runtime = info["HostConfig"]
+        if runtime["NanoCpus"] != 2_000_000_000 or runtime["Memory"] != 2 * 1024**3:
+            raise RuntimeError("Unexpected mapper resource limits")
     if (
         service == "datalink"
         and image != (out / "versions.txt").read_text().splitlines()[-1]

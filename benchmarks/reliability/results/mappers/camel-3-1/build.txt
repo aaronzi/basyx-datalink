@@ -1,0 +1,12 @@
+#15 exporting config sha256:c7e001473e0e99faa8f5264b4772d1f04cb618b2399fffe358b6774c79289c12 done
+#15 exporting manifest list sha256:52038a0bfab0195d605905c14ff0112a437051f58d270c043e1b10284f969c53 done
+#15 naming to docker.io/library/dlrel-dl-reliability-6t6r1uyd:mapper done
+#26 exporting config sha256:cb407165c1296819baca35564fcd4801eb252598e4605a5be872359b6479193f 0.0s done
+#26 exporting manifest list sha256:76bedb0e73194c1b86cea166ddca233b367f1fecb3ec1eaa533cec1f1a0eb1fb 0.0s done
+#26 naming to docker.io/library/dlrel-dl-reliability-6t6r1uyd-aas-env:latest done
+#27 exporting config sha256:bd0ae91b04d229b2348bcd87bc131be4f0ebdd3a61224b8752fa900f7ba452b7 0.0s done
+#27 exporting manifest list sha256:824bdef5bcb65744780e777a8f887522e482d6ec8cd105d47d72e1cc45192033 0.0s done
+#27 naming to docker.io/library/dlrel-dl-reliability-6t6r1uyd:driver done
+#17 exporting config sha256:ebacc5562db7dd3002585186cf71e18a184b9b45998988229456ea93d086fa9b done
+#17 exporting manifest list sha256:4f2a0fc07cdd21694646a1a71fa7fa34af55172fd48ffd9ff8a404fcd6832816 done
+#17 naming to docker.io/library/dlbench-camel:67d26f8 done

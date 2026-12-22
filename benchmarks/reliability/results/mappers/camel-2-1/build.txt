@@ -1,0 +1,12 @@
+#14 exporting config sha256:c7e001473e0e99faa8f5264b4772d1f04cb618b2399fffe358b6774c79289c12 done
+#14 exporting manifest list sha256:71d7e0f9373e38937838b59bfa06f44ca69fedb847c2355b94dd0ee7ee90abb4 done
+#14 naming to docker.io/library/dlrel-dl-reliability-y5tragae:mapper done
+#26 exporting config sha256:91874b6a92b03de9e907cbd81e9ba5690f95b552c3d13a72d2fa0a3aa8c90121 done
+#26 exporting manifest list sha256:98e7edfbf9938d4cfb57aba6b47fde91651af54aeb089b26ab97761b21274df7 done
+#26 naming to docker.io/library/dlrel-dl-reliability-y5tragae-aas-env:latest done
+#27 exporting config sha256:79a04317c519dfd0b168f851b88ce792398a7ca665b84c3ce5d5caee01f92424 0.0s done
+#27 exporting manifest list sha256:9469288b88a5325905244c07dcf15c5d24e934766f2649fa69393e3f3afba664 done
+#27 naming to docker.io/library/dlrel-dl-reliability-y5tragae:driver done
+#15 exporting config sha256:ef0f0c7050edfdee362a801a1d79266ea4676a008eddfbe1c5776af4fbc9915d 0.0s done
+#15 exporting manifest list sha256:1a9169818a2ac47e7c0c93e08255b826985858736e4c24f9154b97221bbce73e done
+#15 naming to docker.io/library/dlbench-camel:67d26f8 done

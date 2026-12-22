@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 case "${1:-}" in
     hot)
-        case "${2:-}" in latest|queued|serial|camel|camel4096) ;; *) exit 2;; esac
+        case "${2:-}" in latest|queued|serial|camel|camel4096|nodered) ;; *) exit 2;; esac
         [ "${3:-10000}" = 10000 ] || exit 2
         ;;
     smoke|hour|mosquitto|repository)
@@ -65,7 +65,10 @@ fi
 trap 'docker compose down -v' EXIT
 trap 'exit 1' INT TERM
 docker compose build driver aas-env
-case "${2:-}" in camel|camel4096) docker compose build camel ;; esac
+case "${2:-}" in
+    camel|camel4096) docker compose build camel ;;
+    nodered) docker compose build nodered ;;
+esac
 docker compose run --rm -T --no-deps --entrypoint python driver /bench/driver_checks.py
 docker compose config --images >>"$out/versions.txt"
 docker image inspect "$COMPOSE_PROJECT_NAME:mapper" --format '{{.Id}}' >>"$out/versions.txt"

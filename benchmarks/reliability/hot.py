@@ -71,6 +71,10 @@ def drive(mode):
 
     mapper = mode in ("latest", "queued")
     load = Load("patch" if mode == "serial" else mode, 1)
+    if mode == "nodered":
+        from shared.flows import deploy
+
+        deploy(["mqtt"], 1)
     load.warm()
     topic, target = model.topic(0), path(model.name(0))
     pub = load.pub
@@ -143,7 +147,11 @@ def drive(mode):
         response.raise_for_status()
         batch = response.json() or []
         observed = [[match(w, target, values), w["At"], w["Status"]] for w in batch]
-        emit("responses", writes=observed)
+        emit(
+            "responses",
+            writes=observed,
+            peak_in_flight=max((w["InFlight"] for w in batch), default=0),
+        )
         state = metrics() if mapper else {}
         if mapper:
             emit("metrics", **state)
@@ -274,6 +282,9 @@ def summarize(rows, samples, restarts, mode):
         "failed": failed,
         "foreign": foreign,
         "inversions": inversions,
+        "peak_in_flight": max(
+            (r["peak_in_flight"] for r in rows if "peak_in_flight" in r), default=None
+        ),
         "final": final,
         "latency_ns": percentiles,
         "backlog": backlog,
