@@ -208,6 +208,12 @@ devices:
   # Optional BACnet device instance to UDP peer. The allowlist still applies.
   bacnet:
     "1234": hvac.plant.example.com:47808
+  mqtt:             # for brokers with an mqtts:// base
+    ca: /etc/datalink/plant-ca.pem   # PEM, CAs to trust instead of the system's
+    certificates:   # client certificates (mTLS), each only for its broker
+      - origin: mqtts://broker.plant.example.com   # port 8883 by default
+        certificate: /etc/datalink/device-tls/tls.crt
+        key: /etc/datalink/device-tls/tls.key
   writes:           # off until allow names an AID interface; see writing-to-assets.md
     maxPerSecond: 10   # per device endpoint
     allow:
@@ -398,7 +404,8 @@ For a device source, the compiler takes from the AID:
   entry without a reference in each form. Security that refers to no scheme,
   or to one that is not in `securityDefinitions`, gives an invalid mapping.
   The `base` of HTTP must be `http` or `https`, and of MQTT `mqtt` or
-  `tcp`, with a host; MQTT over TLS or WebSocket is not supported yet.
+  `tcp`, or `mqtts` for [TLS](#mqtt-over-tls), with a host; MQTT over
+  WebSocket is not supported yet.
   `base` is optional in AID 1.2, and Studio leaves it out when none is
   given. Then the `href` must be absolute, and its origin is the base,
 * the property's `type`, `unit` and `observable`, and its `forms` with
@@ -417,7 +424,7 @@ gives an invalid mapping. An HTTP `href` is resolved against `base` and must
 keep its origin; origins are compared without default ports. An MQTT `href`
 is the topic name without one leading `/`, as in Studio, so `/a/b` and
 `mqtt://broker/a/b` both mean `a/b`. An absolute one must name the broker of
-`base`. Topic filters with `+` or `#` give an invalid
+`base`, with TLS if `base` has it. Topic filters with `+` or `#` give an invalid
 mapping, since values are delivered by topic name.
 
 For a Sparkplug B source, set the MQTT form's `contentType` to
@@ -825,7 +832,7 @@ binding, address and credential, and counts the plans that use them:
 * HTTP: one `*http.Client` with keep-alive. The credential is read and set
   on each request.
 * MQTT: one client per broker and credential binding (AID, interface and
-  scheme), or one per broker for `nosec`. It reads its binding's secret on
+  scheme), or one per broker for `nosec`, apart for `mqtt` and `mqtts`. It reads its binding's secret on
   each connection attempt. Subscriptions of all plans are multiplexed on it,
   and a topic is unsubscribed when its last plan stops.
 * Modbus TCP: one connection per host, port and unit. Requests on it are
@@ -1345,7 +1352,7 @@ which scheme an interface uses, such as `basic_sc`, and DataLink looks up the
 credential by the AID submodel ID, the interface and the scheme name. The
 binding also names the origin the credential is for, as
 `scheme://host[:port]`. Origins are compared without the default ports 80,
-443, 1883, 4840, 502 and 161 (`snmp`). If the AID's `base` points elsewhere, DataLink refuses to send
+443, 1883, 8883 (`mqtts`), 4840, 502 and 161 (`snmp`). If the AID's `base` points elsewhere, DataLink refuses to send
 the credential and the plan fails. The check runs on the URL of each request,
 which has the origin of `base` (see [Resolving References](#resolving-references)),
 and HTTP redirects are not followed: Go keeps the `Authorization` header on a
@@ -1394,6 +1401,29 @@ only in the endpoint pool, and those from Vault also in its cache, which
 keeps the last value of each until the process ends.
 They are never logged, written to the AAS or returned
 by the admin API.
+
+### MQTT over TLS
+
+A broker with an `mqtts://` base is connected with TLS 1.2 or later. Its
+certificate must name the host of the base and come from a CA of the
+system, or of the PEM file `devices.mqtt.ca`, which replaces the system's
+for all device brokers and is read at the start. There is no switch to
+accept any certificate. The handshake has 10 seconds after the connection
+is made.
+
+A broker that asks for a client certificate gets the one that
+`devices.mqtt.certificates` has for its origin, `mqtts://host[:port]`, and
+none if there is no entry. Since the operator names the origin, AID content
+can not choose who sees a certificate. Unlike a password, it is not bound to
+an AID: every AID interface with that origin uses it, and so does a browse
+with a `base`. If the broker takes the certificate as a login, such as with
+Mosquitto's `use_identity_as_username`, give that login only the topics that
+all of them may use. The files are read again like those of the
+[event brokers](#event-sources).
+
+A password or a permission in `devices.writes.allow` for `mqtts://broker`
+does not apply to `mqtt://broker`, and the other way round. The loop checks
+take both as one broker if they have the default ports.
 
 ### OPC UA Certificates
 
@@ -1672,7 +1702,7 @@ not be reached or refuses the browse 502, as does a name that does not
 resolve, an untrusted certificate or a missing credential. Studio's side is
 [eclipse-basyx/basyx-studio#301](https://github.com/eclipse-basyx/basyx-studio/issues/301).
 
-With an `mqtt://` or `tcp://` base, `POST /browse` lists the topics of the
+With an `mqtt://`, `tcp://` or `mqtts://` base, `POST /browse` lists the topics of the
 broker instead: DataLink subscribes the request's `filter` (`#` by default,
 with `+` and `#` as MQTT 5.0 4.7 allows them), listens
 for 5 seconds and lists the topics it got messages on, retained ones
@@ -1939,6 +1969,8 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   client certificate alone and checks that it is bound to the certificate.
   The MQTT clients are tested against
   `internal/mqtttest`, a minimal broker in the test.
+  Another writes to, reads from and browses a Mosquitto that takes the
+  client certificate as the login.
 * A failover test runs two replicas in a kind cluster, with BaSyx Go beside
   it, and AIMCs that copy AAS sources to sinks. A replica that is stopped
   hands its AIMCs over within 20 s; one frozen with `SIGSTOP`, as after a

@@ -181,10 +181,20 @@ func TestBrokerRestart(t *testing.T) {
 	old := reconnectBackoff
 	reconnectBackoff = autopaho.NewConstantBackoff(20 * time.Millisecond)
 	t.Cleanup(func() { reconnectBackoff = old })
+	for _, scheme := range []string{"mqtt", "mqtts"} {
+		t.Run(scheme, func(t *testing.T) { restart(t, scheme) })
+	}
+}
+
+func restart(t *testing.T, scheme string) {
+	pool := localPool()
 	b := mqtttest.New(t, "")
+	if scheme == "mqtts" {
+		b, pool.MQTTSecurity.RootCAs = mqtttest.NewTLS(t, "", nil)
+	}
 	got := make(chan delivery, 64)
-	stop, err := localPool().Subscribe(t.Context(), plan.Source{Device: &aid.Property{
-		Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: "pm200/power", Type: "number",
+	stop, err := pool.Subscribe(t.Context(), plan.Source{Device: &aid.Property{
+		Binding: aid.BindingMQTT, Base: scheme + "://" + b.Addr, Href: "pm200/power", Type: "number",
 	}}, func(v any, err error) { got <- delivery{v, err} })
 	if err != nil {
 		t.Fatal(err)

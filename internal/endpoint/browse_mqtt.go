@@ -53,7 +53,7 @@ func (p *Pool) BrowseMQTT(ctx context.Context, broker *url.URL, filter string, i
 	if err != nil {
 		return nil, false, err
 	}
-	conn, err := p.guard.DialContext(ctx, "tcp", broker.Host)
+	conn, err := p.dialMQTT(ctx, broker)
 	if err != nil {
 		return nil, false, err
 	}

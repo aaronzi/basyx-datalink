@@ -455,6 +455,9 @@ func TestBrowseMQTT(t *testing.T) {
 	if f.broker.Host != "broker.local:1884" || f.filter != "pm200/+/power" {
 		t.Errorf("browsed %v %q", f.broker, f.filter)
 	}
+	if w := call(h, "Bearer "+token, `{"base": "mqtts://broker.local"}`); w.Code != http.StatusOK || f.broker.String() != "mqtts://broker.local:8883" {
+		t.Errorf("TLS: %d, browsed %v", w.Code, f.broker)
+	}
 	f.empty = true
 	if w := call(h, "Bearer "+token, `{"base": "mqtt://b"}`); !strings.Contains(w.Body.String(), `"topics":[]`) {
 		t.Errorf("no topics: %s", w.Body)
@@ -472,7 +475,7 @@ func TestBrowseMQTT(t *testing.T) {
 		{"bad filter", `{"base": "mqtt://b", "filter": "pm200#"}`, nil, http.StatusBadRequest},
 		{"shared subscription", `{"base": "mqtt://b", "filter": "$share/historian/#"}`, nil, http.StatusBadRequest},
 		{"filter for OPC UA", `{"base": "opc.tcp://h", "filter": "#"}`, nil, http.StatusBadRequest},
-		{"TLS", `{"base": "mqtts://b"}`, nil, http.StatusBadRequest},
+		{"WebSocket", `{"base": "wss://b"}`, nil, http.StatusBadRequest},
 		{"denied", `{"base": "mqtt://b"}`, fmt.Errorf("dial 10.1.2.3:1883: %w", netguard.ErrDenied), http.StatusForbidden},
 		{"unreachable", `{"base": "mqtt://b"}`, errRefused, http.StatusBadGateway},
 	} {

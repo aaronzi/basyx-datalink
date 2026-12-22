@@ -6,13 +6,17 @@
 package mqtttest
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"math/big"
 	"net"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/eclipse/paho.golang/packets"
 )
@@ -26,6 +30,7 @@ type Broker struct {
 
 	mu             sync.Mutex
 	ln             net.Listener
+	tls            *tls.Config // nil without TLS
 	beforeUnsuback func([]string)
 	refused        string
 	conn           net.Conn
@@ -59,33 +64,60 @@ func New(t testing.TB, refused string) *Broker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return serve(t, ln, refused)
+	return serve(t, ln, refused, nil)
 }
 
 // NewTLS starts a broker with TLS until the test ends. Its certificate is
-// for 127.0.0.1, signed by the authority in the pool.
-func NewTLS(t testing.TB, refused string) (*Broker, *x509.CertPool) {
+// for 127.0.0.1, signed by the authority in the pool. With clients, it
+// requires a client certificate that they signed.
+func NewTLS(t testing.TB, refused string, clients *x509.CertPool) (*Broker, *x509.CertPool) {
 	t.Helper()
-	// httptest has a certificate ready.
-	srv := httptest.NewTLSServer(nil)
-	cert := srv.TLS.Certificates[0]
+	cert := SelfSigned(t)
 	pool := x509.NewCertPool()
-	pool.AddCert(srv.Certificate())
-	srv.Close()
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	pool.AddCert(cert.Leaf)
+	cfg := &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	if clients != nil {
+		cfg.ClientAuth, cfg.ClientCAs = tls.RequireAndVerifyClientCert, clients
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return serve(t, ln, refused), pool
+	return serve(t, ln, refused, cfg), pool
 }
 
-func serve(t testing.TB, ln net.Listener, refused string) *Broker {
-	b := &Broker{Addr: ln.Addr().String(), refused: refused, Subscribed: make(chan string, 16), subscribes: map[string]int{}, qos: map[string]byte{}}
+// SelfSigned makes a certificate for 127.0.0.1 that is its own authority,
+// for servers and clients.
+func SelfSigned(t testing.TB) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
+
+func serve(t testing.TB, ln net.Listener, refused string, cfg *tls.Config) *Broker {
+	b := &Broker{Addr: ln.Addr().String(), tls: cfg, refused: refused, Subscribed: make(chan string, 16), subscribes: map[string]int{}, qos: map[string]byte{}}
 	b.accept(t, ln)
 	return b
 }
 
 func (b *Broker) accept(t testing.TB, ln net.Listener) {
+	if b.tls != nil {
+		ln = tls.NewListener(ln, b.tls)
+	}
 	t.Cleanup(func() { _ = ln.Close() })
 	b.mu.Lock()
 	b.ln = ln
@@ -113,7 +145,7 @@ func (b *Broker) Stop() {
 	b.Drop()
 }
 
-// Restart accepts connections at the same address again, without TLS.
+// Restart accepts connections at the same address again.
 func (b *Broker) Restart(t testing.TB) {
 	t.Helper()
 	ln, err := net.Listen("tcp", b.Addr)

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -151,11 +152,10 @@ func node(submodel, path string, d *aid.Property) string {
 	switch {
 	case d != nil && d.SparkplugMetric != "":
 		// A command changes the same metric that DDATA reports.
-		u, err := aid.MQTTBroker(d.Base)
-		if err == nil {
+		if broker, err := brokerNode(d.Base); err == nil {
 			parts := strings.Split(d.Href, "/")
 			parts[2] = "DDATA"
-			return "mqtt://" + u.Host + "#" + strings.Join(parts, "/") + "#" + d.SparkplugMetric
+			return broker + "#" + strings.Join(parts, "/") + "#" + d.SparkplugMetric
 		}
 	case d != nil && d.Modbus != nil:
 		m := d.Modbus
@@ -202,17 +202,31 @@ func node(submodel, path string, d *aid.Property) string {
 // property by its URL and an MQTT property by its broker and topic, so that
 // the definitions that read and write one datapoint are one node.
 // shortcut: URLs and brokers are compared as written, apart from MQTT's
-// default port; normalize them if one device is named in two ways.
+// default ports; normalize them if one device is named in two ways.
 func loopNode(submodel, path string, d *aid.Property) string {
 	switch {
 	case d != nil && d.Binding == aid.BindingHTTP:
 		return d.Href
 	case d != nil && d.Binding == aid.BindingMQTT && d.SparkplugMetric == "":
-		if u, err := aid.MQTTBroker(d.Base); err == nil {
-			return "mqtt://" + u.Host + "#" + d.Href
+		if broker, err := brokerNode(d.Base); err == nil {
+			return broker + "#" + d.Href
 		}
 	}
 	return node(submodel, path, d)
+}
+
+// brokerNode names an MQTT broker, with and without TLS alike.
+// shortcut: by the default ports 1883 and 8883; let the configuration name
+// the origins of one broker if others matter.
+func brokerNode(base string) (string, error) {
+	u, err := aid.MQTTBroker(base)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme == "mqtts" && u.Port() == "8883" {
+		u.Host = net.JoinHostPort(u.Hostname(), "1883")
+	}
+	return "mqtt://" + u.Host, nil
 }
 
 // submodel is the submodel a source reads: the AID's for a device.

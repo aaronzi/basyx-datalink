@@ -359,14 +359,19 @@ func (p *Property) resolveMQTT(controlPacket string, write bool) error {
 
 // MQTTTopic is the topic an MQTT form's href names under the base.
 func MQTTTopic(base, href string) (string, error) {
-	u, err := baseURL(base, "mqtt", "tcp")
+	u, err := baseURL(base, "mqtt", "tcp", "mqtts")
 	if err != nil {
 		return "", err
 	}
 	if t, err := url.Parse(href); err == nil && t.IsAbs() {
 		// mqtt and tcp both mean MQTT on port 1883 by default.
-		broker := func(u url.URL) string { u.Scheme = "mqtt"; return secrets.Origin(u.String()) }
-		if t.Scheme != "mqtt" && t.Scheme != "tcp" || broker(*t) != broker(*u) {
+		broker := func(u url.URL) string {
+			if u.Scheme == "tcp" {
+				u.Scheme = "mqtt"
+			}
+			return secrets.Origin(u.String())
+		}
+		if broker(*t) != broker(*u) {
 			return "", fmt.Errorf("href %q leaves the endpoint's base %q", href, base)
 		}
 		href = t.Path
@@ -381,14 +386,18 @@ func MQTTTopic(base, href string) (string, error) {
 }
 
 // MQTTBroker parses the base of an MQTT interface: mqtt:// or tcp://, both
-// plain MQTT, with port 1883 if it has none.
+// plain MQTT, with port 1883 if it has none, or mqtts:// with 8883.
 func MQTTBroker(base string) (*url.URL, error) {
-	u, err := baseURL(base, "mqtt", "tcp")
+	u, err := baseURL(base, "mqtt", "tcp", "mqtts")
 	if err != nil {
 		return nil, err
 	}
 	if u.Port() == "" {
-		u.Host = net.JoinHostPort(u.Hostname(), "1883")
+		port := "1883"
+		if u.Scheme == "mqtts" {
+			port = "8883"
+		}
+		u.Host = net.JoinHostPort(u.Hostname(), port)
 	}
 	return u, nil
 }

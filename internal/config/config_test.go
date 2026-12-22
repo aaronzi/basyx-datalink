@@ -253,6 +253,31 @@ func TestBrokerClientCertificates(t *testing.T) {
 	}
 }
 
+func TestDeviceClientCertificates(t *testing.T) {
+	const one = "      - { origin: \"mqtts://b\", certificate: /c.pem, key: /k.pem }\n"
+	for text, ok := range map[string]bool{
+		one: true,
+		one + "      - { origin: \"mqtts://b:8884\", certificate: /c.pem, key: /k.pem }\n": true,
+		one + "      - { origin: \"mqtts://B:8883\", certificate: /c.pem, key: /k.pem }\n": false, // twice
+		"      - { origin: \"mqtt://b\", certificate: /c.pem, key: /k.pem }\n":             false,
+		"      - { origin: \"mqtts://b/x\", certificate: /c.pem, key: /k.pem }\n":          false,
+		"      - { origin: \"mqtts://b\", certificate: /c.pem }\n":                         false,
+		"      - { certificate: /c.pem, key: /k.pem }\n":                                   false,
+	} {
+		path := filepath.Join(t.TempDir(), "datalink.yaml")
+		if err := os.WriteFile(path, []byte("aas:\n  submodelRepository: http://x\ndevices:\n  mqtt:\n    ca: /ca.pem\n    certificates:\n"+text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", text, err)
+		}
+		if ok && err == nil && (c.Devices.MQTT.CA != "/ca.pem" || c.Devices.MQTT.Certificates[0].Key != "/k.pem") {
+			t.Errorf("%+v", c.Devices.MQTT)
+		}
+	}
+}
+
 func TestInvalidValues(t *testing.T) {
 	cases := map[string]string{
 		"zero queue":                  "aas:\n  submodelRepository: http://x\n  writes:\n    queues: {'urn:aimc#0': 0}\n",
