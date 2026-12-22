@@ -79,8 +79,14 @@ var (
 		metric.WithDescription("Evaluations of a plan by result: ok, error, or waiting for sources a transformation needs"),
 		metric.WithExplicitBucketBoundaries(0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1))
 	luaErrors, _ = meter.Int64Counter("datalink.lua.errors", metric.WithDescription("Evaluations that failed with an error of the transformation"))
+	replaced, _  = meter.Int64Counter("datalink.source.replaced", metric.WithDescription("Source updates superseded before evaluation"))
 	reads, _     = meter.Int64Counter("datalink.reads", metric.WithDescription("Values and errors that sources delivered, by endpoint origin, or aas for AAS sources, and result"))
 )
+
+// InitMetrics exposes zero counters before the first overload.
+func InitMetrics(ctx context.Context) {
+	replaced.Add(ctx, 0)
+}
 
 var tracer = otel.Tracer("github.com/eclipse-basyx/basyx-datalink/internal/runtime")
 
@@ -343,6 +349,9 @@ func (r *Runner) send(us ...update) {
 			}
 			reads.Add(context.Background(), 1, opt)
 		}
+		if _, exists := r.latest[u.source]; exists {
+			replaced.Add(context.Background(), 1)
+		}
 		r.latest[u.source] = u
 	}
 	r.mu.Unlock()
@@ -428,6 +437,11 @@ func (r *Runner) run(ctx context.Context) {
 			before = maps.Clone(values)
 		}
 		r.mu.Lock()
+		// A second wake can arrive before the first takes all updates.
+		if len(r.latest) == 0 {
+			r.mu.Unlock()
+			continue
+		}
 		for _, u := range r.latest {
 			// A value from DataLink's own write is left out of the values,
 			// so that a change of another source does not send it either.

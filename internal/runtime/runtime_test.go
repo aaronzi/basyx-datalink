@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -437,6 +438,26 @@ func TestSubscribeIsRetried(t *testing.T) {
 	waitFor(t, "x 4", func() bool { return sinks.get("x") == 4.0 })
 }
 
+func TestReplacedBeforeEvaluation(t *testing.T) {
+	telemetrytest.Start()
+	synctest.Test(t, func(t *testing.T) {
+		before := telemetrytest.Value(t, "datalink.source.replaced")
+		sources, sinks := &fakeSources{}, newSinks()
+		p := plan.Plan{Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x"}}}
+		r := Start(t.Context(), p, sources, sinks, quiet)
+		synctest.Wait()
+		// One lock holds the runner until all three deliveries are in.
+		r.send(update{source: "x", value: 1.0}, update{source: "x", value: 2.0}, update{source: "x", value: 3.0})
+		synctest.Wait()
+		r.wake <- struct{}{} // another delivery woke the runner before it took the batch
+		synctest.Wait()
+		r.Stop()
+		if got := telemetrytest.Value(t, "datalink.source.replaced") - before; got != 2 || !slices.Equal(sinks.history, []any{3.0}) {
+			t.Fatalf("replacements %v, evaluations %v", got, sinks.history)
+		}
+	})
+}
+
 func TestSlowPlanDoesNotBlockDelivery(t *testing.T) {
 	// MQTT delivers from one goroutine per broker, so delivery must not wait
 	// for a plan that is busy.
@@ -777,5 +798,22 @@ func TestReadEvents(t *testing.T) {
 	}
 	if want := map[string]string{"a": "a is down", "b": ""}; !maps.Equal(got, want) {
 		t.Errorf("read events %v, want %v", got, want)
+	}
+}
+
+func TestSourceReplacementSeries(t *testing.T) {
+	telemetrytest.Start()
+	InitMetrics(t.Context())
+	const name = "datalink.source.replaced"
+	before := telemetrytest.UnlabelledCounter(t, name)
+	for i := range 1000 {
+		id := fmt.Sprintf("urn:aimc#%d", i)
+		p := plan.Plan{ID: id, Fingerprint: id, Sources: []plan.Source{{ID: id, Device: &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://broker:1883", Href: id}}}, Sinks: []plan.Sink{{ID: id, Path: id}}}
+		r := Start(t.Context(), p, &fakeSources{}, newSinks(), quiet)
+		r.send(update{source: id, value: id}, update{source: id, value: "new" + id})
+		r.Stop()
+	}
+	if got := telemetrytest.UnlabelledCounter(t, name) - before; got != 1000 {
+		t.Fatalf("got %d replacements", got)
 	}
 }

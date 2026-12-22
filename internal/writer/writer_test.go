@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
@@ -139,6 +140,58 @@ func TestCoalesceAndSkipUnchanged(t *testing.T) {
 	eventually(t, r, "3", "urn:other=9") // not "3", "3", …
 	_ = write(w, p, sink, 4.5)
 	eventually(t, r, "3", "urn:other=9", "4.5")
+}
+
+func TestDeliveryMetrics(t *testing.T) {
+	telemetrytest.Start()
+	synctest.Test(t, func(t *testing.T) {
+		diff := func(name string) func() float64 {
+			start := telemetrytest.Value(t, name)
+			return func() float64 { return telemetrytest.Value(t, name) - start }
+		}
+		changed, same, limited := diff("datalink.sink.replaced"), diff("datalink.sink.unchanged"), diff("datalink.writes.delayed")
+		r := &recorder{}
+		w := newWriter(r)
+		w.interval = time.Second
+		for _, v := range []float64{1, 2, 3, 3} {
+			if err := write(w, p, sink, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(t, w)
+		time.Sleep(500 * time.Millisecond)
+		synctest.Wait()
+		if n, age := w.Backlog(); n != 1 || age != 500*time.Millisecond {
+			t.Fatalf("waiting %d, age %v", n, age)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !slices.Equal(r.got(), []string{"urn:sm=3"}) {
+			t.Fatal(r.got())
+		}
+		_ = write(w, p, sink, 3.0)
+		if n, age := w.Backlog(); n != 0 || age != 0 {
+			t.Fatalf("drained %d, age %v", n, age)
+		}
+		r.fail, r.failWith = 1, errors.New("down")
+		_ = write(w, p, sink, 4.0)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if changed() != 2 || same() != 2 || limited() != 2 || r.attempts != 3 {
+			t.Fatalf("replaced %v, unchanged %v, delayed %v, attempts %d", changed(), same(), limited(), r.attempts)
+		}
+		_ = write(w, p, sink, 5.0)
+		synctest.Wait()
+		w.Forget(p)
+		if n, age := w.Backlog(); n != 0 || age != 0 {
+			t.Fatalf("forgotten %d, age %v", n, age)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if r.attempts != 3 {
+			t.Fatalf("sent forgotten value: %v", r.got())
+		}
+	})
 }
 
 func TestNewValueDuringWrite(t *testing.T) {

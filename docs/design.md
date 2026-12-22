@@ -1683,6 +1683,19 @@ Studio's ADR 0055 keeps live device access out of Studio.
   * `datalink_writes_total{result}`, writes to the AAS: `ok`, `refused` by
     the server, or `failed` and retried. The AAS client picks the server,
     so writes are not by endpoint;
+  * `datalink_source_replaced_total` counts source updates (values or
+    errors) overwritten before evaluation, including repeated samples.
+  * `datalink_sink_replaced_total` counts changed AAS values that replace
+    a waiting value. Retrying a failed PATCH adds no replacement.
+  * `datalink_sink_unchanged_total` counts values suppressed because they
+    match the waiting value or the last written or recently refused value.
+  * `datalink_writes_delayed_total` counts each selected AAS write that
+    waits for a rate-limit tick once, even across retries. A delay alone
+    does not imply a lost value.
+  * `datalink_writes_pending` counts outstanding AAS values on this replica,
+    including the active write while it waits for a tick or a response.
+    `datalink_writes_oldest_seconds` measures seconds since the oldest
+    entered the writer, including backoff. Both gauges read zero when empty.
   * `datalink_connections{protocol}`, the MQTT, Modbus, EtherNet/IP, S7 and OPC UA
     connections DataLink holds. MQTT connections and unsecured OPC UA
     sessions reconnect on their own and count while they do, so a broker
@@ -1695,6 +1708,19 @@ Studio's ADR 0055 keeps live device access out of Studio.
 
   The metrics name device origins but no values. Like the probes they need
   no token, so the port should be reachable only by the monitoring.
+
+  To see which stage replaces updates, graph the two rates in updates per
+  second with PromQL. These series carry no mapping, topic or value labels.
+
+  ```promql
+  rate(datalink_source_replaced_total[5m])
+  rate(datalink_sink_replaced_total[5m])
+  ```
+
+  For a single source and sink sending distinct values, compare successful
+  reads with successful writes after drain. Subtract both replacement
+  counts. Check errors and retries before attributing any remaining gap.
+  Messages sent but never delivered to the runner are a separate gap.
 * Traces, with OpenTelemetry over OTLP/HTTP to `traces.endpoint`, the
   collector's URL for traces, used as it is:
   * `evaluate`, a span per evaluation, with the plan, its result as in the

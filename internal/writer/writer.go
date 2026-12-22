@@ -35,6 +35,8 @@ import (
 type key struct{ plan, sink string }
 
 type item struct {
+	queued  time.Time
+	delayed bool
 	planID  string // for logs
 	sink    plan.Sink
 	lexical string
@@ -51,20 +53,22 @@ type Writer struct {
 	// of others are held back, even while their plans stop. All if nil.
 	Owns func(planID string) bool
 
-	mu       sync.Mutex
-	pending  map[key]*item
-	order    []key
-	live     map[key]bool
-	last     map[key]string    // last lexical value written, or refused for good
-	written  map[key]written   // last value written, for the status
-	failures map[key]int       // failed writes since the last success
-	held     map[key]time.Time // no write before this time, after a failure
-	failed   map[key]failure   // since the last success, for the status
-	refused  map[key]time.Time // when the server refused the last value
-	retry    time.Duration     // after which a refused value is sent again
-	recheck  time.Duration     // after which held-back values are checked again
-	waiting  bool              // a recheck is due
-	wake     chan struct{}
+	mu        sync.Mutex
+	active    *item // selected, including time waiting for a tick and the PATCH
+	activeKey key
+	pending   map[key]*item
+	order     []key
+	live      map[key]bool
+	last      map[key]string    // last lexical value written, or refused for good
+	written   map[key]written   // last value written, for the status
+	failures  map[key]int       // failed writes since the last success
+	held      map[key]time.Time // no write before this time, after a failure
+	failed    map[key]failure   // since the last success, for the status
+	refused   map[key]time.Time // when the server refused the last value
+	retry     time.Duration     // after which a refused value is sent again
+	recheck   time.Duration     // after which held-back values are checked again
+	waiting   bool              // a recheck is due
+	wake      chan struct{}
 	// elements are the last values written to each element, by submodel
 	// and path, for the loop check of plans that write to devices.
 	elements map[string]elementWrite
@@ -142,15 +146,23 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 	}
 	for _, it := range items {
 		k := key{p.Fingerprint, it.sink.ID}
-		_, pending := w.pending[k]
+		prev, pending := w.pending[k]
 		// A refused value goes again after retry, in case the server's
 		// access rules or model changed meanwhile.
 		at, refused := w.refused[k]
 		if last, ok := w.last[k]; ok && !pending && last == it.lexical && !(refused && time.Since(at) >= w.retry) {
+			unchanged.Add(ctx, 1)
 			continue
 		}
-		if !pending {
+		it.queued = time.Now()
+		switch {
+		case !pending:
 			w.order = append(w.order, k)
+		case prev.lexical == it.lexical:
+			unchanged.Add(ctx, 1)
+			continue
+		default:
+			replaced.Add(ctx, 1)
 		}
 		w.live[k] = true
 		w.pending[k] = it
@@ -159,10 +171,34 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 	return nil
 }
 
+// Backlog counts outstanding AAS values and gives the age of the oldest.
+func (w *Writer) Backlog() (int64, time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := int64(len(w.pending))
+	var oldest time.Time
+	if w.active != nil {
+		n++
+		oldest = w.active.queued
+	}
+	for _, it := range w.pending {
+		if oldest.IsZero() || it.queued.Before(oldest) {
+			oldest = it.queued
+		}
+	}
+	if n == 0 {
+		return 0, 0
+	}
+	return n, time.Since(oldest)
+}
+
 // Forget drops what the writer holds for a stopped plan.
 func (w *Writer) Forget(p *plan.Plan) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.activeKey.plan == p.Fingerprint {
+		w.active = nil
+	}
 	for k := range w.live {
 		if k.plan == p.Fingerprint {
 			delete(w.live, k)
@@ -263,8 +299,24 @@ func (w *Writer) Run(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+			default:
+				if !it.delayed {
+					delayed.Add(ctx, 1)
+					it.delayed = true
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
 			}
-			w.send(ctx, k, it)
+			// Forget can withdraw a selected write while it waits for a tick.
+			w.mu.Lock()
+			active := w.active == it
+			w.mu.Unlock()
+			if active {
+				w.send(ctx, k, it)
+			}
 		}
 	}
 }
@@ -289,6 +341,7 @@ func (w *Writer) next() (key, *item) {
 			kept = append(kept, k)
 		case next == nil && !now.Before(w.held[k]):
 			found, next = k, it
+			w.activeKey, w.active = k, it
 			delete(w.pending, k)
 			// Until the write returns, the AAS may hold either value, so
 			// any new value is queued, even one equal to the last written.
@@ -313,12 +366,23 @@ func (w *Writer) next() (key, *item) {
 var tracer = otel.Tracer("github.com/eclipse-basyx/basyx-datalink/internal/writer")
 
 var (
-	writes, _ = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/writer").Int64Counter("datalink.writes",
+	meter        = otel.Meter("github.com/eclipse-basyx/basyx-datalink/internal/writer")
+	replaced, _  = meter.Int64Counter("datalink.sink.replaced", metric.WithDescription("Changed pending AAS values replaced before writing"))
+	unchanged, _ = meter.Int64Counter("datalink.sink.unchanged", metric.WithDescription("Unchanged AAS values suppressed"))
+	delayed, _   = meter.Int64Counter("datalink.writes.delayed", metric.WithDescription("AAS writes that had to wait for a rate limit tick"))
+	writes, _    = meter.Int64Counter("datalink.writes",
 		metric.WithDescription("Writes to the AAS by result: ok, refused by the AAS, or failed and retried"))
 	writeOK      = metric.WithAttributeSet(attribute.NewSet(attribute.String("result", "ok")))
 	writeRefused = metric.WithAttributeSet(attribute.NewSet(attribute.String("result", "refused")))
 	writeFailed  = metric.WithAttributeSet(attribute.NewSet(attribute.String("result", "failed")))
 )
+
+// InitMetrics exposes zero counters before the first overload.
+func InitMetrics(ctx context.Context) {
+	replaced.Add(ctx, 0)
+	unchanged.Add(ctx, 0)
+	delayed.Add(ctx, 0)
+}
 
 func (w *Writer) send(ctx context.Context, k key, it *item) {
 	// A span per attempt, under the evaluation that gave the value. Values
@@ -352,9 +416,10 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 		// drops it if no running plan writes the element.
 		w.elements[it.sink.Submodel+"\x00"+it.sink.Path] = elementWrite{it.planID, it.lexical, it.sink.ValueType}
 	}
-	if !w.live[k] {
+	if w.active != it {
 		return
 	}
+	w.active = nil
 	if err == nil {
 		w.last[k] = it.lexical
 		w.written[k] = written{it.lexical, time.Now()}

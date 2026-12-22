@@ -153,7 +153,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	devices.Owns = owned(replicas)
 	supervisor.Devices, supervisor.WroteTo, supervisor.Retain = devices, w.WroteTo, w.Retain
 	if cfg.Metrics.Listen != "" {
-		_, stopMetrics, err := serveMetrics(cfg.Metrics.Listen, supervisor.Status, log)
+		_, stopMetrics, err := serveMetrics(cfg.Metrics.Listen, supervisor.Status, w, log)
 		if err != nil {
 			return err
 		}
@@ -324,6 +324,8 @@ var metrics = sync.OnceValues(func() (*prometheus.Registry, error) {
 		return nil, err
 	}
 	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter)))
+	runtime.InitMetrics(context.Background())
+	writer.InitMetrics(context.Background())
 	return registry, nil
 })
 
@@ -345,7 +347,7 @@ func tracerProvider(ctx context.Context, endpoint string) (*sdktrace.TracerProvi
 
 // serveMetrics serves GET /metrics for Prometheus at addr, with the plans by
 // state, until the returned function is called.
-func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) (string, func(), error) {
+func serveMetrics(addr string, plans func() []runtime.Status, w *writer.Writer, log *slog.Logger) (string, func(), error) {
 	registry, err := metrics()
 	if err != nil {
 		return "", nil, err
@@ -355,7 +357,18 @@ func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) 
 	if err != nil {
 		return "", nil, err
 	}
+	pending, err := meter.Int64ObservableGauge("datalink.writes.pending", metric.WithDescription("Outstanding AAS writes, including the active request"))
+	if err != nil {
+		return "", nil, err
+	}
+	oldest, err := meter.Float64ObservableGauge("datalink.writes.oldest", metric.WithUnit("s"), metric.WithDescription("Age of the oldest outstanding AAS write"))
+	if err != nil {
+		return "", nil, err
+	}
 	callback, err := meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		count, age := w.Backlog()
+		o.ObserveInt64(pending, count)
+		o.ObserveFloat64(oldest, age.Seconds())
 		// Every state, so that a state no plan has shows as 0.
 		n := map[string]int64{"starting": 0, "running": 0, "degraded": 0, "failing": 0, "invalid": 0}
 		for _, s := range plans() {
@@ -365,7 +378,7 @@ func serveMetrics(addr string, plans func() []runtime.Status, log *slog.Logger) 
 			o.ObserveInt64(gauge, count, metric.WithAttributes(attribute.String("state", state)))
 		}
 		return nil
-	}, gauge)
+	}, gauge, pending, oldest)
 	if err != nil {
 		return "", nil, err
 	}

@@ -92,3 +92,26 @@ func Value(t testing.TB, name string, attrs ...attribute.KeyValue) float64 {
 	}
 	return v
 }
+
+// UnlabelledCounter reads a counter expected to have exactly one series.
+func UnlabelledCounter(t testing.TB, name string) int64 {
+	t.Helper()
+	Start()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == name {
+				points := m.Data.(metricdata.Sum[int64]).DataPoints
+				if len(points) != 1 || points[0].Attributes.Len() != 0 {
+					t.Fatalf("%s: expected one unlabelled series, got %d series", name, len(points))
+				}
+				return points[0].Value
+			}
+		}
+	}
+	t.Fatalf("no counter %s", name)
+	return 0
+}
