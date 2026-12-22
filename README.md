@@ -35,8 +35,8 @@ DataLink reads the standard AID and AIMC submodels from BaSyx and runs the mappi
 
 ## Supported protocols
 
-DataLink [0.3.0](CHANGELOG.md#030-2026-12-21) supports the protocols below.
-If you already write to devices, check the [upgrade notes](CHANGELOG.md#upgrading-from-020).
+DataLink [0.4.0](CHANGELOG.md#040-2026-12-22) supports the protocols below.
+If your mappings have Lua transformations, check the [upgrade notes](CHANGELOG.md#upgrading-from-030).
 
 | Protocol | Read | Write |
 | --- | --- | --- |
@@ -127,13 +127,13 @@ docker compose --file examples/pm-200/docker-compose.yml down
 
 The [Docker Hub image](https://hub.docker.com/r/eclipsebasyx/datalink)
 runs as a non-root user on `linux/amd64`, `linux/arm64` and `linux/arm/v7`.
-To run version `0.3.0` with your own `datalink.yaml`, mount the file
+To run version `0.4.0` with your own `datalink.yaml`, mount the file
 read-only and expose the admin API locally.
 
 ```bash
 docker run -p 127.0.0.1:8081:8081 \
   -v ./datalink.yaml:/etc/datalink/datalink.yaml:ro \
-  eclipsebasyx/datalink:0.3.0 -config /etc/datalink/datalink.yaml
+  eclipsebasyx/datalink:0.4.0 -config /etc/datalink/datalink.yaml
 ```
 
 The [configuration](docs/design.md#configuration) section of the design
@@ -267,13 +267,13 @@ Report vulnerabilities privately using the [security policy](SECURITY.md). The i
 the release workflow of its tag:
 
 ```bash
-cosign verify eclipsebasyx/datalink:0.3.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.3.0
+cosign verify eclipsebasyx/datalink:0.4.0 --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/eclipse-basyx/basyx-datalink/.github/workflows/release.yml@refs/tags/v0.4.0
 ```
 
 Its SBOM and build provenance are attached as attestations:
 
 ```bash
-docker buildx imagetools inspect eclipsebasyx/datalink:0.3.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect eclipsebasyx/datalink:0.4.0 --format '{{ json .SBOM }}'
 ```
 
 ## License

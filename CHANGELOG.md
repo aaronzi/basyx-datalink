@@ -6,6 +6,83 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## 0.4.0 (2026-12-22)
+
+DataLink connects to MQTT devices over TLS, delivers the values of
+selected mappings in order, and limits the memory of Lua transformations.
+It reconnects to MQTT brokers within seconds.
+
+### Upgrading from 0.3.0
+
+Lua transformations now run in worker processes with a memory limit. If
+your mappings have transformations, check these before you upgrade:
+
+* On Linux, a transformation that needs more than `lua.memoryLimitMiB`
+  (128) makes its mapping `failing`. The memory for its source values
+  counts too. Raise the limit if a mapping needs more.
+* The container needs memory for the workers. Each can take
+  `lua.memoryLimitMiB` and about 30 MiB. With the defaults and 4 or more
+  CPUs, that is up to about 630 MiB on top of DataLink's own memory. For a
+  small container, lower `lua.memoryLimitMiB` (at least 16) and
+  `lua.workers`. DataLink's process metrics do not include the workers, so
+  watch the memory of the container.
+* At most `lua.workers` transformations run at the same time, by default
+  the number of CPUs and at most 4. The others wait, which does not count
+  towards `lua.timeout`.
+* A transformation that returns more than 4 MiB is an error.
+* In our benchmark, a small transformation takes 57 µs instead of 27 µs,
+  and about 0.9 ms with a source value of 1 MiB.
+
+See [Transformations](docs/design.md#transformations).
+
+### Fixes
+
+* After a broker outage, DataLink could wait up to 10 minutes before it
+  tried the broker again, and missed the messages of that time. Device
+  brokers and the MQTT event source now wait one to five seconds between
+  attempts (#79). They also ping every 10 seconds instead of 30, to notice
+  a broker that vanished. Each failed attempt logs a warning, so a long
+  outage logs more than before.
+* A Lua transformation that allocated without end could stop DataLink and
+  with it all mappings. On Linux, only its own mapping fails now (#82). On
+  other systems there is no memory limit, and DataLink warns at the start.
+* If the allowlist names a host with several addresses, one that does not
+  answer no longer keeps DataLink from trying the others (#79).
+* With Kubernetes Leases, a replica that takes over a mapping reads the
+  AAS first and normally does not write a value again that is already
+  there (#74). If the read fails or takes too long, it writes as before.
+
+### New
+
+* MQTT devices over TLS (#80): the AID `base` can be `mqtts://`, on port
+  8883 by default. `devices.mqtt.ca` names the CAs to trust instead of the
+  system's, and `devices.mqtt.certificates` the client certificate for a
+  broker. Every AID interface with that broker's origin uses the
+  certificate. The certificate and the host name of the broker are always
+  checked. See [MQTT over TLS](docs/design.md#mqtt-over-tls).
+* Ordered delivery (#65): `aas.writes.queues` gives a mapping with AAS
+  Property sinks a queue of a fixed size, so that it writes the values one
+  by one in the order of arrival. The key is the AIMC ID with the position
+  of the mapping, such as `urn:example:aimc#0`, so check it when you add,
+  remove or reorder mappings. A full queue drops incoming values and counts
+  them in `datalink_queue_overflows_total`. The queue is lost when DataLink
+  restarts, the mapping changes or another replica takes it over. By
+  default DataLink still writes only the latest value. See
+  [Ordered delivery](docs/design.md#ordered-delivery-to-aas-properties).
+* New metrics count the values that were replaced before they were written
+  and the writes that the rate limit delayed. They also show how many
+  writes still wait and for how long (#64). See
+  [Observability](docs/design.md#observability). `GET /mappings` gives
+  `queued` and `oldest` for a mapping with a queue.
+* The repository has [benchmarks](benchmarks/README.md) that compare
+  DataLink with other mappers when writing to BaSyx Go.
+
+### Known issues
+
+* DataLink's memory use grew by 27 to 56% in hour-long runs at
+  1,000 updates per second, measured on a build before this release. The
+  cause is not known yet (#81).
+
 ## 0.3.0 (2026-12-21)
 
 DataLink adds seven device protocols and Sparkplug B over MQTT.
