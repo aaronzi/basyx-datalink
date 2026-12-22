@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/eclipse-basyx/basyx-datalink/internal/runtime
+cpu: Apple M4 Pro
+BenchmarkDirectEvaluation-2   	164937835	         7.129 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDirectEvaluation-2   	171384541	         7.081 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDirectEvaluation-2   	168842476	         7.096 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDirectEvaluation-2   	177862624	         6.857 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDirectEvaluation-2   	169329121	         7.072 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/eclipse-basyx/basyx-datalink/internal/runtime	6.283s

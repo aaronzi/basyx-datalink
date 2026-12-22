@@ -116,7 +116,8 @@ only `TestFailover`.
 
 ## One Property at 1,000 updates per second
 
-See the [ordered and Camel trials](results/hot/README.md).
+See the [ordered and Camel trials](results/hot/README.md) and
+[latency profiles and candidate results](results/latency/README.md).
 Use a fresh stack for each run. These commands use the [merged Go
 fixture](https://github.com/eclipse-basyx/basyx-datalink/tree/0c7509e9b6c396a5b7ff89d65ab33e7f60bfe1fd/benchmarks).
 The runner builds the mapper from the local checkout and verifies
@@ -124,7 +125,7 @@ its running image ID in `running.txt`. It records the measured
 service's image ID there for the other controls too.
 
 ```sh
-for mode in serial latest queued queued queued camel camel4096 camel camel4096 camel camel4096; do
+for mode in serial latest queued queued queued queued queued camel camel4096 camel camel4096 camel camel4096; do
     benchmarks/reliability/run.sh hot "$mode" 10000 || echo "Inspect $mode summary"
 done
 ```
@@ -156,7 +157,8 @@ checked independently. An unsuccessful attempt fails the run even
 if a retry succeeds. A
 publish error, missing reference delivery, disconnect or excessive lag
 makes the result inconclusive under the input checks above. Keep these
-runs and repeat until there are three valid runs for each ordered and Camel setting.
+runs and repeat until there are at least five valid ordered trials and
+three valid trials per Camel setting.
 
 In `events.jsonl`, inputs contain dispatch and reference times indexed
 by sequence, with zero for a missing reference. Each response records
@@ -175,3 +177,10 @@ The oldest age is the maximum sampled age across the runner and writer.
 Counter changes exclude warm-up. CPU is in cores and working set in
 bytes during the scheduled minute. Latency percentiles use nearest
 rank from dispatch to first matching success, including drain.
+
+For ordered DataLink each valid trial must also have p95 below 50 ms
+and p99 below 100 ms. The summary checks these after delivery and backlog.
+Pool individual intervals across all valid trials of one configuration
+for the aggregate percentiles. Keep inconclusive trials and instrumented
+runs separate. The [earlier trials](results/hot/README.md) predate the
+latency thresholds.

@@ -1,0 +1,11 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/eclipse-basyx/basyx-datalink/internal/writer
+cpu: Apple M4 Pro
+BenchmarkOrderedWrite-2   	  780114	      1534 ns/op	    1280 B/op	      18 allocs/op
+BenchmarkOrderedWrite-2   	  765116	      1598 ns/op	    1280 B/op	      18 allocs/op
+BenchmarkOrderedWrite-2   	  770295	      1525 ns/op	    1280 B/op	      18 allocs/op
+BenchmarkOrderedWrite-2   	  794008	      1541 ns/op	    1280 B/op	      18 allocs/op
+BenchmarkOrderedWrite-2   	  792736	      1524 ns/op	    1280 B/op	      18 allocs/op
+PASS
+ok  	github.com/eclipse-basyx/basyx-datalink/internal/writer	6.325s

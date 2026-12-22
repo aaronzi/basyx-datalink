@@ -1,0 +1,144 @@
+diff --git a/benchmarks/reliability/hot.py b/benchmarks/reliability/hot.py
+index b6192d1..1414250 100644
+--- a/benchmarks/reliability/hot.py
++++ b/benchmarks/reliability/hot.py
+@@ -145,0 +146 @@ def drive(mode):
++        emit("observer", timing=[[w["Entered"], w["Forwarded"], w["At"]] for w in batch])
+diff --git a/benchmarks/reliability/run.sh b/benchmarks/reliability/run.sh
+index 62260e3..a9a8868 100755
+--- a/benchmarks/reliability/run.sh
++++ b/benchmarks/reliability/run.sh
+@@ -38,0 +39,7 @@ fi
++sed -i.bak -e '/^type write struct {/a\
++    Entered, Forwarded int64
++' -e '/b, err := io.ReadAll/i\
++        entered := time.Now().UnixNano()
++' -e '/proxy.ServeHTTP(response, req)/i\
++        forwarded := time.Now().UnixNano()
++' -e 's/write{req.Method,/write{entered, forwarded, req.Method,/' "$out/fixture/benchmarks/shared/main.go"
+@@ -65 +72,6 @@ fi
+-trap 'docker compose down -v' EXIT
++finish() {
++    docker compose logs --no-log-prefix datalink | grep '^STAGE' >"$out/gc.txt" || true
++    docker compose cp datalink:/tmp/timing.csv "$out/timing.csv" || true
++    docker compose down -v
++}
++trap finish EXIT
+diff --git a/internal/endpoint/endpoint.go b/internal/endpoint/endpoint.go
+index 677c80e..8e28ef4 100644
+--- a/internal/endpoint/endpoint.go
++++ b/internal/endpoint/endpoint.go
+@@ -17,0 +18 @@ import (
++	"github.com/eclipse-basyx/basyx-datalink/internal/latency"
+@@ -590,0 +592 @@ func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
++	latency.Received.Store(latency.Stamp())
+diff --git a/internal/latency/profile.go b/internal/latency/profile.go
+new file mode 100644
+index 0000000..80f8c22
+--- /dev/null
++++ b/internal/latency/profile.go
+@@ -0,0 +1,75 @@
++// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
++// SPDX-License-Identifier: MIT
++
++// Package latency instruments only the benchmark's single-source, single-sink trial.
++package latency
++
++import (
++	"bufio"
++	"context"
++	"fmt"
++	"net/http/httptrace"
++	"os"
++	"runtime"
++	"strconv"
++	"strings"
++	"sync/atomic"
++	"time"
++)
++
++// A fresh mapper handles a warm-up (index 0) and one 60,000-value run.
++type Point struct {
++	Received, Admitted, Eval, Ready, Selected int64
++	Got, Sent                                 atomic.Int64
++	Reuse                                     atomic.Bool
++}
++
++var Received atomic.Int64
++var points [60000]Point
++
++func Stamp() int64 { return time.Now().UnixNano() }
++
++func For(value any) *Point {
++	str := value.(string)
++	ix, _, _ := strings.Cut(str, "|")
++	i, err := strconv.Atoi(ix)
++	if err != nil {
++		panic(err)
++	}
++	return &points[i]
++}
++
++func (p *Point) Trace(ctx context.Context) context.Context {
++	p.Selected = Stamp()
++	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
++		GotConn:      func(info httptrace.GotConnInfo) { p.Got.Store(Stamp()); p.Reuse.Store(info.Reused) },
++		WroteRequest: func(httptrace.WroteRequestInfo) { p.Sent.Store(Stamp()) },
++	})
++}
++
++var data *bufio.Writer
++var count int
++
++func (p *Point) Record(value string) {
++	end := Stamp()
++	if data == nil {
++		f, err := os.Create("/tmp/timing.csv")
++		if err != nil {
++			panic(err)
++		}
++		data = bufio.NewWriterSize(f, 65536)
++		fmt.Fprintln(data, "id,sent,received,admitted,eval,ready,selected,conn,written,done,reused")
++	}
++	fields := strings.SplitN(value, "|", 3)
++	fmt.Fprintf(data, "%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%t\n", fields[0], fields[1], p.Received, p.Admitted, p.Eval, p.Ready, p.Selected, p.Got.Load(), p.Sent.Load(), end, p.Reuse.Load())
++	if count%1000 == 0 {
++		if err := data.Flush(); err != nil {
++			panic(err)
++		}
++		var stats runtime.MemStats
++		runtime.ReadMemStats(&stats)
++		cpu, _ := os.ReadFile("/sys/fs/cgroup/cpu.stat")
++		fmt.Printf("STAGE %d %d %d %d %d %s\n", count, end, stats.NumGC, stats.PauseTotalNs, stats.TotalAlloc, strings.Join(strings.Fields(string(cpu)), " "))
++	}
++	count++
++}
+diff --git a/internal/runtime/runtime.go b/internal/runtime/runtime.go
+index 46d6b9a..c6add87 100644
+--- a/internal/runtime/runtime.go
++++ b/internal/runtime/runtime.go
+@@ -15,0 +16 @@ import (
++	"github.com/eclipse-basyx/basyx-datalink/internal/latency"
+@@ -359,0 +361,5 @@ func (r *Runner) send(us ...update) {
++		if u.value != nil {
++			p := latency.For(u.value)
++			p.Received = latency.Received.Load()
++			p.Admitted = u.at.UnixNano()
++		}
+@@ -472,0 +479,3 @@ func (r *Runner) run(ctx context.Context) {
++			if u.value != nil {
++				latency.For(u.value).Eval = latency.Stamp()
++			}
+diff --git a/internal/writer/writer.go b/internal/writer/writer.go
+index 1b6eabd..548e393 100644
+--- a/internal/writer/writer.go
++++ b/internal/writer/writer.go
+@@ -13,0 +14 @@ import (
++	"github.com/eclipse-basyx/basyx-datalink/internal/latency"
+@@ -158,0 +160 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
++		latency.For(it.lexical).Ready = it.queued.UnixNano()
+@@ -410,0 +413,2 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
++	timing := latency.For(it.lexical)
++	ctx = timing.Trace(ctx)
+@@ -416,0 +421 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
++	timing.Record(it.lexical)

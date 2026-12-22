@@ -69,6 +69,23 @@ class Ordered(unittest.TestCase):
         self.state["source_replaced_total"] = 1
         self.assertEqual(self.result()["first_unmet"], "replacement")
 
+    def test_tail_latency(self):
+        # Exactly 5% at 50 ms still puts nearest-rank p95 below the limit.
+        for w in self.writes:
+            w[1] += 48 * PERIOD
+        for w in self.writes[-3000:]:
+            w[1] += PERIOD
+        self.assertEqual(self.result()["result"], "pass")
+        self.writes[-3001][1] += PERIOD
+        self.assertEqual(self.result()["first_unmet"], "p95 latency")
+
+    def test_p99_including_grace(self):
+        for w in self.writes[-600:]:
+            w[1] += 99 * PERIOD
+        self.assertEqual(self.result()["result"], "pass")
+        self.writes[-601][1] += 99 * PERIOD
+        self.assertEqual(self.result()["first_unmet"], "p99 latency")
+
     def test_patch_only(self):
         target = "/x/$value"
         w = {"Value": "a", "Method": "PUT", "Path": target}

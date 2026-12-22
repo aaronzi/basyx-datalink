@@ -586,7 +586,7 @@ func (r *Runner) run(ctx context.Context) {
 		start := time.Now()
 		if len(fresh) > 0 {
 			var evalCtx context.Context
-			evalCtx, span = tracer.Start(ctx, "evaluate", trace.WithAttributes(attribute.String("datalink.plan", r.plan.ID)))
+			evalCtx, span = tracer.Start(ctx, "evaluate")
 			r.readEvents(span, reads)
 			clear(reads)
 			switch {
@@ -637,7 +637,9 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		if len(fresh) > 0 {
 			evaluations.Record(ctx, took, outcome)
-			span.SetAttributes(attribute.String("datalink.result", result))
+			if span.IsRecording() {
+				span.SetAttributes(attribute.String("datalink.plan", r.plan.ID), attribute.String("datalink.result", result))
+			}
 			span.End()
 		}
 		if r.plan.QueueCapacity > 0 {
@@ -798,6 +800,10 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 		var errs []error
 		for _, sink := range r.plan.Sinks {
 			if v, ok := values[sink.ID]; ok {
+				if len(values) == 1 {
+					// Already a single pair. Write consumes it before returning.
+					return r.sinks.Write(ctx, &r.plan, values)
+				}
 				if err := r.sinks.Write(ctx, &r.plan, map[string]any{sink.ID: v}); err != nil {
 					errs = append(errs, err)
 				}

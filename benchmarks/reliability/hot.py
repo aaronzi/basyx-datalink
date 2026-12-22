@@ -225,6 +225,7 @@ def summarize(rows, samples, restarts, mode):
     final = next(r["correct"] for r in rows if r["kind"] == "final")
     data = [s for s in samples if start <= s["at"] < end]
     cpu = (data[-1]["cpu"] - data[0]["cpu"]) / (data[-1]["at"] - data[0]["at"])
+    percentiles = {str(p): percentile(latency, p / 100) for p in (50, 95, 99)}
     criteria = [
         ("driver", valid),
         ("restart", restarts == 0),
@@ -248,6 +249,13 @@ def summarize(rows, samples, restarts, mode):
         ("final value", final),
         ("backlog growth", late <= early + 10),
     ]
+    if mode == "queued" and latency:
+        criteria.extend(
+            [
+                ("p95 latency", percentiles["95"] < 50_000_000),
+                ("p99 latency", percentiles["99"] < 100_000_000),
+            ]
+        )
     unmet = next((k for k, ok in criteria if not ok), None)
     return {
         "case": "hot",
@@ -267,7 +275,7 @@ def summarize(rows, samples, restarts, mode):
         "foreign": foreign,
         "inversions": inversions,
         "final": final,
-        "latency_ns": {str(p): percentile(latency, p / 100) for p in (50, 95, 99)},
+        "latency_ns": percentiles,
         "backlog": backlog,
         "first_mean": early,
         "last_mean": late,

@@ -121,7 +121,7 @@ func New(aas aasclient.Submodels, maxPerSecond float64, log *slog.Logger) *Write
 // With ctx done, as for a stopping plan, it queues nothing.
 func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any) error {
 	span := trace.SpanContextFromContext(ctx)
-	var items []*item
+	items := make([]*item, 0, min(len(values), len(p.Sinks)))
 	var errs []error
 	for _, sink := range p.Sinks {
 		value, ok := values[sink.ID]
@@ -404,9 +404,11 @@ func InitMetrics(ctx context.Context) {
 func (w *Writer) send(ctx context.Context, k key, it *item) {
 	// A span per attempt, under the evaluation that gave the value. Values
 	// are not recorded, as they are not logged above debug level.
-	ctx, span := tracer.Start(trace.ContextWithSpanContext(ctx, it.span), "write", trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(attribute.String("datalink.plan", it.planID), attribute.String("datalink.sink", it.sink.ID), attribute.String("datalink.target", "aas"),
-			attribute.String("datalink.submodel", it.sink.Submodel), attribute.String("datalink.path", it.sink.Path)))
+	ctx, span := tracer.Start(trace.ContextWithSpanContext(ctx, it.span), "write", trace.WithSpanKind(trace.SpanKindClient))
+	if span.IsRecording() {
+		span.SetAttributes(attribute.String("datalink.plan", it.planID), attribute.String("datalink.sink", it.sink.ID), attribute.String("datalink.target", "aas"),
+			attribute.String("datalink.submodel", it.sink.Submodel), attribute.String("datalink.path", it.sink.Path))
+	}
 	defer span.End()
 	p := types.NewProperty(it.sink.ValueType)
 	idShort, lexical := it.sink.IDShort, it.lexical
@@ -447,7 +449,9 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 		delete(w.held, k)
 		delete(w.failed, k)
 		delete(w.refused, k)
-		w.log.Debug("wrote value", "plan", it.planID, "sink", it.sink.ID, "value", it.lexical)
+		if w.log.Enabled(ctx, slog.LevelDebug) {
+			w.log.DebugContext(ctx, "wrote value", "plan", it.planID, "sink", it.sink.ID, "value", it.lexical)
+		}
 		return
 	}
 	// Back off per sink, so newer values do not undo it.
