@@ -1,0 +1,17 @@
+{"kind": "idle", "start": 1797881528089354297, "end": 1797881530089512381}
+{"kind": "metrics", "at": 1797881530096459548, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.0, "writes_pending": 0.0}
+{"kind": "metrics", "at": 1797881531104743132, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.336211542, "writes_pending": 337.0}
+{"kind": "metrics", "at": 1797881532117120965, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.799952042, "writes_pending": 799.0}
+{"kind": "metrics", "at": 1797881533125986883, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 1.002211876, "writes_pending": 787.0}
+{"kind": "metrics", "at": 1797881534143472883, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 1.003703167, "writes_pending": 965.0}
+{"kind": "metrics", "at": 1797881535153226425, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.645490709, "writes_pending": 648.0}
+{"kind": "metrics", "at": 1797881536166722384, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 1.000337333, "writes_pending": 937.0}
+{"kind": "metrics", "at": 1797881537174003426, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.53649925, "writes_pending": 536.0}
+{"kind": "metrics", "at": 1797881538180483968, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.999236667, "writes_pending": 1000.0}
+{"kind": "metrics", "at": 1797881539190546302, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 1.001614834, "writes_pending": 437.0}
+{"kind": "metrics", "at": 1797881540198881886, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.634381333, "writes_pending": 635.0}
+{"kind": "metrics", "at": 1797881541206680345, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.0, "writes_pending": 0.0}
+{"kind": "metrics", "at": 1797881541302549011, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.0, "writes_pending": 0.0}
+{"kind": "metrics", "at": 1797881541651547345, "queue_oldest_seconds": 0.0, "queue_overflows_total": 0.0, "queue_pending": 0.0, "writes_delayed_total": 0.0, "writes_oldest_seconds": 0.0, "writes_pending": 0.0}
+{"kind": "trial", "start": 1797881530296862631, "end": 1797881540296862631, "valid": true, "scheduled": 10000, "gaps": 0, "unsent": 0, "disconnected": false, "lag_max_ns": 28084588, "lag_over_20ms": 18, "reference_over_20ms": 0, "last_reference": 1797881540297434844, "success": 6000, "late": 638, "after_grace": 0, "repeated": 0, "failed": 0, "foreign": 0, "missing": 4000}
+{"kind": "final", "correct": 1000, "recovery_ns": null}

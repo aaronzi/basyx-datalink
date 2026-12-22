@@ -11,18 +11,54 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/eclipse-aascw/aas-client3.2-golang/client"
 )
+
+type patchResponse struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *patchResponse) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+type patchCounts struct{ attempts, accepted int }
+
+func (c *patchCounts) record(status int) {
+	c.attempts++
+	if status >= 200 && status < 300 {
+		c.accepted++
+	}
+}
+
+func TestHandoffCounts(t *testing.T) {
+	var c patchCounts
+	c.record(503)
+	c.record(204)
+	if c.attempts != 2 || c.accepted != 1 {
+		t.Fatal(c)
+	}
+	c.record(204)
+	if c.accepted != 2 {
+		t.Fatal(c)
+	}
+}
 
 // TestFailover runs two replicas of DataLink in a Kubernetes cluster, as
 // the Helm chart does, and takes away the one that runs the mapping that
@@ -36,6 +72,16 @@ import (
 //	docker build -t datalink:test . && kind load docker-image datalink:test
 //	DATALINK_IMAGE=datalink:test go test -tags integration,kubernetes -run TestFailover ./cmd/datalink/
 func TestFailover(t *testing.T) {
+	failoverTest(t, false)
+}
+
+// TestLoadedHandoff runs separately from CI's -run TestFailover.
+// Run with -count=3 for three independent stop and freeze trials.
+func TestLoadedHandoff(t *testing.T) {
+	failoverTest(t, true)
+}
+
+func failoverTest(t *testing.T, loaded bool) {
 	image := os.Getenv("DATALINK_IMAGE")
 	if image == "" {
 		t.Fatal("DATALINK_IMAGE names the image of DataLink in the cluster")
@@ -63,7 +109,58 @@ func TestFailover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: device, ReadHeaderTimeout: 10 * time.Second}
+	mux := http.NewServeMux()
+	mux.Handle("/api/", device)
+	if loaded {
+		// Count repeated PATCH attempts even if a later request overwrites
+		// the evidence in the repository. Each input sequence is unique.
+		dst, err := url.Parse(st.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy := httputil.NewSingleHostReverseProxy(dst)
+		var mu sync.Mutex
+		seen := map[string]patchCounts{}
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/Output") {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					http.Error(w, err.Error(), 400)
+					return
+				}
+				_ = r.Body.Close()
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				resp := &patchResponse{ResponseWriter: w}
+				proxy.ServeHTTP(resp, r)
+				key := r.URL.Path + " " + string(body)
+				mu.Lock()
+				c := seen[key]
+				c.record(resp.status)
+				seen[key] = c
+				mu.Unlock()
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		})
+		t.Cleanup(func() {
+			mu.Lock()
+			defer mu.Unlock()
+			attempts, successes, repeats := 0, 0, 0
+			for key, counts := range seen {
+				attempts += counts.attempts
+				successes += counts.accepted
+				if counts.attempts > 1 {
+					t.Logf("%s attempted %d times, accepted %d times", key, counts.attempts, counts.accepted)
+					repeats += max(counts.accepted-1, 0)
+				}
+			}
+			t.Logf("output PATCH attempts %d, successes %d, repeated successes %d", attempts, successes, repeats)
+			if successes == 0 || repeats > 0 {
+				t.Error("missing observation or duplicate output PATCH")
+			}
+		})
+	}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	var gateway string
@@ -71,6 +168,12 @@ func TestFailover(t *testing.T) {
 		if !strings.Contains(g, ":") {
 			gateway = g
 		}
+	}
+	if host := os.Getenv("DATALINK_TEST_HOST_IP"); loaded && host != "" {
+		if net.ParseIP(host).To4() == nil {
+			t.Fatal("DATALINK_TEST_HOST_IP must be an IPv4 address reachable from the pods")
+		}
+		gateway = host
 	}
 	origin := fmt.Sprintf("http://%s:%d", gateway, l.Addr().(*net.TCPAddr).Port)
 	waitForDemo(t, client.Server{HTTPClient: http.DefaultClient, BaseURL: st.url})
@@ -115,10 +218,20 @@ func TestFailover(t *testing.T) {
 			patchValue(t, st.url, failover, fmt.Sprintf("Input%d", i), value)
 		}
 	}
+	// Drive all 20 sources at 2 Hz on both sides of each ownership change.
+	load := func(t *testing.T, phase string, seconds int) {
+		if !loaded {
+			return
+		}
+		start := time.Now()
+		for i := range seconds * 2 {
+			set(t, fmt.Sprintf("%s-%d", phase, i))
+			time.Sleep(time.Until(start.Add(time.Duration(i+1) * 500 * time.Millisecond)))
+		}
+	}
 	// arrived waits until every output has the value.
-	arrived := func(t *testing.T, value string, within time.Duration) {
+	arrived := func(t *testing.T, value string, deadline time.Time) {
 		t.Helper()
-		deadline := time.Now().Add(within)
 		for {
 			sm := getJSON(t, http.DefaultClient, st.url, failover)
 			var missing []string
@@ -128,11 +241,11 @@ func TestFailover(t *testing.T) {
 					missing = append(missing, e["idShort"].(string))
 				}
 			}
-			if len(missing) == 0 {
+			if len(missing) == 0 && !time.Now().After(deadline) {
 				return
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%v did not get %q within %s", missing, value, within)
+				t.Fatalf("missed deadline %s for %q, missing %v", deadline, value, missing)
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
@@ -141,11 +254,15 @@ func TestFailover(t *testing.T) {
 	ns = fmt.Sprintf("datalink-failover-%d", time.Now().UnixNano())
 	kubectl(t, nil, "create", "namespace", ns)
 	t.Cleanup(func() { _ = exec.Command("kubectl", "delete", "namespace", ns, "--wait=false").Run() })
-	kubectl(t, strings.NewReader(fmt.Sprintf(failoverManifests, ns, ip, image, gateway, origin, failover+":aid", setpoints)), "apply", "-f", "-")
+	manifest := fmt.Sprintf(failoverManifests, ns, ip, image, gateway, origin, failover+":aid", setpoints)
+	if loaded {
+		manifest = strings.Replace(manifest, "http://"+ip+":5004", origin, 1)
+	}
+	kubectl(t, strings.NewReader(manifest), "apply", "-f", "-")
 	kubectl(t, nil, "-n", ns, "rollout", "status", "deployment/datalink", "--timeout=3m")
 
 	set(t, "a")
-	arrived(t, "a", time.Minute)
+	arrived(t, "a", time.Now().Add(time.Minute))
 	// owners gives the AIMC plans each replica runs now, from its log.
 	owners := func(t *testing.T) map[string][]string {
 		t.Helper()
@@ -201,12 +318,12 @@ func TestFailover(t *testing.T) {
 	}
 	// movedFrom waits until another replica than the pod runs the mapping
 	// that writes to the device.
-	movedFrom := func(t *testing.T, pod string) {
+	movedFrom := func(t *testing.T, pod string, start, deadline time.Time) {
 		t.Helper()
-		deadline := time.Now().Add(time.Minute)
 		for {
 			for other, plans := range owners(t) {
-				if other != pod && slices.Contains(plans, writePlan) {
+				if other != pod && slices.Contains(plans, writePlan) && !time.Now().After(deadline) {
+					t.Logf("observed new owner after %s", time.Since(start).Round(time.Millisecond))
 					return
 				}
 			}
@@ -221,8 +338,10 @@ func TestFailover(t *testing.T) {
 		pod := victim(t)
 		// The ReplicaSet removes the pod with the lowest cost, and starts none.
 		kubectl(t, nil, "-n", ns, "annotate", "pod", pod, "controller.kubernetes.io/pod-deletion-cost=-1000")
+		load(t, "before-stop", 3)
 		start := time.Now()
 		kubectl(t, nil, "-n", ns, "scale", "deployment/datalink", "--replicas=1")
+		load(t, "during-stop", 6)
 		// The replica deletes its Lease after its plans stopped, so the new
 		// value can only arrive through the other replica.
 		for slices.Contains(leases(t), "datalink."+pod) {
@@ -232,9 +351,10 @@ func TestFailover(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 		}
 		set(t, "b")
-		arrived(t, "b", 20*time.Second-time.Since(start))
+		takeover := start.Add(20 * time.Second)
+		arrived(t, "b", takeover)
 		t.Logf("all values arrived %s after the stop", time.Since(start).Round(time.Second))
-		movedFrom(t, pod)
+		movedFrom(t, pod, start, takeover)
 		written(t, "2", 20*time.Second)
 	})
 
@@ -249,7 +369,7 @@ func TestFailover(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		set(t, "c")
-		arrived(t, "c", time.Minute)
+		arrived(t, "c", time.Now().Add(time.Minute))
 		written(t, "3", 20*time.Second)
 		pod := victim(t)
 		// SIGSTOP on the node: the replica neither renews nor deletes its
@@ -258,12 +378,15 @@ func TestFailover(t *testing.T) {
 		node := kubectl(t, nil, "-n", ns, "get", "pod", pod, "-o", "jsonpath={.spec.nodeName}")
 		container := strings.TrimPrefix(kubectl(t, nil, "-n", ns, "get", "pod", pod, "-o", "jsonpath={.status.containerStatuses[0].containerID}"), "containerd://")
 		pid := docker(t, "exec", node, "crictl", "inspect", "-o", "go-template", "--template", "{{.info.pid}}", container)
+		load(t, "before-freeze", 3)
 		start := time.Now()
 		docker(t, "exec", node, "kill", "-STOP", pid)
+		load(t, "during-freeze", 18)
 		set(t, "d")
-		arrived(t, "d", 45*time.Second)
+		takeover := start.Add(45 * time.Second)
+		arrived(t, "d", takeover)
 		t.Logf("all values arrived %s after the freeze", time.Since(start).Round(time.Second))
-		movedFrom(t, pod)
+		movedFrom(t, pod, start, takeover)
 		written(t, "4", 20*time.Second)
 		deadline = time.Now().Add(time.Minute)
 		for slices.Contains(leases(t), "datalink."+pod) {

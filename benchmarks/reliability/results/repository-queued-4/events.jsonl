@@ -1,0 +1,6 @@
+{"kind": "idle", "start": 1797883713021342086, "end": 1797883715021408837}
+{"kind": "interrupt"}
+{"kind": "trial", "start": 1797883715433652504, "end": 1797883745433652504, "valid": true, "scheduled": 30000, "gaps": 0, "unsent": 0, "disconnected": false, "lag_max_ns": 9136247, "lag_over_20ms": 0, "reference_over_20ms": 0, "last_reference": 1797883745434029962, "success": 0, "late": 0, "after_grace": 0, "repeated": 0, "failed": 5000, "foreign": 0, "missing": 30000}
+{"kind": "outage", "restored": 1797883745361805337, "sent_before_restore": 29928, "missing_at_restore": 29928, "still_missing": 21928, "after_grace": 8000, "failed": 5000, "repeated": 0, "foreign": 0}
+{"kind": "trial", "start": 1797883754760988966, "end": 1797883757760988966, "valid": true, "scheduled": 3000, "gaps": 0, "unsent": 0, "disconnected": false, "lag_max_ns": 3902042, "lag_over_20ms": 0, "reference_over_20ms": 0, "last_reference": 1797883757761154676, "success": 3000, "late": 5, "after_grace": 0, "repeated": 0, "failed": 0, "foreign": 0, "missing": 0}
+{"kind": "final", "correct": 1000, "recovery_ns": 13760987465}
