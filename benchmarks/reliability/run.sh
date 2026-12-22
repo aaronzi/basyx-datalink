@@ -8,17 +8,26 @@ case "${1:-}" in
         case "${2:-}" in latest|queued|serial|camel|camel4096|nodered) ;; *) exit 2;; esac
         [ "${3:-10000}" = 10000 ] || exit 2
         ;;
+    soak)
+        case "${2:-}" in steady|faults) ;; *) exit 2;; esac
+        case "${3:-}" in ''|*[!0-9]*) echo "Give the seconds" >&2; exit 2;; esac
+        ;;
     smoke|hour|mosquitto|repository)
         case "${2:-latest}" in latest|queued) ;; *) exit 2;; esac
         ;;
-    *) echo "Use smoke, hour, mosquitto, repository or hot" >&2; exit 2;;
+    *) echo "Use smoke, hour, soak, mosquitto, repository or hot" >&2; exit 2;;
 esac
-case "${3:-10000}" in 50|10000) ;; *) exit 2;; esac
+limit="${3:-10000}"
+[ "$1" != soak ] || limit=10000
+case "$limit" in 50|10000) ;; *) exit 2;; esac
 out=$(mktemp -d "${TMPDIR:-/tmp}/dl-reliability-XXXXXXXX")
 echo "Results in $out"
 export CAMEL="$out/camel"
 export COMPOSE_PROJECT_NAME="dlrel-$(basename "$out" | tr '[:upper:]' '[:lower:]')"
-export WRITE_LIMIT="${3:-10000}"
+export WRITE_LIMIT="$limit"
+# With faults, read the mappings again more often, so that a night covers
+# more re-reads than a day with the default.
+[ "${2:-}" != faults ] || export RESYNC=3m
 export COMPOSE_FILE=compose.yaml:reliability.yaml
 fixture=fc1cc5c1995cc4488932c9e7f5ba5df31c7bd2da
 if [ "$1" = hot ]; then
@@ -52,6 +61,7 @@ services:
     image: ${COMPOSE_PROJECT_NAME}:mapper
     environment:
       DATALINK_METRICS_LISTEN: ":9090"
+      DATALINK_EVENTS_RESYNC: ${RESYNC:-10m}
   driver:
     image: ${COMPOSE_PROJECT_NAME}:driver
 YAML
@@ -72,4 +82,8 @@ esac
 docker compose run --rm -T --no-deps --entrypoint python driver /bench/driver_checks.py
 docker compose config --images >>"$out/versions.txt"
 docker image inspect "$COMPOSE_PROJECT_NAME:mapper" --format '{{.Id}}' >>"$out/versions.txt"
-python3 control.py "$out" "$1" "${2:-latest}"
+if [ "$1" = soak ]; then
+    python3 soak_control.py "$out" "$2" "$3"
+else
+    python3 control.py "$out" "$1" "${2:-latest}"
+fi

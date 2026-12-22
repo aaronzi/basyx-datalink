@@ -20,6 +20,17 @@ from tools.loadgen import message
 
 COUNT = 1000
 PAD = b"x" * 256
+FIELDS = (
+    "datalink_writes_",
+    "datalink_queue_",
+    "go_goroutines ",
+    "go_memstats_heap_alloc_bytes ",
+    "go_memstats_heap_inuse_bytes ",
+    "go_memstats_heap_released_bytes ",
+    "go_memstats_next_gc_bytes ",
+    "go_memstats_sys_bytes ",
+    "process_resident_memory_bytes ",
+)
 PATHS = [path(model.name(i)) for i in range(COUNT)]
 
 
@@ -28,7 +39,7 @@ def metrics():
     response.raise_for_status()
     fields = {}
     for line in response.text.splitlines():
-        if line.startswith(("datalink_writes_", "datalink_queue_")) and "{" not in line:
+        if line.startswith(FIELDS) and "{" not in line:
             key, value = line.split()
             fields[key.removeprefix("datalink_")] = float(value)
     emit("metrics", at=now(), **fields)

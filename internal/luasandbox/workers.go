@@ -139,8 +139,9 @@ func startWorker(ctx context.Context, memory int64) (*worker, error) {
 		return nil, err
 	}
 	p := &worker{cmd: exec.Command(path, workerArg, strconv.FormatInt(memory, 10)), stderr: &head{}}
-	// Nothing of DataLink's environment, which can hold credentials.
-	p.cmd.Env = []string{"GOTRACEBACK=none"}
+	// Nothing of DataLink's environment, which can hold credentials. Without
+	// huge pages, a worker gives released memory back for good.
+	p.cmd.Env = []string{"GOTRACEBACK=none", "GODEBUG=disablethp=1"}
 	p.cmd.Stderr = p.stderr
 	if p.in, err = p.cmd.StdinPipe(); err != nil {
 		return nil, err
