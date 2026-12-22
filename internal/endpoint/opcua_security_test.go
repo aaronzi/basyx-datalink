@@ -296,7 +296,6 @@ func TestBrowseOPCUAAnonymousPolicyID(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := l.Addr().(*net.TCPAddr)
-	_ = l.Close()
 	srv := server.New(server.EndPoint(addr.IP.String(), addr.Port),
 		server.EnableSecurity("None", ua.MessageSecurityModeNone),
 		server.EnableAuthMode(ua.UserTokenTypeAnonymous))
@@ -308,6 +307,7 @@ func TestBrowseOPCUAAnonymousPolicyID(t *testing.T) {
 		}
 		return &ua.ActivateSessionResponse{ResponseHeader: &ua.ResponseHeader{RequestHandle: req.RequestHeader.RequestHandle}}, nil
 	})
+	_ = l.Close()
 	if err := srv.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
