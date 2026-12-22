@@ -87,14 +87,17 @@ func (g *Guard) DialContext(ctx context.Context, network, address string) (net.C
 		return nil, fmt.Errorf("port %q: %w", portText, err)
 	}
 	if g.hostAllowed(host, port) {
+		ctx, cancel := context.WithTimeout(ctx, g.timeout)
+		defer cancel()
+		deadline, _ := ctx.Deadline() // the caller's, if it is earlier
 		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if err != nil {
 			return nil, err
 		}
-		// Addresses share the timeout, so that a dead one leaves time for the next.
-		dialer := net.Dialer{Timeout: g.timeout / time.Duration(max(1, len(addrs)))}
 		var last error
-		for _, a := range addrs {
+		for i, a := range addrs {
+			// The addresses share the time left, so that a dead one leaves some for the next.
+			dialer := net.Dialer{Deadline: time.Now().Add(time.Until(deadline) / time.Duration(len(addrs)-i))}
 			conn, err := dialer.DialContext(ctx, network, netip.AddrPortFrom(a.Unmap(), uint16(port)).String())
 			if err == nil {
 				return conn, nil
