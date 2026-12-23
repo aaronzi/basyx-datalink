@@ -147,7 +147,8 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 		res.Sources[i].Value = endpoint.JSONValue(s.Value)
 	}
 	var writes map[string]any
-	if len(fresh) > 0 {
+	incomplete := p.Ordered && p.Script == nil && len(fresh) < len(p.Sources)
+	if len(fresh) > 0 && !incomplete {
 		var err error
 		select {
 		case transforming <- struct{}{}:

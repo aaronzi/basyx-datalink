@@ -450,3 +450,37 @@ func TestDryRunFailedInputWithDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestDryRunIncompleteDirectSequence(t *testing.T) {
+	calls := 0
+	sources := &fakeSources{prepare: func(_ *aid.Property, _ any) *endpoint.Request { calls++; return &endpoint.Request{} }}
+	tester, mappings := demoWith(t, sources, func(env map[string]any) {
+		turnAround(t, true)(env)
+		m := env["submodels"].([]any)[1].(map[string]any)["submodelElements"].([]any)[0].(map[string]any)["value"].([]any)[3].(map[string]any)
+		parts := m["value"].([]any)[1:] // remove the transformation
+		m["value"] = parts
+		list := parts[0].(map[string]any)
+		items := list["value"].([]any)
+		var again map[string]any
+		data, _ := json.Marshal(items[0])
+		_ = json.Unmarshal(data, &again)
+		for _, e := range again["value"].([]any) {
+			if e := e.(map[string]any); e["idShort"] == "SourceId" {
+				e["value"] = "again"
+			}
+		}
+		list["value"] = append(items, again)
+	})
+	tester.Options.Writes = []plan.WriteAllow{{AID: "urn:studio:test:sm:asset-interfaces:aid", Interface: "InterfaceOPCUA",
+		Origin: "opc.tcp://pm-200.local:4840", From: []string{"urn:studio:test:sm:asset-interfaces:operational-data"}}}
+	tester.Options.Events = true
+	inputs := map[string]any{"again": 42.5}
+	res := tester.DryRun(t.Context(), mappings[3], inputs)
+	if len(res.Findings) > 0 || len(res.Sinks) != 2 || res.Sinks[1].Request != nil || calls != 0 {
+		t.Fatal(res, calls)
+	}
+	inputs["temperature"] = 40.0
+	if res := tester.DryRun(t.Context(), mappings[3], inputs); calls != 2 {
+		t.Fatal(res, calls)
+	}
+}

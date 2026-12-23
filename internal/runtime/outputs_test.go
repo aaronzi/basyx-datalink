@@ -842,3 +842,29 @@ func TestEqualRecoveryAfterGuardInputChanged(t *testing.T) {
 		}
 	})
 }
+
+func TestClearedLuaInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := directDevicePairs("PUT")
+		p.Script = compile(t, `function aimc_main(s)
+			local r={}
+			if s.x then r.x=s.x end
+			if s.y then r.y=s.y end
+			return r
+		end`)
+		sender := &recordingSender{}
+		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 10, quiet), nil, quiet)
+		defer r.Stop()
+		send := func(u ...update) Status { r.send(u...); synctest.Wait(); return r.Status() }
+		send(update{source: "x", value: 1.0}, update{source: "y", value: 1.0})
+		before := send(update{source: "x", value: 2.0}).Outputs["x"]
+		st := send(update{source: "x"})
+		if x := st.Outputs["x"]; x.Reason != "waiting" || x.LastUsable != before.LastUsable || x.Written == nil || x.Written != before.Written || st.Outputs["y"].Reason != "" || !slices.Equal(sender.sent, []string{"http://device.local/x=2"}) {
+			t.Fatal(st.Outputs, sender.sent)
+		}
+		time.Sleep(time.Second)
+		if x := send(update{source: "y", value: 2.0}).Outputs["x"]; x.Reason != "noResult" {
+			t.Fatal(x)
+		}
+	})
+}

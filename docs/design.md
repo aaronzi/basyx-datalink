@@ -2046,8 +2046,9 @@ error and the lexical value each sink would be written, or why the value
 does not fit the sink's value type; nothing is written. Sources that could
 not be read are left out of the evaluation. A failed device read
 suppresses dependent results even if Lua supplies a default. Dry runs
-use the same [dependency rules](#output-observations) as a plan. They
-have no stored mapping ID for the optional YAML checks. The mapping
+use the same [dependency rules](#output-observations) as a plan. An
+ordered direct mapping needs all inputs before the dry run prepares
+any request. Dry runs have no stored mapping ID for the optional YAML checks. The mapping
 need not be stored, so Studio can try an edit before saving it, but its
 sources and sinks must point to stored submodels: the device addresses and
 the credential bindings come from stored AIDs, so a caller with the

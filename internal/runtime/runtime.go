@@ -812,6 +812,16 @@ func (r *Runner) setState(state, source, message string) {
 }
 
 func (r *Runner) applyUpdate(u update, values map[string]any) {
+	// Clearing a Property removes the input without triggering Lua. Its
+	// previous decision cannot describe a guard or default until it runs.
+	if r.plan.Script != nil && u.err == nil && u.value == nil && values[u.source] != nil {
+		for id, out := range r.status.Outputs {
+			if slices.Contains(out.Inputs, u.source) {
+				out.calculationReason = "waiting"
+				r.status.Outputs[id] = out
+			}
+		}
+	}
 	if w := r.watches[u.source]; w != nil {
 		if u.err != nil || u.value == nil {
 			w.generation++
