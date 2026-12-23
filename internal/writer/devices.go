@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -70,6 +71,7 @@ type devicePlan struct {
 
 type sinkState struct {
 	last    string // the value last written, or taken at the plan's start
+	silent  string // a later silent result, until the output changes
 	written *Timed // the value last written, and when
 	status  DeviceStatus
 	failing time.Time // since when its writes fail
@@ -179,9 +181,18 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.state(p)
+	watched := !p.Ordered && slices.ContainsFunc(p.Sources, func(src plan.Source) bool {
+		return src.Freshness != (plan.Freshness{})
+	})
 	for id, v := range values {
 		if st := s.sinks[id]; st != nil {
-			st.last = Canonical(v)
+			if watched && st.status.Last != nil {
+				// A first reading can produce other Lua outputs too. An expired
+				// command may be among them. Keep the last actual write intact.
+				st.silent = Canonical(v)
+			} else {
+				st.last = Canonical(v)
+			}
 		}
 	}
 }
@@ -209,6 +220,12 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 		}
 		st := s.sinks[sink.ID]
 		st.status.Last = &Timed{v, now}
+		if st.silent != "" {
+			if st.silent == Canonical(v) {
+				continue
+			}
+			st.silent = ""
+		}
 		// The value to compare with is the one on its way, if there is one.
 		last := st.last
 		if st.status.Pending != nil {
