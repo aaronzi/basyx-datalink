@@ -486,3 +486,33 @@ func TestFreshnessPrimeIndependentPairs(t *testing.T) {
 		})
 	}
 }
+
+func TestFreshnessOrderedPulse(t *testing.T) {
+	for _, limit := range []time.Duration{time.Minute, 900 * time.Millisecond} {
+		synctest.Test(t, func(t *testing.T) {
+			sender := &recordingSender{}
+			devices := writer.NewDevices(sender, 1, quiet)
+			bit := &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/bit", Method: "PUT"}
+			p := plan.Plan{Ordered: true,
+				Script:  compile(t, `function aimc_main(s) if s.x > 0 then return {on=true,off=false} end return {} end`),
+				Sources: []plan.Source{{ID: "x", Freshness: plan.Freshness{MaxSilence: limit}}},
+				Sinks:   []plan.Sink{{ID: "on", Device: bit}, {ID: "off", Device: bit}}}
+			r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+			defer r.Stop()
+			for _, v := range []float64{0, 1, 0} {
+				r.send(update{source: "x", value: v})
+				synctest.Wait()
+				time.Sleep(200 * time.Millisecond)
+			}
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			want := []string{bit.Href + "=true"}
+			if limit > time.Second {
+				want = append(want, bit.Href+"=false")
+			}
+			if !slices.Equal(sender.sent, want) {
+				t.Fatalf("limit %v: sent %v, want %v", limit, sender.sent, want)
+			}
+		})
+	}
+}

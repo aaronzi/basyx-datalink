@@ -30,12 +30,13 @@ type SourceFreshness struct {
 }
 
 type watch struct {
-	limits     plan.Freshness
-	generation uint64 // a pending command belongs to one uninterrupted value
-	deadline   time.Time
-	reason     string
-	limit      time.Duration
-	since      time.Time // nonzero while expired
+	limits       plan.Freshness
+	generation   uint64     // invalidates pending commands across failures or expiry
+	orderedUntil *time.Time // follows equal readings until the value changes
+	deadline     time.Time
+	reason       string
+	limit        time.Duration
+	since        time.Time // nonzero while expired
 }
 
 func (w *watch) status(now time.Time) SourceFreshness {
@@ -182,16 +183,34 @@ func (r *Runner) observe(u update, now time.Time) error {
 	return nil
 }
 
+type commandInput struct {
+	watch      *watch
+	generation uint64
+	until      *time.Time
+}
+
+func (in commandInput) valid(now time.Time) bool {
+	return in.watch.generation == in.generation && in.watch.since.IsZero() && now.Before(*in.until)
+}
+
 // A command can wait across several observations. Equal values renew
 // the deadline, but a recovery cannot revive an earlier command.
 func (r *Runner) writeCheck(values map[string]any) func(string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	inputs := make(map[string]uint64)
+	inputs := make(map[string]commandInput)
 	for id, w := range r.watches {
-		if _, ok := values[id]; ok {
-			inputs[id] = w.generation
+		if _, ok := values[id]; !ok {
+			continue
 		}
+		until := &w.deadline
+		if r.plan.Ordered {
+			if w.orderedUntil == nil {
+				w.orderedUntil = new(w.deadline)
+			}
+			until = w.orderedUntil
+		}
+		inputs[id] = commandInput{w, w.generation, until}
 	}
 	return func(sink string) bool {
 		r.mu.Lock()
@@ -199,18 +218,14 @@ func (r *Runner) writeCheck(values map[string]any) func(string) bool {
 		now := time.Now()
 		// An ordered sequence is one command, including unchanged triggers.
 		if r.plan.Script == nil && !r.plan.Ordered {
-			n, watched := inputs[sink]
-			return !watched || r.watches[sink].valid(now, n)
+			in, watched := inputs[sink]
+			return !watched || in.valid(now)
 		}
-		for id, n := range inputs {
-			if !r.watches[id].valid(now, n) {
+		for _, in := range inputs {
+			if !in.valid(now) {
 				return false
 			}
 		}
 		return true
 	}
-}
-
-func (w *watch) valid(now time.Time, generation uint64) bool {
-	return w.generation == generation && w.since.IsZero() && now.Before(w.deadline)
 }

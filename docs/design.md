@@ -841,10 +841,13 @@ of their inputs, including those for unchanged triggers in a sequence.
 A direct ordered sequence requires a fresh value from each watched
 source. In an unordered direct pair, only a change of the watched
 source can issue its command. Repeated observations of the same value
-renew its deadline while it remains fresh. A change, failure or expiry of a watched input invalidates
-pending commands that used it, ending an ordered sequence. Recovery
-cannot revive those commands. Sends already in flight and AAS writes
-already handed to the writer may finish.
+renew its deadline while it remains fresh. A different value supersedes
+a pending unordered command. A running ordered sequence can finish
+within the earlier value's deadline. A failure or expiry stops pending
+commands that used the input, including the rest of an ordered sequence.
+Recovery cannot revive those commands. Allow enough time for every
+step of a sequence, including any reset and rate-limit waits. Sends
+already in flight and AAS writes already handed to the writer may finish.
 
 ### Polling and Push
 

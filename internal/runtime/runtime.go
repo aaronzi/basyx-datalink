@@ -530,7 +530,12 @@ func (r *Runner) run(ctx context.Context) {
 				case u.value != nil && (!had || writer.Canonical(old) != writer.Canonical(u.value)):
 					changed = append(changed, u.source)
 					if w := r.watches[u.source]; w != nil {
-						w.generation++
+						if r.plan.Ordered {
+							// Finish the running sequence within the old value's deadline.
+							w.orderedUntil = nil
+						} else {
+							w.generation++
+						}
 					}
 					// The cause of a write is what changed a source.
 					if u.cause == "" || u.cause == "start" {
@@ -782,10 +787,14 @@ func (r *Runner) setState(state, source, message string) {
 }
 
 func (r *Runner) applyUpdate(u update, values map[string]any) {
-	if w := r.watches[u.source]; w != nil && (u.err != nil || u.value == nil) {
-		w.generation++
+	if w := r.watches[u.source]; w != nil {
+		if u.err != nil || u.value == nil {
+			w.generation++
+		} else if w.orderedUntil != nil {
+			*w.orderedUntil = w.deadline
+		}
 		// An empty Property clears the value but cannot recover an expired source.
-		if u.err == nil && !w.since.IsZero() {
+		if u.err == nil && u.value == nil && !w.since.IsZero() {
 			delete(values, u.source)
 			delete(r.status.SourceValues, u.source)
 			return
