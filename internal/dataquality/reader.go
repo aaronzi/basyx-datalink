@@ -38,7 +38,7 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 	if !decode(e.Snapshot, &s) || s.Target != addr || s.ValueType != stringification.MustDataTypeDefXSDToString(p.ValueType()) || s.PublishedAt.IsZero() || s.PublishedAt.Location() != time.UTC || s.MaxInputSkew < 0 {
 		return result
 	}
-	if s.Written == nil {
+	if s.Written == nil || !s.validHistory() {
 		return result
 	}
 	w := s.Written
@@ -57,25 +57,44 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 	// A rejection does not replace the deadline of the stored reading.
 	if uncertainty >= 0 && !now.Before(s.PublishedAt) {
 		last := w.Observation
-		if s.SameValue && s.LastUsable != nil {
+		if s.SameValue {
 			last = *s.LastUsable
 		}
-		if !last.ValidUntil.IsZero() && last.ValidUntil.Equal(Deadline(last.Inputs)) && !now.Add(-uncertainty).Before(last.ValidUntil) {
+		if !last.ValidUntil.IsZero() && !now.Add(-uncertainty).Before(last.ValidUntil) {
 			result.State = "stale"
 			return result
 		}
 	}
-	if s.Reason != "" || s.Pending != nil || s.Active != nil || s.Failed != nil || !s.SameValue || s.LastUsable == nil || !reflect.DeepEqual(s.Current, *s.LastUsable) {
+	if s.Reason != "" || s.Pending != nil || s.Active != nil || s.Failed != nil || !s.SameValue || !reflect.DeepEqual(s.Current, *s.LastUsable) {
 		return result
 	}
-	o := s.Current
-	if now.IsZero() || uncertainty < 0 || now.Before(s.PublishedAt) || o.EvaluatedAt.After(s.PublishedAt) || w.EvaluatedAt.After(o.EvaluatedAt) || !s.validReading(o) || !s.validReading(w.Observation) || !sameLimits(o.Inputs, w.Inputs) {
-		return result
-	}
-	if now.Add(uncertainty).Before(o.ValidUntil) {
+	if s.Current.Freshness == "fresh" && uncertainty >= 0 && !now.Before(s.PublishedAt) && now.Add(uncertainty).Before(s.Current.ValidUntil) {
 		result.State = "usableSnapshot"
 	}
 	return result
+}
+
+// Check the whole record before trusting even an explicit expiry. A rejected
+// attempt may have incomplete inputs, but cannot change the accepted history.
+func (s Snapshot) validHistory() bool {
+	switch s.Reason {
+	case "", "waiting", "missingInput", "sourceFailure", "rejectedQuality", "stale", "missingQuality", "missingTimestamp", "inputSkew", "noResult", "evaluationError", "sequenceBlocked":
+	default:
+		return false
+	}
+	last := s.LastUsable
+	if last == nil || !s.validObservation(s.Current, s.Reason == "") {
+		return false
+	}
+	if s.Reason == "stale" && s.Current.Freshness != "stale" || (s.Reason == "rejectedQuality") != (s.Current.Quality == "Bad" || s.Current.Quality == "Uncertain") {
+		return false
+	}
+	for _, o := range []*Observation{last, &s.Written.Observation, s.Pending, s.Active, s.Failed} {
+		if o != nil && (o.EvaluatedAt.After(last.EvaluatedAt) || !sameLimits(o.Inputs, s.Current.Inputs) || !s.validObservation(*o, true)) {
+			return false
+		}
+	}
+	return true
 }
 
 func sameLimits(a, b []Input) bool {
@@ -91,42 +110,60 @@ func sameLimits(a, b []Input) bool {
 }
 
 // Check the complete contributing set, including the clock used by each limit.
-func (s Snapshot) validReading(o Observation) bool {
-	if o.SourceTime.Location() != time.UTC || o.ReceivedAt.Location() != time.UTC || o.ValidUntil.Location() != time.UTC || o.EvaluatedAt.Location() != time.UTC {
+func (s Snapshot) validObservation(o Observation, accepted bool) bool {
+	if o.SourceTime.Location() != time.UTC || o.ReceivedAt.Location() != time.UTC || o.ValidUntil.Location() != time.UTC || o.EvaluatedAt.Location() != time.UTC || o.EvaluatedAt.After(s.PublishedAt) {
 		return false
 	}
-	if o.Freshness != "fresh" || o.EvaluatedAt.IsZero() || !o.EvaluatedAt.Before(o.ValidUntil) || !o.ValidUntil.Equal(Deadline(o.Inputs)) {
+	switch o.Freshness {
+	case "fresh", "stale", "unknown":
+	default:
 		return false
 	}
-	quality := "Good"
+	if (accepted || !o.ValidUntil.IsZero()) && !o.ValidUntil.Equal(Deadline(o.Inputs)) {
+		return false
+	}
+	quality, freshness := "Good", "fresh"
+	if len(o.Inputs) == 0 {
+		quality, freshness = "Unknown", "unknown"
+	}
 	var received, oldest, newest time.Time
-	missing := false
+	var missingSource, missingReceipt bool
 	for _, in := range o.Inputs {
 		if in.SourceTime.Location() != time.UTC || in.ReceivedAt.Location() != time.UTC || in.ServerTime.Location() != time.UTC {
 			return false
 		}
-		if in.ReceivedAt.IsZero() || in.ReceivedAt.After(o.EvaluatedAt) || in.MaxSilence < 0 || in.MaxSourceAge < 0 || in.MaxSilence == 0 && in.MaxSourceAge == 0 {
+		if in.MaxSilence < 0 || in.MaxSourceAge < 0 || in.ReceivedAt.After(s.PublishedAt) || !o.EvaluatedAt.IsZero() && in.ReceivedAt.After(o.EvaluatedAt) {
 			return false
+		}
+		if in.MaxSilence == 0 && in.MaxSourceAge == 0 || in.ReceivedAt.IsZero() {
+			freshness = "unknown"
 		}
 		switch in.Quality {
 		case "Good":
 		case "Unknown":
-			quality = "Unknown"
+			if quality == "Good" {
+				quality = "Unknown"
+			}
+		case "Uncertain":
+			if quality != "Bad" {
+				quality = "Uncertain"
+			}
+		case "Bad":
+			quality = "Bad"
 		default:
 			return false
 		}
-		if received.IsZero() || in.ReceivedAt.Before(received) {
+		if in.ReceivedAt.IsZero() {
+			missingReceipt = true
+		} else if received.IsZero() || in.ReceivedAt.Before(received) {
 			received = in.ReceivedAt
 		}
-		if in.SourceTime.IsZero() {
-			if in.MaxSourceAge > 0 || s.MaxInputSkew > 0 {
-				return false
-			}
-			missing = true
-			continue
-		}
-		if in.MaxSourceAge > 0 && in.SourceTime.After(in.ReceivedAt) {
+		if accepted && in.MaxSourceAge > 0 && (in.SourceTime.IsZero() || in.SourceTime.After(in.ReceivedAt)) {
 			return false
+		}
+		if in.SourceTime.IsZero() {
+			missingSource = true
+			continue
 		}
 		if oldest.IsZero() || in.SourceTime.Before(oldest) {
 			oldest = in.SourceTime
@@ -135,10 +172,25 @@ func (s Snapshot) validReading(o Observation) bool {
 			newest = in.SourceTime
 		}
 	}
-	if missing {
+	if missingSource {
 		oldest = time.Time{}
 	}
-	return (s.MaxInputSkew == 0 || newest.Sub(oldest) <= s.MaxInputSkew) && received.Equal(o.ReceivedAt) && oldest.Equal(o.SourceTime) && quality == o.Quality && (!s.RequireGood || quality == "Good")
+	if missingReceipt {
+		received = time.Time{}
+	}
+	if !received.Equal(o.ReceivedAt) || !oldest.Equal(o.SourceTime) || quality != o.Quality {
+		return false
+	}
+	if !accepted {
+		return o.Freshness != "stale" || s.Reason == "stale" || s.Reason == "rejectedQuality"
+	}
+	if o.Freshness != freshness || o.EvaluatedAt.IsZero() || !o.ValidUntil.IsZero() && !o.EvaluatedAt.Before(o.ValidUntil) {
+		return false
+	}
+	if s.MaxInputSkew > 0 && (oldest.IsZero() || newest.Sub(oldest) > s.MaxInputSkew) {
+		return false
+	}
+	return quality == "Good" || quality == "Unknown" && !s.RequireGood
 }
 
 // Reject partial records, including missing false flags, unexpected members,

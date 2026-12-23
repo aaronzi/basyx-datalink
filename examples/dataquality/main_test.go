@@ -272,6 +272,36 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	} {
 		check(bad, now, 0, "unknown")
 	}
+	// A rejection must not mask expiry. Neither an explicit stale flag nor
+	// a past deadline can make a contradictory record trustworthy.
+	rejected := snap
+	rejected.Reason = "rejectedQuality"
+	rejected.Current.Quality = "Bad"
+	rejected.Current.Inputs = []dq.Input{{Quality: "Bad", ReceivedAt: now, MaxSilence: time.Minute}}
+	checkHistory := func(s dq.Snapshot, at time.Time, want string) {
+		t.Helper()
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(string(b), at, 0, want)
+	}
+	checkHistory(rejected, now, "unknown")
+	checkHistory(rejected, o.ValidUntil, "stale")
+	rejected.Current = dq.Observation{Quality: "unrecognized", Freshness: "stale"}
+	checkHistory(rejected, now, "unknown")
+	invalid := snap
+	invalid.RequireGood = true
+	good := o
+	good.Quality = "Good"
+	good.Inputs = []dq.Input{{Quality: "Good", ReceivedAt: now, MaxSilence: time.Minute}}
+	invalid.Current, invalid.LastUsable = good, &good
+	invalid.Written = &dq.Success{Observation: good, Value: "22", WrittenAt: now}
+	invalid.Written.Quality = "Bad"
+	checkHistory(invalid, o.ValidUntil, "unknown")
+	invalid.Current.Freshness, invalid.Reason = "stale", "stale"
+	checkHistory(invalid, o.ValidUntil, "unknown")
+
 	// The scalar write can finish after its inputs expire. Its evaluation
 	// must still precede expiry and cannot be newer than the latest result.
 	w := snap.Written
@@ -282,11 +312,7 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	snap.PublishedAt = w.WrittenAt
 	history := func(at time.Time, want string) {
 		w.EvaluatedAt = at
-		b, err := json.Marshal(snap)
-		if err != nil {
-			t.Fatal(err)
-		}
-		check(string(b), snap.PublishedAt, 0, want)
+		checkHistory(snap, snap.PublishedAt, want)
 	}
 	history(w.ReceivedAt, "usableSnapshot")
 	history(w.ValidUntil, "unknown")

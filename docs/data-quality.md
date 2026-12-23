@@ -179,6 +179,9 @@ Use [Part 2 SSP-001][api] `GetSubmodelById` for the companion and the
 expected target. Require HTTP 200 and check both models. On a missing,
 ambiguous, malformed or unreadable entry return unknown. Pin the expected
 target independently. Never follow a URL supplied by a reference.
+Before reporting expiry or use, validate the vocabulary, contributor
+summaries and accepted history, including any delivery attempts. Return
+unknown on contradictions even if the record says stale.
 
 1. Compare the typed lexical value with the separately read Property.
    Report inconsistent on disagreement. On agreement the separate
