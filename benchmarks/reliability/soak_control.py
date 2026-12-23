@@ -145,8 +145,7 @@ def main(out, mode, seconds):
                         tasks.append(pool.submit(interrupt, rows[-1]["at"] / NS))
         finally:
             stop.set()
-            for task in tasks:
-                task.result()
+            # First of all, since run.sh removes the container.
             logs = subprocess.run(
                 ["docker", "logs", container],
                 check=False,
@@ -154,11 +153,14 @@ def main(out, mode, seconds):
                 text=True,
             )
             (out / "datalink.log").write_text(logs.stderr)
-    restarts = int(
-        subprocess.check_output(
-            ["docker", "inspect", "-f", "{{.RestartCount}}", container]
-        )
-    )
+        state = json.loads(subprocess.check_output(["docker", "inspect", container]))[0]
+        # Compose does not restart DataLink, so a crash is no restart.
+        if not state["State"]["Running"]:
+            code, oom = state["State"]["ExitCode"], state["State"]["OOMKilled"]
+            raise RuntimeError(f"DataLink stopped: exit code {code}, OOM {oom}")
+        for task in tasks:
+            task.result()
+    restarts = state["RestartCount"]
     result = {"mode": mode, "seconds": seconds}
     result |= summarize(rows, samples, workers, restarts)
     print(json.dumps(result, indent=2))
@@ -166,5 +168,15 @@ def main(out, mode, seconds):
     return int(result["result"] != "pass")
 
 
+def guarded(out, mode, seconds):
+    """Leave a summary even if DataLink or Docker fails after hours."""
+    try:
+        return main(out, mode, seconds)
+    except Exception as exc:
+        result = {"result": "fail", "first_unmet": "controller", "error": str(exc)}
+        (out / "summary.json").write_text(json.dumps(result) + "\n")
+        raise
+
+
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])))
+    sys.exit(guarded(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])))

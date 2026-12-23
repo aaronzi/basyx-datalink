@@ -1,9 +1,15 @@
 # SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
 # SPDX-License-Identifier: MIT
 
+import json
+import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from soak_control import NS, outages, summarize
+from soak_control import NS, guarded, outages, summarize
 
 
 class Soak(unittest.TestCase):
@@ -35,6 +41,35 @@ class Soak(unittest.TestCase):
         self.assertEqual(self.report(correct=999)["first_unmet"], "final values")
         grown = self.report(working=120)
         self.assertEqual((grown["result"], grown["investigate"]), ("pass", ["working"]))
+
+    def test_crash_keeps_the_evidence(self):
+        state = {"Running": False, "ExitCode": 137, "OOMKilled": True}
+        container = [{"Image": "sha256:1", "RestartCount": 0, "State": state}]
+        run = mock.Mock()
+        run.compose.return_value = "id"
+        run.monitor.side_effect = KeyError("usage")  # Docker's answer after a crash
+        driver = mock.MagicMock()
+        driver.return_value.__enter__.return_value.stdout = ['{"kind": "start"}']
+        logs = mock.Mock(stderr="the last words")
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(d)
+            Path("datalink.yaml").write_text("")
+            with (
+                mock.patch.dict("sys.modules", run=run),
+                mock.patch.object(
+                    subprocess, "check_output", return_value=json.dumps(container)
+                ),
+                mock.patch.object(subprocess, "Popen", driver),
+                mock.patch.object(subprocess, "run", return_value=logs),
+                self.assertRaises(RuntimeError),
+            ):
+                guarded(out, "steady", 1)
+            self.assertEqual((out / "datalink.log").read_text(), "the last words")
+            summary = json.loads((out / "summary.json").read_text())
+            self.assertEqual(summary["result"], "fail")
+            self.assertIn("exit code 137, OOM True", summary["error"])
 
     def test_outages_leave_time_to_recover(self):
         plan = outages(8 * 3600)

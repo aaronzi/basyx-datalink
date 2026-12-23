@@ -91,7 +91,8 @@ The run passes if the live heap and the goroutines in its last quarter are
 at most 5% above the second quarter, DataLink did not restart and all final
 values are correct. `investigate` in `summary.json` lists everything that
 grew more, such as the container's memory. The live heap is half of
-`go_memstats_next_gc_bytes`. See the [results over eight
+`go_memstats_next_gc_bytes`, which includes a part of the stacks. If
+DataLink crashes, `datalink.log` and `summary.json` say why. See the [results over eight
 hours](results/memory/README.md).
 
 ## Evidence

@@ -32,7 +32,8 @@ time and returns it, which is why the memory peaked every ten minutes.
 Four runs of 24 minutes each show the effect. The table compares the median
 of minutes 3 to 8 with that of the last 5 minutes, in MiB. The live heap is
 half of `go_memstats_next_gc_bytes`, since the collector runs when the heap
-has doubled.
+has doubled. That is a few MiB too high, because Go counts the stacks of the
+goroutines too. It is good enough to see growth.
 
 | Huge pages | Re-reads | Container | Live heap | Samples |
 | --- | --- | ---: | ---: | --- |
@@ -40,6 +41,12 @@ has doubled.
 | on | none | 100 → 160 | 23.8 → 23.8 | [csv](huge-pages-no-reread.csv) |
 | off | every 10 s | 152 → 165 | 33.0 → 32.7 | [csv](no-huge-pages-reread-10s.csv) |
 | off | none | 88 → 90 | 22.9 → 23.9 | [csv](no-huge-pages-no-reread.csv) |
+
+The runs with huge pages have heap profiles from minutes 1, 12 and 24. In
+the run without re-reads the heap in use was 18, 17 and 19 MiB. In the run
+with a re-read every 10 seconds it was 46, 29 and 29 MiB. The first of those
+came during a re-read. View them with
+`go tool pprof -sample_index=inuse_space -top <file>`.
 
 There is one run per row. Two stacks ran at a time. The runs with huge
 pages used 0.4.0 with an added profiling endpoint, those without used the
@@ -93,6 +100,8 @@ the last re-read as well. This does not grow with time.
   run used 0.20 cores, the earlier hour-long runs about 0.16. Those had the
   machine to themselves and an older build, so the runs do not show why.
 * No run of eight hours used huge pages.
+* The runs of eight hours have no heap profiles, since DataLink's image has
+  no profiling endpoint.
 * The sources were MQTT and the sinks AAS Properties.
 * An amd64 host and Kubernetes were not tested.
 
@@ -102,6 +111,7 @@ the last re-read as well. This does not grow with time.
 image, which `running.txt` repeats for the running container. The commit
 aa2ca19 is part of the pull request that added these results. `metrics.csv`,
 `resources.csv` and `workers.csv` hold the raw samples with times in Unix
-nanoseconds and memory in bytes. `outages.txt` lists the outages, and
+nanoseconds and memory in bytes. `heap-*.pb.gz` are the heap profiles of the
+short runs. `outages.txt` lists the outages, and
 `events.jsonl` the start, the failed changes and the end. DataLink's log is
 left out because of its size.
