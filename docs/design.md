@@ -894,7 +894,9 @@ have observations and enabled, passing freshness checks to give fresh.
 Otherwise freshness is unknown. A rejection does not renew a deadline.
 A Lua script may still provide a default for an absent, unwatched input
 when neither output check is enabled. Its evidence is unknown. An
-explicit failure or expiry blocks even a Lua default.
+explicit failure or expiry blocks even a Lua default. The first reading
+of an absent input is silent. If it changes or removes the default
+result, DataLink cancels a waiting unordered command for that result.
 
 The verified subset covers Studio's independent `if` and `do` blocks
 with literal source keys, numeric `v[i]` intermediates, local arithmetic,

@@ -24,6 +24,7 @@ type Output struct {
 	writer.Delivery
 	invalidations     uint64
 	calculationReason string // retained across unchanged device polls
+	commandValue      string // canonical result of the last unordered Lua command
 }
 
 func (out Output) dependsOnChange(changes map[string]string) bool {
@@ -212,22 +213,37 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			return
 		}
 		out.EvaluatedAt, out.Sequence = now.UTC(), r.sequence
+		// Record the calculation separately, even while an input policy
+		// masks it. An unchanged device poll can clear that policy reason.
+		out.calculationReason = ""
+		if writes[id] == nil {
+			out.calculationReason = "noResult"
+		}
+		triggered := changes != nil && out.dependsOnChange(changes)
+		if r.plan.Writes() && !r.plan.Ordered && r.plan.Script != nil {
+			// A first reading can replace a Lua default without issuing a
+			// command. Keep a waiting send only if the result still matches.
+			if triggered {
+				out.commandValue = writer.Canonical(writes[id])
+			} else if writes[id] == nil || writer.Canonical(writes[id]) != out.commandValue {
+				out.invalidations++
+			}
+		}
 		switch {
 		case out.Reason == "noResult":
 			delete(writes, id)
 		case out.Reason != "waiting":
 			blocked = true
 			delete(writes, id)
-		case writes[id] == nil:
-			out.Reason = "noResult"
-			out.calculationReason = out.Reason
+		case out.calculationReason != "":
+			out.Reason = out.calculationReason
 		default:
-			out.Reason, out.calculationReason = "", ""
+			out.Reason = ""
 			obs := out.Observation
 			batch[id] = &obs
 			previous[id] = out.LastUsable
 			out.LastUsable = &obs
-			if changes != nil && !r.plan.Ordered && !out.dependsOnChange(changes) {
+			if changes != nil && !r.plan.Ordered && !triggered {
 				delete(writes, id)
 			}
 		}
@@ -279,11 +295,17 @@ func (r *Runner) evaluationFailed() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, out := range r.status.Outputs {
-		if out.Reason == "waiting" {
-			out.Reason = "evaluationError"
-			out.calculationReason = out.Reason
-			out.EvaluatedAt = time.Now().UTC()
-			r.status.Outputs[id] = out
+		if out.Reason == "noResult" {
+			continue // unassigned sink
 		}
+		out.calculationReason = "evaluationError"
+		if out.Reason == "waiting" {
+			out.Reason = out.calculationReason
+		}
+		if r.plan.Writes() && !r.plan.Ordered {
+			out.invalidations++
+		}
+		out.EvaluatedAt = time.Now().UTC()
+		r.status.Outputs[id] = out
 	}
 }

@@ -394,22 +394,25 @@ func TestOrderedBlockInputs(t *testing.T) {
 func TestUnchangedDeviceSuppression(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := plan.Plan{Script: compile(t, `function aimc_main(s) local r={} if s.x<0 then error("negative") end if s.x>0 then r.out=s.x end return r end`),
-			Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
+			Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "out", Policy: plan.OutputPolicy{MaxInputSkew: time.Second}, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
 		devices := &fakeDevices{fakeSinks: newSinks()}
 		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
 		defer r.Stop()
-		send := func(v float64) Output {
+		send := func(v float64, stamp time.Time) Output {
 			time.Sleep(time.Second)
-			r.send(update{source: "x", value: v})
+			r.send(measurement("x", v, "Good", stamp))
 			synctest.Wait()
 			return r.Status().Outputs["out"]
 		}
-		first := send(1)
+		first := send(1, time.Now())
 		for _, tc := range []struct {
 			v      float64
 			reason string
-		}{{0, "noResult"}, {-1, "evaluationError"}} {
-			before, after := send(tc.v), send(tc.v)
+		}{{0, "noResult"}, {-1, "evaluationError"}, {1, ""}} {
+			if blocked := send(tc.v, time.Time{}); blocked.Reason != "missingTimestamp" {
+				t.Fatal(blocked)
+			}
+			before, after := send(tc.v, time.Now()), send(tc.v, time.Now())
 			if before.Reason != tc.reason || after.Reason != tc.reason || after.LastUsable != first.LastUsable || !after.ReceivedAt.After(before.ReceivedAt) || len(devices.history) > 0 {
 				t.Fatal(before, after)
 			}
@@ -500,6 +503,52 @@ func TestClosedGuardCancelsCommand(t *testing.T) {
 				time.Sleep(2 * time.Second)
 				synctest.Wait()
 				if o := r.Status().Outputs["out"]; o.Reason != "noResult" || o.Pending != nil || !slices.Equal(sender.sent, []string{"http://device.local/out=1"}) {
+					t.Fatal(o, sender.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestFirstReadingReplacesDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset float64
+		reason string
+	}{
+		{"closed guard", -1, "noResult"},
+		{"changed result", 1, ""},
+		{"same result", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := plan.Plan{Script: compile(t, `function aimc_main(s)
+					local r={}
+					if (s.offset or 0)>=0 then r.out=s.x+(s.offset or 0) end
+					return r
+				end`),
+					Sources: []plan.Source{{ID: "x"}, {ID: "offset"}},
+					Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 1, quiet), nil, quiet)
+				defer r.Stop()
+				for _, v := range []float64{0, 1, 2} {
+					r.send(update{source: "x", value: v})
+					synctest.Wait()
+				}
+				pending := r.Status().Outputs["out"].Pending
+				if pending == nil {
+					t.Fatal("no command waiting")
+				}
+				r.send(update{source: "offset", value: tc.offset})
+				synctest.Wait()
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				want := []string{"http://device.local/out=1"}
+				if tc.offset == 0 {
+					want = append(want, "http://device.local/out=2")
+				}
+				if o := r.Status().Outputs["out"]; o.Reason != tc.reason || o.Pending != nil || (o.Written == pending) != (tc.offset == 0) || !slices.Equal(sender.sent, want) {
 					t.Fatal(o, sender.sent)
 				}
 			})
