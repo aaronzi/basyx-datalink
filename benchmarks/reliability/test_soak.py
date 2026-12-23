@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -49,7 +50,15 @@ class Soak(unittest.TestCase):
         run.compose.return_value = "id"
         run.monitor.side_effect = KeyError("usage")  # Docker's answer after a crash
         driver = mock.MagicMock()
-        driver.return_value.__enter__.return_value.stdout = ['{"kind": "start"}']
+        process = driver.return_value.__enter__.return_value
+
+        def output():
+            yield '{"kind": "start"}'
+            for _ in range(500):  # until the monitor has failed
+                time.sleep(0.01)
+                yield '{"kind": "metrics"}'
+
+        process.stdout = output()
         logs = mock.Mock(stderr="the last words")
         with tempfile.TemporaryDirectory() as d:
             out = Path(d)
@@ -66,6 +75,7 @@ class Soak(unittest.TestCase):
                 self.assertRaises(RuntimeError),
             ):
                 guarded(out, "steady", 1)
+            process.kill.assert_called_once()
             self.assertEqual((out / "datalink.log").read_text(), "the last words")
             summary = json.loads((out / "summary.json").read_text())
             self.assertEqual(summary["result"], "fail")

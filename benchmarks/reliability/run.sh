@@ -72,7 +72,7 @@ if [ "${2:-}" = camel4096 ]; then
       JAVA_OPTS: "-Xmx1g -Ddmp.pendingEvaluations=4096"
 YAML
 fi
-trap 'docker compose down -v' EXIT
+trap 'docker compose down -v --remove-orphans' EXIT
 trap 'exit 1' INT TERM
 docker compose build driver aas-env
 case "${2:-}" in

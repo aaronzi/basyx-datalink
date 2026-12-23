@@ -143,6 +143,11 @@ def main(out, mode, seconds):
                     print(line.strip(), file=log, flush=True)
                     if rows[-1]["kind"] == "start" and mode == "faults":
                         tasks.append(pool.submit(interrupt, rows[-1]["at"] / NS))
+                    if any(t.done() and t.exception() for t in tasks):
+                        # Do not load a dead DataLink for hours. run.sh removes
+                        # the driver's container.
+                        proc.kill()
+                        break
         finally:
             stop.set()
             # First of all, since run.sh removes the container.
