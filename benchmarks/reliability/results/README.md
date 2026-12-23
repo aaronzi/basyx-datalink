@@ -71,7 +71,8 @@ Mean working set changed by +72.22%.
 This exceeds the 10% investigation threshold. Mean pending writes and
 oldest pending age fell. A working set increase alone cannot establish
 a memory leak. See the [resource samples](hour-latest/resources.csv)
-and [backlog samples](hour-latest/metrics.csv).
+and [backlog samples](hour-latest/metrics.csv). Later [runs over eight
+hours](memory/README.md) explain the growth.
 
 For context, [the 0.3.0 measurements](https://github.com/eclipse-basyx/basyx-datalink/blob/5adcdea0aef4b5e953fb5de017b41661213c2ded/benchmarks/results/0.3.0/summary.md)
 confirmed 4,000/4,000 twice at the higher limit with 35 total in grace,

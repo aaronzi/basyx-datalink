@@ -1627,6 +1627,35 @@ spreads the plans over them:
 
 The single-replica case is the same code with one member.
 
+### Memory
+
+DataLink's memory depends on the number of mappings and does not grow with
+time. With 1,000 mappings from MQTT to AAS Properties and 1,000 updates per
+second, we measured over [eight hours](../benchmarks/reliability/results/memory/README.md):
+
+| | Container, median | Highest | Suggested limit |
+|---|---|---|---|
+| Without transformations | 120 MiB | 240 MiB | 512 MiB |
+| Each mapping with a small Lua transformation, 2 workers in use | 295 MiB | 470 MiB | 1.5 GiB |
+
+* The peaks come from the full rediscovery every `events.resync`, which
+  compiles all mappings again next to those that run.
+* The limit with transformations leaves room for the 4 workers of the
+  default configuration at their limit; see
+  [Transformations](#transformations). With other settings, add
+  `lua.workers` times `lua.memoryLimitMiB` and 30 MiB to DataLink's own
+  memory.
+* Queues for [ordered delivery](#ordered-delivery-to-aas-properties) and
+  large values need more.
+
+The image sets `GODEBUG=disablethp=1`. With transparent huge pages set to
+`always`, Linux backs memory again that Go has returned, and the container's
+memory grows although DataLink does not use it. Set the variable yourself if
+you run the binary without the image, and keep it if you set `GODEBUG` for
+something else. Go reads it only when the program starts. To check for a
+leak, look at `go_memstats_next_gc_bytes` and `go_goroutines` rather than
+the container's memory.
+
 ## Admin API
 
 The admin API is an HTTP API with an OpenAPI description. Its first slice,
