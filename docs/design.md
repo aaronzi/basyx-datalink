@@ -231,7 +231,9 @@ vault:               # for secrets with a vault reference
     role: datalink   # logs in with the pod's service account token
   # token: { file: /vault/token }   # instead, a token such as Vault Agent keeps
 
-opcua:              # for OPC UA interfaces with a security policy
+opcua:
+  queueSize: 1      # requested values per monitored item
+  # The following files are for interfaces with a security policy.
   certificate: /etc/datalink/opcua.crt   # DataLink's application certificate, with its URI
   key: /etc/datalink/opcua.key           # its RSA key
   trust: /etc/datalink/opcua-trust.pem   # server certificates and CAs to trust
@@ -801,12 +803,28 @@ content can not make DataLink poll a device in a tight loop. The demo AIMC of
 Studio has Modbus mappings without any interval, which is why the last
 fallback exists.
 
-An observable OPC UA source is pushed, and its interval is the sampling
-interval of its monitored item: the server samples the node that often and
-sends a change with the next publish, every 100 ms. Each item queues one
-value, since the plan uses only the newest. Plans that monitor the same
-node share its item, which samples at the shortest of their intervals
-until the last of them stops.
+For an observable OPC UA source, DataLink requests the source interval as
+the sampling interval and a publishing interval of 100 ms. Plans that
+monitor the same node in one session share its item. DataLink requests
+the shortest sampling interval and keeps it until the last plan stops.
+If the server rejects an interval change, the previous interval stays
+in effect.
+
+`opcua.queueSize` (`DATALINK_OPCUA_QUEUESIZE`) applies to all OPC UA
+subscriptions in the process. It sets how many sampled changes DataLink
+asks the server to keep per monitored item between publishes. The default
+is 1. Use a positive integer up to 4294967295. The server can revise the
+requested size, even down to 1. DataLink asks it to discard the oldest
+change when the queue fills. Larger queues use more server memory and
+can deliver several changes in one publish.
+
+For example, request `queueSize: 2` to buffer two changes on the server.
+To retain intermediate changes after they reach DataLink, configure
+[ordered delivery](#ordered-delivery-to-aas-properties) in `aas.writes.queues`
+for the mapping. By default DataLink can replace pending updates with
+newer values. Neither queue can recover changes the server missed between
+samples. Even together they guarantee neither lossless delivery nor an
+atomic snapshot across Properties. Polled reads ignore `opcua.queueSize`.
 
 The endpoint pool schedules all polled sources. Sources with the same
 request (the same endpoint, form and credential) and the same interval share

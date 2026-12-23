@@ -31,6 +31,18 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
 )
 
+// Parse the OPC UA UInt32 without silently truncating fractional YAML values.
+type queueSize uint32
+
+func (q *queueSize) UnmarshalText(text []byte) error {
+	n, err := strconv.ParseUint(string(text), 10, 32)
+	if err != nil || n == 0 {
+		return errors.New("opcua.queueSize must be an integer from 1 to 4294967295")
+	}
+	*q = queueSize(n)
+	return nil
+}
+
 // Config is DataLink's configuration.
 type Config struct {
 	AAS struct {
@@ -107,9 +119,10 @@ type Config struct {
 		} `yaml:"writes"`
 	} `yaml:"devices"`
 
-	// OPCUA is DataLink's identity toward OPC UA servers and the servers it
-	// trusts, for interfaces whose uav_channelsec asks for a security policy.
 	OPCUA struct {
+		// QueueSize is the requested number of values per monitored item.
+		// A pointer distinguishes explicit YAML null from an omitted setting.
+		QueueSize *queueSize `yaml:"queueSize"`
 		// Certificate and Key are PEM files of DataLink's application
 		// certificate, whose URI SAN is its application URI, and of its RSA
 		// private key.
@@ -249,6 +262,7 @@ func Load(path string) (*Config, error) {
 	c.Devices.Writes.MaxPerSecond = 10
 	c.Polling.Default = 10 * time.Second
 	c.Polling.Minimum = 100 * time.Millisecond
+	c.OPCUA.QueueSize = new(queueSize(1))
 	c.Events.Source = "none"
 	c.Events.Feed.Interval = 2 * time.Second
 	c.Events.MQTT.TopicPrefix = "basyx"
@@ -276,6 +290,9 @@ func Load(path string) (*Config, error) {
 		decoder.KnownFields(true)
 		if err := decoder.Decode(c); err != nil && !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if c.OPCUA.QueueSize == nil {
+			return nil, fmt.Errorf("%s: opcua.queueSize cannot be null", path)
 		}
 	}
 	if err := applyEnv(reflect.ValueOf(c).Elem(), "DATALINK"); err != nil {
@@ -603,7 +620,9 @@ func applyEnv(v reflect.Value, prefix string) error {
 			continue
 		}
 		var err error
-		switch value.Interface().(type) {
+		switch v := value.Interface().(type) {
+		case *queueSize:
+			err = v.UnmarshalText([]byte(text))
 		case time.Duration:
 			var d time.Duration
 			if d, err = time.ParseDuration(text); err == nil {

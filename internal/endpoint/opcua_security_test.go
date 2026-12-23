@@ -196,9 +196,11 @@ func TestOPCUASecuredReconnect(t *testing.T) {
 	restarted.Set("Temperature", 44.5)
 	device.restart(firstAt)
 	pool := localPool()
+	pool.OPCUAQueueSize = 4
 	pool.OPCUASecurity = OPCUASecurity{Certificate: clientCert.Raw, Key: clientKey, Trust: []*x509.Certificate{serverCert}}
 	t.Cleanup(pool.Close)
 	src := opcuaSource(host, "ns=2;s=Temperature", "number")
+	src.Sampling = 200 * time.Millisecond
 	src.Device.OPCUA.Policy, src.Device.OPCUA.Mode = ua.SecurityPolicyURIBasic256Sha256, ua.MessageSecurityModeSignAndEncrypt
 	got := make(chan any, 1000)
 	stop, err := pool.Subscribe(context.Background(), src, func(v any, err error) {
@@ -234,6 +236,7 @@ func TestOPCUASecuredReconnect(t *testing.T) {
 		}
 	}
 	until(41.5)
+	checkOPCUAItem(t, first, "Temperature", 4, src.Sampling)
 	device.restart(impostorAt)
 	deadline := time.After(20 * time.Second)
 	for refused := false; !refused; {
@@ -250,6 +253,7 @@ func TestOPCUASecuredReconnect(t *testing.T) {
 	}
 	device.restart(restartedAt)
 	until(44.5)
+	checkOPCUAItem(t, restarted, "Temperature", 4, src.Sampling)
 }
 
 func TestOPCUATrusted(t *testing.T) {
