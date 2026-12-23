@@ -909,8 +909,9 @@ The verified subset covers Studio's independent `if` and `do` blocks
 with literal source keys, numeric `v[i]` intermediates, local arithmetic,
 comparisons, conversions and text lookups. Each block writes at most
 one new key. Conditions count even when their branch does not run.
-Dynamic keys, shared state, function blocks and unsupported helpers
-fall back to all inputs. One script still runs as a unit. A Lua error or
+Dynamic keys, shared state, function blocks, unsupported helpers and
+undeclared result keys fall back to all inputs. Returning an undeclared
+key is still an evaluation error. One script still runs as a unit. A Lua error or
 a result that fails conversion can still stop the entire evaluation.
 An earlier unordered command can still run if its inputs remain valid
 and independent of the change that caused the error.

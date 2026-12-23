@@ -882,3 +882,22 @@ func TestUnusedSourceCannotMaskLuaError(t *testing.T) {
 		}
 	})
 }
+
+func TestUndeclaredDeviceResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := directDevicePairs("PUT")
+		p.Sources, p.Sinks = p.Sources[:1], p.Sinks[:1]
+		p.Script = compile(t, `function aimc_main(s) local r={} if s.x>0 then r.typo=s.x end return r end`)
+		sender := &recordingSender{}
+		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 10, quiet), nil, quiet)
+		defer r.Stop()
+		for _, x := range []float64{0, 1, 2} {
+			r.send(update{source: "x", value: x})
+			synctest.Wait()
+			st := r.Status()
+			if (st.State == "failing") != (x > 0) || (st.Outputs["x"].Reason == "evaluationError") != (x > 0) || st.Outputs["x"].Dependencies != "all" || len(sender.sent) > 0 {
+				t.Fatal(x, st, sender.sent)
+			}
+		}
+	})
+}

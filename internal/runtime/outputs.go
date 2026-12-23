@@ -48,12 +48,24 @@ func OutputDependencies(p *plan.Plan) map[string]Output {
 	for _, src := range p.Sources {
 		all = append(all, src.ID)
 	}
+	var verified map[string][]string
+	if p.Script != nil {
+		verified = p.Script.Inputs
+		for id := range verified {
+			if !slices.ContainsFunc(p.Sinks, func(s plan.Sink) bool { return s.ID == id }) {
+				// Let Evaluate report the unknown key when its guard opens.
+				// Otherwise its inputs could be mistaken for unused sources.
+				verified = nil
+				break
+			}
+		}
+	}
 	outputs := make(map[string]Output, len(p.Sinks))
 	for _, sink := range p.Sinks {
 		out := Output{Inputs: all, Dependencies: "all"}
 		if p.Script == nil {
 			out.Inputs, out.Dependencies = []string{sink.ID}, "direct"
-		} else if ids := p.Script.Inputs[sink.ID]; p.Script.Inputs != nil && !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(all, id) }) {
+		} else if ids := verified[sink.ID]; verified != nil && !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(all, id) }) {
 			out.Inputs, out.Dependencies = ids, "verified"
 		}
 		outputs[sink.ID] = out
