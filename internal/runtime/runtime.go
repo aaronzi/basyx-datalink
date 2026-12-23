@@ -617,10 +617,25 @@ func (r *Runner) run(ctx context.Context) {
 		// Sources without a value yet, or failing ones, are left out, so the
 		// other outputs of the mapping are still written.
 		fresh := values
-		if len(stale) != 0 {
+		directCommands := writes && !silent && r.plan.Script == nil && r.watches != nil
+		if len(stale) != 0 || directCommands {
 			fresh = maps.Clone(values)
 			for id := range stale {
 				delete(fresh, id)
+			}
+		}
+		if directCommands {
+			for id := range r.watches {
+				if r.plan.Ordered {
+					// A trigger must not be sent without its setpoint.
+					if _, ok := fresh[id]; !ok {
+						fresh = nil
+						break
+					}
+				} else if _, changed := causes[id]; !changed {
+					// Another pair cannot replay an expired command.
+					delete(fresh, id)
+				}
 			}
 		}
 		var err error

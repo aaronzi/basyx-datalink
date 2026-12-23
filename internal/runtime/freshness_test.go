@@ -364,35 +364,43 @@ func TestFreshnessBlockedAASPair(t *testing.T) {
 	})
 }
 
-func TestFreshnessSharedDeviceSlot(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		sender := &recordingSender{}
-		devices := writer.NewDevices(sender, 1, quiet)
-		limits := plan.Freshness{MaxSilence: 500 * time.Millisecond}
-		p := plan.Plan{}
-		for _, id := range []string{"a", "b"} {
-			p.Sources = append(p.Sources, plan.Source{ID: id, Freshness: limits})
-			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
-		}
-		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
-		defer r.Stop()
-		r.send(update{source: "a", value: 0}, update{source: "b", value: 0})
-		synctest.Wait()
-		r.send(update{source: "a", value: 1})
-		synctest.Wait()
-		r.send(update{source: "a", value: 2})
-		synctest.Wait()
-		time.Sleep(1100 * time.Millisecond)
-		synctest.Wait()
-		r.send(update{source: "b", value: 1})
-		synctest.Wait()
-
-		time.Sleep(time.Second)
-		synctest.Wait()
-		if !slices.Equal(sender.sent, []string{"http://device.local/a=1", "http://device.local/b=1"}) {
-			t.Errorf("writes %v", sender.sent)
-		}
-	})
+func TestFreshnessIndependentPairs(t *testing.T) {
+	for _, host := range []string{"device.local", "other.local"} {
+		t.Run(host, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sender := &recordingSender{}
+				devices := writer.NewDevices(sender, 1, quiet)
+				limits := plan.Freshness{MaxSilence: 500 * time.Millisecond}
+				p := plan.Plan{}
+				for _, id := range []string{"a", "b"} {
+					p.Sources = append(p.Sources, plan.Source{ID: id, Freshness: limits})
+					p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
+				}
+				p.Sinks[1].Device.Href = "http://" + host + "/b"
+				r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+				defer r.Stop()
+				r.send(update{source: "a", value: 0}, update{source: "b", value: 0})
+				synctest.Wait()
+				r.send(update{source: "a", value: 1})
+				synctest.Wait()
+				r.send(update{source: "a", value: 2})
+				synctest.Wait()
+				time.Sleep(1100 * time.Millisecond)
+				synctest.Wait()
+				// Recover the expired setpoint without changing it. The change to b
+				// must not replay a=2, even though only a=1 reached the device.
+				r.send(update{source: "a", value: 2})
+				synctest.Wait()
+				r.send(update{source: "b", value: 1})
+				synctest.Wait()
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if !slices.Equal(sender.sent, []string{"http://device.local/a=1", "http://" + host + "/b=1"}) {
+					t.Errorf("writes %v", sender.sent)
+				}
+			})
+		})
+	}
 }
 
 func TestFreshnessOrderedTrigger(t *testing.T) {
@@ -405,9 +413,14 @@ func TestFreshnessOrderedTrigger(t *testing.T) {
 		}
 		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
 		defer r.Stop()
-		r.send(update{source: "setpoint", value: 0}, update{source: "trigger", value: true})
+		r.send(update{source: "setpoint", value: 0}, update{source: "trigger", value: false})
 		synctest.Wait()
 		r.send(update{source: "setpoint", value: 1})
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		// The stale setpoint must also block a new trigger-only sequence.
+		r.send(update{source: "trigger", value: true})
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
 		synctest.Wait()

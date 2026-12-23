@@ -838,8 +838,10 @@ Before handing values to the AAS writer and before each device send or
 retry, DataLink checks the matching input for independent direct pairs.
 Lua results and ordered device sequences share the earliest deadline
 of their inputs, including those for unchanged triggers in a sequence.
-Repeated observations of the same value renew its deadline while it
-remains fresh. A change, failure or expiry of a watched input invalidates
+A direct ordered sequence requires a fresh value from each watched
+source. In an unordered direct pair, only a change of the watched
+source can issue its command. Repeated observations of the same value
+renew its deadline while it remains fresh. A change, failure or expiry of a watched input invalidates
 pending commands that used it, ending an ordered sequence. Recovery
 cannot revive those commands. Sends already in flight and AAS writes
 already handed to the writer may finish.
