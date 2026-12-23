@@ -516,7 +516,7 @@ func (r *Runner) run(ctx context.Context) {
 	reads := map[string]update{}      // since the evaluation before, for its span
 	seen := map[string]bool{}         // sources that delivered a value since the start
 	owed := false                     // a change waits for a source without a value
-	var owedBefore map[string]Value   // while owed, the values before the change, for priming
+	var owedBefore baseline           // while owed, the values before the change, for priming
 	owedCauses := map[string]string{} // while owed, the cause of the change by source
 	for {
 		select {
@@ -530,13 +530,13 @@ func (r *Runner) run(ctx context.Context) {
 		var loop error
 		newLoop := false              // a source that was no loop is one now
 		causes := map[string]string{} // the cause of each changed source
-		var before map[string]Value   // observations before this batch, for priming
+		var before baseline           // observations before this batch, for priming
 		r.mu.Lock()
 		if owed {
 			// Keep the observations from before the change until it is sent.
 			before = owedBefore
-		} else if writes {
-			before = maps.Clone(r.status.SourceValues)
+		} else if writes && len(seen) < len(r.plan.Sources) {
+			before = r.baseline()
 		}
 		// A second wake can arrive before the first takes all updates.
 		if r.plan.QueueCapacity > 0 && len(r.queue) > 0 {
@@ -612,7 +612,11 @@ func (r *Runner) run(ctx context.Context) {
 			check = r.writeCheck(values, causes)
 		}
 		for _, id := range first {
-			before[id] = r.status.SourceValues[id]
+			before.samples[id] = r.status.SourceValues[id]
+			delete(before.until, id)
+			if w := r.watches[id]; w != nil {
+				before.until[id] = w.deadline
+			}
 		}
 		r.mu.Unlock()
 		// owe keeps a change for the next batch.
@@ -714,7 +718,7 @@ func (r *Runner) run(ctx context.Context) {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
-			owed, owedBefore, evalErr = false, nil, ""
+			owed, owedBefore, evalErr = false, baseline{}, ""
 			clear(owedCauses)
 			settle()
 		}
@@ -903,12 +907,38 @@ func (r *Runner) loopCheck(u update) error {
 	return nil
 }
 
+// A simultaneous change can renew the watch or clear a failure. Neither
+// makes the earlier observation usable for a silent startup calculation.
+type baseline struct {
+	samples map[string]Value
+	until   map[string]time.Time // absent for unmonitored inputs, zero for failed inputs
+}
+
+func (r *Runner) baseline() baseline {
+	b := baseline{samples: maps.Clone(r.status.SourceValues), until: make(map[string]time.Time)}
+	for id, w := range r.watches {
+		if _, ok := b.samples[id]; ok {
+			b.until[id] = w.deadline
+		}
+	}
+	for id := range r.stale {
+		b.until[id] = time.Time{}
+	}
+	return b
+}
+
+func (b baseline) expired(id string, now time.Time) bool {
+	until, limited := b.until[id]
+	return limited && !now.Before(until)
+}
+
 // prime evaluates silently: the results become the last written values of
 // the device sinks, and nothing is sent.
-func (r *Runner) prime(ctx context.Context, samples map[string]Value, stale map[string]error, first []string) error {
-	values := make(map[string]any, len(samples))
-	for id, sample := range samples {
-		if stale[id] == nil {
+func (r *Runner) prime(ctx context.Context, before baseline, stale map[string]error, first []string) error {
+	values := make(map[string]any, len(before.samples))
+	now := time.Now()
+	for id, sample := range before.samples {
+		if stale[id] == nil && !before.expired(id, now) {
 			values[id] = sample.Value
 		}
 	}
@@ -919,12 +949,14 @@ func (r *Runner) prime(ctx context.Context, samples map[string]Value, stale map[
 	// The silent baseline must pass policy with its own observations,
 	// including any older inputs used in place of simultaneous changes.
 	r.mu.Lock()
-	r.expire(time.Now())
+	now = time.Now()
+	r.expire(now)
 	for _, sink := range r.plan.Sinks {
 		id := sink.ID
 		inputs := r.status.Outputs[id].Inputs
-		_, reason := r.assess(samples, inputs, sink.Policy)
-		if reason != "" || !slices.ContainsFunc(first, func(src string) bool { return slices.Contains(inputs, src) }) {
+		_, reason := r.assess(before.samples, inputs, sink.Policy)
+		if reason != "" || slices.ContainsFunc(inputs, func(src string) bool { return before.expired(src, now) }) ||
+			!slices.ContainsFunc(first, func(src string) bool { return slices.Contains(inputs, src) }) {
 			delete(writes, id)
 		}
 	}

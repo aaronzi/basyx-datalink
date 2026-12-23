@@ -215,9 +215,13 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 		out.EvaluatedAt, out.Sequence = now.UTC(), r.sequence
 		// Record the calculation separately, even while an input policy
 		// masks it. An unchanged device poll can clear that policy reason.
-		out.calculationReason = ""
-		if writes[id] == nil {
-			out.calculationReason = "noResult"
+		// An input omitted after rejection or expiry says nothing about
+		// what the script returns with that input present.
+		if !slices.ContainsFunc(out.Inputs, func(id string) bool { return r.stale[id] != nil }) {
+			out.calculationReason = ""
+			if r.plan.Script != nil && writes[id] == nil {
+				out.calculationReason = "noResult"
+			}
 		}
 		triggered := changes != nil && out.dependsOnChange(changes)
 		if r.plan.Writes() && !r.plan.Ordered && r.plan.Script != nil {

@@ -555,3 +555,65 @@ func TestFirstReadingReplacesDefault(t *testing.T) {
 		})
 	}
 }
+
+func TestPrimeWithUnusableEarlierInput(t *testing.T) {
+	for _, loss := range []string{"expiry", "rejection"} {
+		t.Run(loss, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := plan.Plan{Script: compile(t, `function aimc_main(s)
+					local r={}
+					if s.x and s.x>0 and s.y then r.out=s.x+s.y end
+					return r
+				end`),
+					Sources: []plan.Source{{ID: "x", Freshness: plan.Freshness{MaxSilence: time.Minute}}, {ID: "y"}},
+					Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 1, quiet), nil, quiet)
+				defer r.Stop()
+				send := func(u ...update) { r.send(u...); synctest.Wait() }
+				send(measurement("x", 1, "Good", time.Now()))
+				if loss == "expiry" {
+					time.Sleep(time.Minute)
+					synctest.Wait()
+				} else {
+					send(measurement("x", 2, "Bad", time.Now()))
+				}
+				send(measurement("x", -1, "Good", time.Now()), measurement("y", 10, "Good", time.Now()))
+				if o := r.Status().Outputs["out"]; o.Reason != "noResult" || len(sender.sent) > 0 {
+					t.Fatal(o, sender.sent)
+				}
+				send(measurement("x", 1, "Good", time.Now()))
+				if !slices.Equal(sender.sent, []string{"http://device.local/out=11"}) {
+					t.Fatal(sender.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestEqualDirectRecoveryAfterIndependentChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := plan.Plan{}
+		for _, id := range []string{"x", "y"} {
+			p.Sources = append(p.Sources, plan.Source{ID: id})
+			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
+		}
+		sender := &recordingSender{}
+		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 100, quiet), nil, quiet)
+		defer r.Stop()
+		send := func(u ...update) { r.send(u...); synctest.Wait() }
+		send(measurement("x", 1, "Good", time.Now()), measurement("y", 1, "Good", time.Now()))
+		first := r.Status().Outputs["x"].LastUsable
+		send(measurement("x", 2, "Bad", time.Now()))
+		send(measurement("y", 2, "Good", time.Now()))
+		if o := r.Status().Outputs["x"]; o.Reason != "rejectedQuality" {
+			t.Fatal(o)
+		}
+		send(measurement("x", 1, "Good", time.Now()))
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if o := r.Status().Outputs["x"]; o.Reason != "" || o.Quality != "Good" || o.LastUsable != first || !slices.Equal(sender.sent, []string{"http://device.local/y=2"}) {
+			t.Fatal(o, sender.sent)
+		}
+	})
+}

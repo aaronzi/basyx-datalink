@@ -844,7 +844,10 @@ its command. Repeated observations of the same value
 renew its deadline while it remains fresh. A change to a relevant input
 supersedes a pending unordered command even when Lua returns no
 replacement and no freshness limit is set. Only results that pass the
-output policy can seed duplicate suppression at startup.
+output policy can seed duplicate suppression at startup. When a first
+reading arrives with another input's change, the silent calculation
+checks the earlier observation against its original deadline and
+failure state.
 A running ordered sequence can finish
 within the earlier value's deadline. A failure or expiry stops pending
 commands that used the input, including the rest of an ordered sequence.
