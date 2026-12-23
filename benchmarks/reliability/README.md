@@ -73,6 +73,28 @@ within the same 60-second budget. The driver checks the sampled aggregate
 queue bound and records overflow. The Go unit test checks the exact
 per-mapping bound with a paused sink.
 
+## Memory over hours
+
+`soak` sends 1,000 updates per second for the given number of seconds.
+`steady` has no disturbances. `faults` gives every mapping a Lua
+transformation, changes 100 of them every 3 minutes and reads the mappings
+again as often. It stops the broker and the repository in turn for 30
+seconds every 10 minutes. The last 10 minutes are without faults. A run
+shorter than 40 minutes has shorter intervals.
+
+```sh
+benchmarks/reliability/run.sh soak steady 28800
+benchmarks/reliability/run.sh soak faults 28800
+```
+
+The run passes if the live heap and the goroutines in its last quarter are
+at most 5% above the second quarter, DataLink did not restart and all final
+values are correct. `investigate` in `summary.json` lists everything that
+grew more, such as the container's memory. The live heap is half of
+`go_memstats_next_gc_bytes`, which includes a part of the stacks. If
+DataLink crashes, `datalink.log` and `summary.json` say why. See the [results over eight
+hours](results/memory/README.md).
+
 ## Evidence
 
 See the [measured results and raw samples](results/README.md) for the

@@ -6,6 +6,18 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+* The memory of the container no longer grows over hours (#81). With
+  transparent huge pages, Linux took back memory that DataLink had already
+  released. The image now sets `GODEBUG=disablethp=1`. If you run the binary
+  without the image, or set `GODEBUG` yourself, add it. In tests over eight
+  hours with 1,000 mappings and 1,000 updates per second, the memory stayed
+  flat. See [Memory](docs/design.md#memory) for what to expect and which
+  container limit to set.
+
 ## 0.4.0 (2026-12-22)
 
 DataLink connects to MQTT devices over TLS, delivers the values of

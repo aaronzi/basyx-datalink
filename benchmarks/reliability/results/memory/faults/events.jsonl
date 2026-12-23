@@ -1,0 +1,8 @@
+{"kind": "start", "at": 1797974188976035298}
+{"kind": "failed", "what": "change", "at": 1797979589159830257, "error": "500 Server Error: Internal Server Error for url: http://aas-env:8081/submodels/dXJuOmRtcC1ldmFsOmFhcy1wcm9wZXJ0eTpzdWJtb2RlbDpBSU1D?extent=withBlobValue"}
+{"kind": "failed", "what": "change", "at": 1797983189111351423, "error": "500 Server Error: Internal Server Error for url: http://aas-env:8081/submodels/dXJuOmRtcC1ldmFsOmFhcy1wcm9wZXJ0eTpzdWJtb2RlbDpBSU1D?extent=withBlobValue"}
+{"kind": "failed", "what": "change", "at": 1797986789742121673, "error": "502 Server Error: Bad Gateway for url: http://aas-env:8081/submodels/dXJuOmRtcC1ldmFsOmFhcy1wcm9wZXJ0eTpzdWJtb2RlbDpBSU1D"}
+{"kind": "failed", "what": "change", "at": 1797990389114225464, "error": "500 Server Error: Internal Server Error for url: http://aas-env:8081/submodels/dXJuOmRtcC1ldmFsOmFhcy1wcm9wZXJ0eTpzdWJtb2RlbDpBSU1D?extent=withBlobValue"}
+{"kind": "failed", "what": "change", "at": 1797993989700337506, "error": "502 Server Error: Bad Gateway for url: http://aas-env:8081/submodels/dXJuOmRtcC1ldmFsOmFhcy1wcm9wZXJ0eTpzdWJtb2RlbDpBSU1D"}
+{"kind": "failed", "what": "change", "at": 1798001189125127214, "error": "500 Server Error: Internal Server Error for url: http://aas-env:8081/submodels/dXJuOmRtcC1ldmFsOmFhcy1wcm9wZXJ0eTpzdWJtb2RlbDpBSU1D?extent=withBlobValue"}
+{"kind": "end", "at": 1798002990318230798, "scheduled": 28800000, "skipped": 714760, "confirmed": 26086630, "refused": 107547, "correct": 1000}

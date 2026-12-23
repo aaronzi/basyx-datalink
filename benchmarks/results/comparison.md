@@ -197,7 +197,9 @@ These observations cannot establish the 99.9% delivery target. All
 four runs warrant investigation. Mean working set increased by
 26.7% to 55.7%, above the 10% threshold, and the mean number of pending
 writes rose in every run. The first ordered run also showed a rise in
-queued values. These windows alone cannot establish a memory leak.
+queued values. These windows alone cannot establish a memory leak. Later
+[runs over eight hours](../reliability/results/memory/README.md) found the
+cause, transparent huge pages, and no leak.
 
 After 30 seconds offline, the repository recovered in all six trials.
 The ordered runs filled the 8,000 aggregate slots and counted 22,000

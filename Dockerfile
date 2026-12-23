@@ -15,4 +15,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /datalink /datalink
+# With transparent huge pages, Linux can take back memory that Go has
+# released, so that the container's memory grows without a leak (#81).
+ENV GODEBUG=disablethp=1
 ENTRYPOINT ["/datalink"]

@@ -1050,9 +1050,9 @@ ends DataLink. So the evaluations run in worker processes:
 * If a used worker ends, the evaluation runs once more in a new one: what
   earlier evaluations left there, or the death of an idle worker, does not
   fail a mapping. Evaluations have no side effects.
-* The container needs DataLink's own memory plus `lua.workers` times
-  `lua.memoryLimitMiB` and about 30 MiB, or the kernel can end processes
-  before the limit does. Workers ask to be the first (`oom_score_adj`), but
+* The container needs DataLink's own memory, and for each of the
+  `lua.workers` `lua.memoryLimitMiB` plus about 30 MiB, or the kernel can
+  end processes before the limit does. Workers ask to be the first (`oom_score_adj`), but
   Kubernetes ends all processes of a container with cgroup v2.
 * DataLink's metrics of its process do not include the workers.
 
@@ -1626,6 +1626,35 @@ spreads the plans over them:
   each pod, such as through a headless Service.
 
 The single-replica case is the same code with one member.
+
+### Memory
+
+DataLink's memory depends on the number of mappings and does not grow with
+time. With 1,000 mappings from MQTT to AAS Properties and 1,000 updates per
+second, we measured over [eight hours](../benchmarks/reliability/results/memory/README.md):
+
+| | Container, median | Highest | Suggested limit |
+|---|---|---|---|
+| Without transformations | 120 MiB | 240 MiB | 512 MiB |
+| Each mapping with a small Lua transformation, 2 workers in use | 295 MiB | 470 MiB | 1.5 GiB |
+
+* The peaks come from the full rediscovery every `events.resync`, which
+  compiles all mappings again next to those that run.
+* The limit with transformations leaves room for the 4 workers of the
+  default configuration at their limit; see
+  [Transformations](#transformations). With other settings, add
+  `lua.memoryLimitMiB` plus 30 MiB for each of the `lua.workers` to
+  DataLink's own memory.
+* Queues for [ordered delivery](#ordered-delivery-to-aas-properties) and
+  large values need more.
+
+The image sets `GODEBUG=disablethp=1`. With transparent huge pages set to
+`always`, Linux backs memory again that Go has returned, and the container's
+memory grows although DataLink does not use it. Set the variable yourself if
+you run the binary without the image, and keep it if you set `GODEBUG` for
+something else. Go reads it only when the program starts. To check for a
+leak, look at `go_memstats_next_gc_bytes` and `go_goroutines` rather than
+the container's memory.
 
 ## Admin API
 

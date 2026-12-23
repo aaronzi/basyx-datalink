@@ -1,0 +1,39 @@
+{
+  "mode": "faults",
+  "seconds": 28800,
+  "result": "pass",
+  "first_unmet": null,
+  "windows": [
+    {
+      "start": 1797981389311584173,
+      "live_heap": 99004349.0,
+      "goroutines": 2021.0,
+      "resident": 304652288.0,
+      "working": 308178944,
+      "workers": 2.0,
+      "workers_resident": 58544128.0
+    },
+    {
+      "start": 1797995789982681923,
+      "live_heap": 98813925.0,
+      "goroutines": 2020.0,
+      "resident": 305901568.0,
+      "working": 307869696.0,
+      "workers": 2.0,
+      "workers_resident": 56688640.0
+    }
+  ],
+  "investigate": [],
+  "peak_working": 492544000,
+  "restarts": 0,
+  "failed_requests": 6,
+  "end": {
+    "kind": "end",
+    "at": 1798002990318230798,
+    "scheduled": 28800000,
+    "skipped": 714760,
+    "confirmed": 26086630,
+    "refused": 107547,
+    "correct": 1000
+  }
+}
