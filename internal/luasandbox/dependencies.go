@@ -58,6 +58,7 @@ func dependencies(chunk []ast.Stmt) map[string][]string {
 		return nil
 	}
 	nodes := map[int][]string{}
+	intermediateInputs := map[string]bool{}
 	outputs := map[string][]string{}
 	for _, stmt := range body[1 : len(body)-1] {
 		b := block{source: source, result: result, nodes: nodes, inputs: map[string]bool{}}
@@ -86,9 +87,20 @@ func dependencies(chunk []ast.Stmt) map[string][]string {
 				return nil
 			}
 			nodes[i] = ids
+			maps.Copy(intermediateInputs, b.inputs)
 		default:
 			return nil
 		}
+	}
+	// Lua evaluates even an unused intermediate. If its source is absent
+	// from every output, no output would wake the runner when it arrives.
+	for _, ids := range outputs {
+		for _, id := range ids {
+			delete(intermediateInputs, id)
+		}
+	}
+	if len(intermediateInputs) != 0 {
+		return nil
 	}
 	return outputs
 }

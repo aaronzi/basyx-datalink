@@ -901,3 +901,31 @@ func TestUndeclaredDeviceResult(t *testing.T) {
 		}
 	})
 }
+
+func TestDeferredCommandWithUnusedIntermediate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := directDevicePairs("PUT")
+		p.Sinks = p.Sinks[:1]
+		p.Script = compile(t, `function aimc_main(s)
+			local v,r={},{}
+			do v[1]=s.y+1 end
+			do r.x=s.x end
+			return r
+		end`)
+		sender := &recordingSender{}
+		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 10, quiet), nil, quiet)
+		defer r.Stop()
+		for _, x := range []float64{0, 1} {
+			r.send(update{source: "x", value: x})
+			synctest.Wait()
+			if o := r.Status().Outputs["x"]; o.Reason != "waiting" || len(sender.sent) > 0 {
+				t.Fatal(o, sender.sent)
+			}
+		}
+		r.send(update{source: "y", value: 10.0})
+		synctest.Wait()
+		if o := r.Status().Outputs["x"]; o.Dependencies != "all" || o.Reason != "" || !slices.Equal(sender.sent, []string{"http://device.local/x=1"}) {
+			t.Fatal(o, sender.sent)
+		}
+	})
+}

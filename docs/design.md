@@ -911,7 +911,9 @@ comparisons, conversions and text lookups. Each block writes at most
 one new key. Conditions count even when their branch does not run.
 Dynamic keys, shared state, function blocks, unsupported helpers and
 undeclared result keys fall back to all inputs. Returning an undeclared
-key is still an evaluation error. One script still runs as a unit. A Lua error or
+key is still an evaluation error. An intermediate that reads an input
+absent from every output also needs the fallback. Lua still evaluates
+that intermediate even when no output reads it. One script still runs as a unit. A Lua error or
 a result that fails conversion can still stop the entire evaluation.
 An earlier unordered command can still run if its inputs remain valid
 and independent of the change that caused the error.
