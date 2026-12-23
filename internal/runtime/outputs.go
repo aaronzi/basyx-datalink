@@ -38,21 +38,27 @@ func (out Output) dependsOnChange(changes map[string]string) bool {
 }
 
 func (r *Runner) initOutputs() {
-	all := make([]string, 0, len(r.plan.Sources))
-	for _, src := range r.plan.Sources {
+	r.status.Outputs = OutputDependencies(&r.plan)
+	r.refreshOutputs(true)
+}
+
+// OutputDependencies gives the runner and dry runs the same source sets.
+func OutputDependencies(p *plan.Plan) map[string]Output {
+	all := make([]string, 0, len(p.Sources))
+	for _, src := range p.Sources {
 		all = append(all, src.ID)
 	}
-	r.status.Outputs = make(map[string]Output, len(r.plan.Sinks))
-	for _, sink := range r.plan.Sinks {
+	outputs := make(map[string]Output, len(p.Sinks))
+	for _, sink := range p.Sinks {
 		out := Output{Inputs: all, Dependencies: "all"}
-		if r.plan.Script == nil {
+		if p.Script == nil {
 			out.Inputs, out.Dependencies = []string{sink.ID}, "direct"
-		} else if ids := r.plan.Script.Inputs[sink.ID]; r.plan.Script.Inputs != nil && !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(all, id) }) {
+		} else if ids := p.Script.Inputs[sink.ID]; p.Script.Inputs != nil && !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(all, id) }) {
 			out.Inputs, out.Dependencies = ids, "verified"
 		}
-		r.status.Outputs[sink.ID] = out
+		outputs[sink.ID] = out
 	}
-	r.refreshOutputs(true)
+	return outputs
 }
 
 func (r *Runner) required(source string) bool {
@@ -291,6 +297,10 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			if r.plan.Script != nil && writes[id] == nil {
 				out.calculationReason = "noResult"
 			}
+		} else if targets[id] || out.usesFirst(first) {
+			// A new input combination has no decision yet. An equal
+			// recovery alone will not evaluate it or issue a command.
+			out.calculationReason = "waiting"
 		}
 		triggered := targets[id]
 		if r.plan.Writes() && !r.plan.Ordered && r.plan.Script != nil {

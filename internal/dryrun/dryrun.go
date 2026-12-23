@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -136,9 +137,12 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 
 	// As in a plan, sources without a value are left out.
 	fresh := map[string]any{}
+	failed := map[string]bool{}
 	for i, s := range res.Sources {
 		if s.Error == "" && s.Value != nil {
 			fresh[s.ID] = s.Value
+		} else if s.Error != "" && p.Sources[i].Device != nil {
+			failed[s.ID] = true
 		}
 		res.Sources[i].Value = endpoint.JSONValue(s.Value)
 	}
@@ -154,6 +158,19 @@ func (t Tester) DryRun(ctx context.Context, mapping types.ISubmodelElement, valu
 		}
 		if err != nil {
 			res.Error = err.Error()
+		}
+	}
+	// A Lua default can fill an absent input, but it cannot turn an
+	// explicit read failure into a usable measurement.
+	if len(failed) > 0 && len(writes) > 0 {
+		for id, out := range runtime.OutputDependencies(&p) {
+			if slices.ContainsFunc(out.Inputs, func(input string) bool { return failed[input] }) {
+				if p.Ordered {
+					clear(writes)
+					break
+				}
+				delete(writes, id)
+			}
 		}
 	}
 	misfit := false

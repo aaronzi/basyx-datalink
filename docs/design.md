@@ -1956,7 +1956,9 @@ lists the reasons. Read each entry in three parts.
 * `lastUsable` keeps the evidence for the last usable calculation.
   A new calculation has its own `evaluatedAt` and local `sequence` even
   if the scalar repeats. A device poll with an unchanged value updates
-  input evidence without another calculation or command.
+  input evidence without another calculation or command. If one input
+  changed while another was unavailable, an equal recovery can show
+  `waiting` until the next calculation with usable inputs.
 * `pending`, `active`, `failed` and `written` carry the observations
   for a waiting, in-flight, failed and successful delivery respectively.
   The AAS writer's active item includes its rate-limit wait. A retry
@@ -2042,7 +2044,10 @@ MappingConfiguration in the AAS JSON format, compiles it as a plan, reads
 each source once, runs the transformation and gives each source's value or
 error and the lexical value each sink would be written, or why the value
 does not fit the sink's value type; nothing is written. Sources that could
-not be read are left out of the evaluation, as in a plan. The mapping
+not be read are left out of the evaluation. A failed device read
+suppresses dependent results even if Lua supplies a default. Dry runs
+use the same [dependency rules](#output-observations) as a plan. They
+have no stored mapping ID for the optional YAML checks. The mapping
 need not be stored, so Studio can try an edit before saving it, but its
 sources and sinks must point to stored submodels: the device addresses and
 the credential bindings come from stored AIDs, so a caller with the

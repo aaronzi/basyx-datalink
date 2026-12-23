@@ -818,3 +818,27 @@ func TestDeferredOutputPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestEqualRecoveryAfterGuardInputChanged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := directDevicePairs("PUT")
+		p.Sinks = p.Sinks[:1]
+		p.Script = compile(t, `function aimc_main(s) local r={} if s.x and s.y>0 then r.x=s.x+s.y end return r end`)
+		sender := &recordingSender{}
+		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 1, quiet), nil, quiet)
+		defer r.Stop()
+		send := func(u ...update) Output { r.send(u...); synctest.Wait(); return r.Status().Outputs["x"] }
+		good := func(id string, v float64) update { return measurement(id, v, "Good", time.Now()) }
+		first := send(good("x", 1), good("y", 1))
+		send(measurement("x", 2, "Bad", time.Now()))
+		if o := send(good("y", 0)); o.Reason != "rejectedQuality" {
+			t.Fatal(o)
+		}
+		if o := send(good("x", 1)); o.Reason != "waiting" || o.LastUsable != first.LastUsable || len(sender.sent) > 0 {
+			t.Fatal(o, sender.sent)
+		}
+		if o := send(good("x", 2)); o.Reason != "noResult" || len(sender.sent) > 0 {
+			t.Fatal(o, sender.sent)
+		}
+	})
+}

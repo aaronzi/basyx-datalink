@@ -426,3 +426,27 @@ func turnAround(t *testing.T, ordered bool) func(env map[string]any) {
 		}
 	}
 }
+
+func TestDryRunFailedInputWithDefault(t *testing.T) {
+	tester, mappings := demo(t, &fakeSources{values: map[string]any{"voltage_l1": 230.0, "voltage_l2": 230.0}, errs: map[string]error{"voltage_l3": errors.New("offline")}})
+	blob := aasutil.Child(aasutil.Children(mappings[1]), "", "Transformation").(types.IBlob)
+	for _, tc := range []struct {
+		lua         string
+		independent any
+	}{
+		{`function aimc_main(s) return {voltage_average=(s.voltage_l1+s.voltage_l2+(s.voltage_l3 or 0))/3,voltage_imbalance=s.voltage_l1-s.voltage_l2} end`, nil},
+		{`function aimc_main(s)
+			local r={}
+			do r.voltage_average=(s.voltage_l1+s.voltage_l2+(s.voltage_l3 or 0))/3 end
+			do r.voltage_imbalance=s.voltage_l1-s.voltage_l2 end
+			return r
+		end`, "0"},
+	} {
+		blob.SetValue([]byte(tc.lua))
+		res := tester.DryRun(t.Context(), mappings[1], nil)
+		sinks := values(res.Sinks)
+		if len(res.Findings) > 0 || res.Error != "" || values(res.Sources)["voltage_l3"].Error == "" || sinks["voltage_average"].Value != nil || sinks["voltage_imbalance"].Value != tc.independent {
+			t.Fatal(res)
+		}
+	}
+}
