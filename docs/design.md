@@ -841,8 +841,11 @@ including those for unchanged triggers in the sequence.
 A direct ordered sequence requires a usable value from each source.
 In an unordered direct pair, only a change of its own source can issue
 its command. Repeated observations of the same value
-renew its deadline while it remains fresh. A different value supersedes
-a pending unordered command. A running ordered sequence can finish
+renew its deadline while it remains fresh. A change to a relevant input
+supersedes a pending unordered command even when Lua returns no
+replacement and no freshness limit is set. Only results that pass the
+output policy can seed duplicate suppression at startup.
+A running ordered sequence can finish
 within the earlier value's deadline. A failure or expiry stops pending
 commands that used the input, including the rest of an ordered sequence.
 Recovery cannot revive those commands. Allow enough time for every

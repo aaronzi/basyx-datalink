@@ -122,7 +122,7 @@ func (r *Runner) expire(now time.Time) {
 	r.schedule()
 	for _, sink := range r.plan.Sinks {
 		out := r.status.Outputs[sink.ID]
-		if o, reason := r.assess(out.Inputs, sink.Policy); o.Freshness == "stale" {
+		if o, reason := r.assess(r.status.SourceValues, out.Inputs, sink.Policy); o.Freshness == "stale" {
 			out.Observation, out.Reason = o, reason
 			r.status.Outputs[sink.ID] = out
 		}
@@ -203,9 +203,15 @@ func (in commandInput) valid(now time.Time) bool {
 // A command can wait across several observations. Equal values renew
 // the deadline, but a recovery cannot revive an earlier command.
 // Capture generations under r.mu with the values, before running Lua.
-func (r *Runner) writeCheck(values map[string]any) func(string) bool {
+func (r *Runner) writeCheck(values map[string]any, changes map[string]string) func(string) bool {
 	generations := make(map[string]uint64, len(r.status.Outputs))
 	for id, out := range r.status.Outputs {
+		// A changed input supersedes its unordered command even if Lua
+		// returns no replacement or that input has no freshness limits.
+		if !r.plan.Ordered && out.dependsOnChange(changes) {
+			out.invalidations++
+			r.status.Outputs[id] = out
+		}
 		generations[id] = out.invalidations
 	}
 	inputs := make(map[string]commandInput)

@@ -26,6 +26,10 @@ type Output struct {
 	calculationReason string // retained across unchanged device polls
 }
 
+func (out Output) dependsOnChange(changes map[string]string) bool {
+	return slices.ContainsFunc(out.Inputs, func(input string) bool { _, ok := changes[input]; return ok })
+}
+
 func (r *Runner) initOutputs() {
 	all := make([]string, 0, len(r.plan.Sources))
 	for _, src := range r.plan.Sources {
@@ -93,7 +97,7 @@ func (r *Runner) invalidateCommands(u update) {
 
 // Use the latest attempt for the current decision, never to relabel an
 // earlier result. r.mu protects both the source snapshot and its watches.
-func (r *Runner) assess(ids []string, policy plan.OutputPolicy) (writer.Observation, string) {
+func (r *Runner) assess(samples map[string]Value, ids []string, policy plan.OutputPolicy) (writer.Observation, string) {
 	o := writer.Observation{Quality: "Good", Freshness: "fresh"}
 	var newest time.Time
 	missingTime, missingReceipt := false, false
@@ -102,7 +106,7 @@ func (r *Runner) assess(ids []string, policy plan.OutputPolicy) (writer.Observat
 		o.Quality, o.Freshness = "Unknown", "unknown"
 	}
 	for _, id := range ids {
-		v, ok := r.status.SourceValues[id]
+		v, ok := samples[id]
 		m := v.Metadata
 		if failure, rejected := r.status.SourceFailures[id]; rejected {
 			m = failure.Metadata
@@ -176,7 +180,7 @@ func (r *Runner) refreshOutputs(evaluating bool) {
 				continue
 			}
 		}
-		out.Observation, out.Reason = r.assess(out.Inputs, sink.Policy)
+		out.Observation, out.Reason = r.assess(r.status.SourceValues, out.Inputs, sink.Policy)
 		if out.Reason == "" {
 			if !evaluating {
 				out.Reason = out.calculationReason
@@ -223,7 +227,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			batch[id] = &obs
 			previous[id] = out.LastUsable
 			out.LastUsable = &obs
-			if changes != nil && !r.plan.Ordered && !slices.ContainsFunc(out.Inputs, func(input string) bool { _, ok := changes[input]; return ok }) {
+			if changes != nil && !r.plan.Ordered && !out.dependsOnChange(changes) {
 				delete(writes, id)
 			}
 		}

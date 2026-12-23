@@ -445,3 +445,64 @@ func TestFirstReadingAfterSuppression(t *testing.T) {
 		}
 	})
 }
+
+func TestRejectedFirstReading(t *testing.T) {
+	for _, timing := range []string{"together", "separate"} {
+		t.Run(timing, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := plan.Plan{}
+				for _, id := range []string{"x", "y"} {
+					p.Sources = append(p.Sources, plan.Source{ID: id})
+					p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
+				}
+				p.Sinks[0].Policy.MaxInputSkew = time.Second
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 100, quiet), nil, quiet)
+				defer r.Stop()
+				send := func(u ...update) { r.send(u...); synctest.Wait() }
+				send(measurement("y", 0, "Good", time.Now()))
+				x, y := measurement("x", 1, "Good", time.Time{}), measurement("y", 1, "Good", time.Now())
+				if timing == "together" {
+					send(x, y)
+				} else {
+					send(x)
+					send(y)
+				}
+				send(measurement("x", 2, "Good", time.Time{}))
+				send(measurement("x", 1, "Good", time.Now()))
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if !slices.Equal(sender.sent, []string{"http://device.local/y=1", "http://device.local/x=1"}) {
+					t.Fatal(sender.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestClosedGuardCancelsCommand(t *testing.T) {
+	for _, limit := range []time.Duration{0, time.Minute} {
+		t.Run(limit.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := plan.Plan{Script: compile(t, `function aimc_main(s) local r={} if s.x>0 then r.out=s.x end return r end`),
+					Sources: []plan.Source{{ID: "x", Freshness: plan.Freshness{MaxSilence: limit}}},
+					Sinks:   []plan.Sink{{ID: "out", Policy: plan.OutputPolicy{RequireGood: true}, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 1, quiet), nil, quiet)
+				defer r.Stop()
+				for _, v := range []float64{0, 1, 2, 0} {
+					r.send(measurement("x", v, "Good", time.Now()))
+					synctest.Wait()
+					if v == 2 && r.Status().Outputs["out"].Pending == nil {
+						t.Fatal("no command waiting")
+					}
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if o := r.Status().Outputs["out"]; o.Reason != "noResult" || o.Pending != nil || !slices.Equal(sender.sent, []string{"http://device.local/out=1"}) {
+					t.Fatal(o, sender.sent)
+				}
+			})
+		})
+	}
+}

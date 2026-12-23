@@ -516,7 +516,7 @@ func (r *Runner) run(ctx context.Context) {
 	reads := map[string]update{}      // since the evaluation before, for its span
 	seen := map[string]bool{}         // sources that delivered a value since the start
 	owed := false                     // a change waits for a source without a value
-	var owedBefore map[string]any     // while owed, the values before the change, for priming
+	var owedBefore map[string]Value   // while owed, the values before the change, for priming
 	owedCauses := map[string]string{} // while owed, the cause of the change by source
 	for {
 		select {
@@ -530,11 +530,14 @@ func (r *Runner) run(ctx context.Context) {
 		var loop error
 		newLoop := false              // a source that was no loop is one now
 		causes := map[string]string{} // the cause of each changed source
-		var before map[string]any     // the values before this batch, for priming
-		if writes {
-			before = maps.Clone(values)
-		}
+		var before map[string]Value   // observations before this batch, for priming
 		r.mu.Lock()
+		if owed {
+			// Keep the observations from before the change until it is sent.
+			before = owedBefore
+		} else if writes {
+			before = maps.Clone(r.status.SourceValues)
+		}
 		// A second wake can arrive before the first takes all updates.
 		if r.plan.QueueCapacity > 0 && len(r.queue) > 0 {
 			u := r.queue[0].update
@@ -574,13 +577,9 @@ func (r *Runner) run(ctx context.Context) {
 					}
 				case u.value != nil && (!had || writer.Canonical(old) != writer.Canonical(u.value)):
 					changed = append(changed, u.source)
-					if w := r.watches[u.source]; w != nil {
-						if r.plan.Ordered {
-							// Finish the running sequence within the old value's deadline.
-							w.orderedUntil = nil
-						} else {
-							w.generation++
-						}
+					if w := r.watches[u.source]; w != nil && r.plan.Ordered {
+						// Finish the running sequence within the old value's deadline.
+						w.orderedUntil = nil
 					}
 					// The cause of a write is what changed a source.
 					if u.cause == "" || u.cause == "start" {
@@ -610,16 +609,16 @@ func (r *Runner) run(ctx context.Context) {
 		unchanged := writes && len(changed) == 0 && len(first) == 0 && !owed
 		r.refreshOutputs(!unchanged)
 		if writes && (len(changed) > 0 || owed) {
-			check = r.writeCheck(values)
+			check = r.writeCheck(values, causes)
+		}
+		for _, id := range first {
+			before[id] = r.status.SourceValues[id]
 		}
 		r.mu.Unlock()
 		// owe keeps a change for the next batch.
 		owe := func() {
 			if !owed {
-				owedBefore = maps.Clone(before)
-				for _, id := range first {
-					owedBefore[id] = values[id]
-				}
+				owedBefore = before
 			}
 			owed = true
 			maps.Copy(owedCauses, causes)
@@ -631,21 +630,7 @@ func (r *Runner) run(ctx context.Context) {
 			if len(first) == 0 {
 				return
 			}
-			primed := maps.Clone(before)
-			if owed {
-				// Primed with the owed change, the change would not be sent.
-				for _, id := range first {
-					owedBefore[id] = values[id]
-				}
-				primed = maps.Clone(owedBefore)
-			}
-			for _, id := range first {
-				primed[id] = values[id]
-			}
-			for id := range stale {
-				delete(primed, id)
-			}
-			if err := r.prime(ctx, primed, first); err != nil {
+			if err := r.prime(ctx, before, stale, first); err != nil {
 				r.log.Debug("priming the first values failed", "error", short(err))
 			}
 		}
@@ -920,17 +905,26 @@ func (r *Runner) loopCheck(u update) error {
 
 // prime evaluates silently: the results become the last written values of
 // the device sinks, and nothing is sent.
-func (r *Runner) prime(ctx context.Context, values map[string]any, first []string) error {
+func (r *Runner) prime(ctx context.Context, samples map[string]Value, stale map[string]error, first []string) error {
+	values := make(map[string]any, len(samples))
+	for id, sample := range samples {
+		if stale[id] == nil {
+			values[id] = sample.Value
+		}
+	}
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
 		return &transformError{err}
 	}
-	// A previous value of another pair might have failed output policy.
-	// It must never become that pair's silent baseline.
+	// The silent baseline must pass policy with its own observations,
+	// including any older inputs used in place of simultaneous changes.
 	r.mu.Lock()
-	for id := range writes {
+	r.expire(time.Now())
+	for _, sink := range r.plan.Sinks {
+		id := sink.ID
 		inputs := r.status.Outputs[id].Inputs
-		if !slices.ContainsFunc(first, func(src string) bool { return slices.Contains(inputs, src) }) {
+		_, reason := r.assess(samples, inputs, sink.Policy)
+		if reason != "" || !slices.ContainsFunc(first, func(src string) bool { return slices.Contains(inputs, src) }) {
 			delete(writes, id)
 		}
 	}
