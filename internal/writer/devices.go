@@ -341,7 +341,7 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			if !j.plan.Ordered {
 				newer = q.newer
 			}
-			if !w.wait(j.state.ctx, plan.DeviceOrigin(d)+modbusUnit(d), newer) || j.fresh != nil && !j.fresh(sink.ID) {
+			if !w.wait(j, sink, newer) {
 				cancel()
 				return false
 			}
@@ -400,15 +400,21 @@ func modbusUnit(d *aid.Property) string {
 }
 
 // wait waits for the endpoint's next slot of the rate limit. It tells
-// false if ctx ends or newer signals first.
-func (w *Devices) wait(ctx context.Context, endpointKey string, newer chan struct{}) bool {
+// false if the plan stops, a newer value arrives or the command expires.
+func (w *Devices) wait(j *job, sink plan.Sink, newer chan struct{}) bool {
+	ctx := j.state.ctx
+	endpointKey := plan.DeviceOrigin(sink.Device) + modbusUnit(sink.Device)
 	// A slot is taken only when the write goes out, so that a wait that
 	// a newer value ends leaves the slot to it.
 	for {
 		w.mu.Lock()
 		now, next := time.Now(), w.next[endpointKey]
 		if !next.After(now) {
-			w.next[endpointKey] = now.Add(w.interval)
+			if j.fresh != nil && !j.fresh(sink.ID) {
+				w.mu.Unlock()
+				return false
+			}
+			w.next[endpointKey] = time.Now().Add(w.interval)
 			w.mu.Unlock()
 			return true
 		}

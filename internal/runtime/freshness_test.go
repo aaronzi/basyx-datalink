@@ -340,3 +340,57 @@ func TestFreshnessRecoveryWhileWaiting(t *testing.T) {
 		}
 	})
 }
+
+func TestFreshnessBlockedAASPair(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		limits := plan.Freshness{MaxSilence: 500 * time.Millisecond}
+		p := plan.Plan{Sources: []plan.Source{{ID: "a"}, {ID: "b", Freshness: limits}}, Sinks: []plan.Sink{{ID: "a"}, {ID: "b"}}}
+		sinks := newSinks()
+		sinks.gate = make(chan struct{})
+		r := Start(t.Context(), p, &fakeSources{}, sinks, quiet)
+		defer r.Stop()
+		r.send(update{source: "a", value: 1}, update{source: "b", value: 2})
+		synctest.Wait()
+		time.Sleep(1 * time.Second)
+		synctest.Wait()
+		if st := r.Status(); st.State != "degraded" || st.Source != "b" {
+			t.Fatal(st)
+		}
+		close(sinks.gate)
+		synctest.Wait()
+		if !slices.Equal(sinks.history, []any{1}) {
+			t.Errorf("writes %v", sinks.history)
+		}
+	})
+}
+
+func TestFreshnessSharedDeviceSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender := &recordingSender{}
+		devices := writer.NewDevices(sender, 1, quiet)
+		limits := plan.Freshness{MaxSilence: 500 * time.Millisecond}
+		p := plan.Plan{}
+		for _, id := range []string{"a", "b"} {
+			p.Sources = append(p.Sources, plan.Source{ID: id, Freshness: limits})
+			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
+		}
+		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+		defer r.Stop()
+		r.send(update{source: "a", value: 0}, update{source: "b", value: 0})
+		synctest.Wait()
+		r.send(update{source: "a", value: 1})
+		synctest.Wait()
+		r.send(update{source: "a", value: 2})
+		synctest.Wait()
+		time.Sleep(1100 * time.Millisecond)
+		synctest.Wait()
+		r.send(update{source: "b", value: 1})
+		synctest.Wait()
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !slices.Equal(sender.sent, []string{"http://device.local/a=1", "http://device.local/b=1"}) {
+			t.Errorf("writes %v", sender.sent)
+		}
+	})
+}

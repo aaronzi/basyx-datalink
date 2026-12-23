@@ -881,6 +881,11 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 		var errs []error
 		for _, sink := range r.plan.Sinks {
 			if v, ok := values[sink.ID]; ok {
+				// A previous pair may have blocked in the writer. Only this
+				// goroutine changes the deadline while applying an update.
+				if w := r.watches[sink.ID]; w != nil && !time.Now().Before(w.deadline) {
+					continue
+				}
 				if len(values) == 1 {
 					// Already a single pair. Write consumes it before returning.
 					return r.sinks.Write(ctx, &r.plan, values)
@@ -901,6 +906,15 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 			ctx = writer.WithFreshness(ctx, r.writeCheck(values))
 		}
 		return r.sinks.Write(ctx, &r.plan, writes)
+	}
+	// The script may have outlived one of its inputs.
+	if r.watches != nil {
+		now := time.Now()
+		for id, w := range r.watches {
+			if _, used := values[id]; used && !now.Before(w.deadline) {
+				return nil
+			}
+		}
 	}
 	// The writer refuses only values that do not fit their sink, which
 	// here are the transformation's results.

@@ -197,16 +197,20 @@ func (r *Runner) writeCheck(values map[string]any) func(string) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		now := time.Now()
+		// Direct pairs are independent. Lua can combine any of its inputs.
+		if r.plan.Script == nil {
+			n, watched := inputs[sink]
+			return !watched || r.watches[sink].valid(now, n)
+		}
 		for id, n := range inputs {
-			// Direct pairs are independent. Lua can combine any of its inputs.
-			if r.plan.Script == nil && id != sink {
-				continue
-			}
-			w := r.watches[id]
-			if w.generation != n || !w.since.IsZero() || !now.Before(w.deadline) {
+			if !r.watches[id].valid(now, n) {
 				return false
 			}
 		}
 		return true
 	}
+}
+
+func (w *watch) valid(now time.Time, generation uint64) bool {
+	return w.generation == generation && w.since.IsZero() && now.Before(w.deadline)
 }
