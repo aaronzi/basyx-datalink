@@ -521,3 +521,25 @@ func TestFreshnessOrderedPulse(t *testing.T) {
 		})
 	}
 }
+
+func TestFreshnessPrimePendingCalculation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender := &recordingSender{}
+		devices := writer.NewDevices(sender, 1, quiet)
+		p := plan.Plan{Script: compile(t, `function aimc_main(s) return {out=math.floor(s.a)+(s.b or 0)} end`),
+			Sources: []plan.Source{{ID: "a", Freshness: plan.Freshness{MaxSilence: time.Minute}}, {ID: "b"}},
+			Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
+		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+		defer r.Stop()
+		for _, u := range []update{{source: "a", value: 0.0}, {source: "a", value: 1.0}, {source: "a", value: 2.0}, {source: "b", value: 0.0}, {source: "a", value: 2.1}} {
+			r.send(u)
+			synctest.Wait()
+			time.Sleep(100 * time.Millisecond)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !slices.Equal(sender.sent, []string{"http://device.local/out=1", "http://device.local/out=2"}) {
+			t.Fatal(sender.sent)
+		}
+	})
+}

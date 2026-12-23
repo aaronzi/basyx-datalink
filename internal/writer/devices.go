@@ -190,6 +190,11 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 				// A first reading can produce other Lua outputs too. An expired
 				// command may be among them. Keep the last actual write intact.
 				st.silent = Canonical(v)
+				// A command already queued still needs delivery, even if a
+				// fresh input change replaces it with the same result.
+				if pending := st.status.Pending; pending != nil && Canonical(pending.Value) == st.silent {
+					st.silent = ""
+				}
 			} else {
 				st.last = Canonical(v)
 			}
