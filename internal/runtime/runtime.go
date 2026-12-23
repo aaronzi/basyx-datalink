@@ -534,6 +534,9 @@ func (r *Runner) run(ctx context.Context) {
 					}
 				case u.value != nil && (!had || writer.Canonical(old) != writer.Canonical(u.value)):
 					changed = append(changed, u.source)
+					if w := r.watches[u.source]; w != nil {
+						w.generation++
+					}
 					// The cause of a write is what changed a source.
 					if u.cause == "" || u.cause == "start" {
 						causes[u.source] = "source " + u.source
@@ -655,6 +658,14 @@ func (r *Runner) run(ctx context.Context) {
 			}
 			if len(stale) > 0 || writes && (state != "" || len(looping) > 0) {
 				settle()
+			} else if r.watches != nil {
+				// A timeout can precede the first evaluation. Once it clears,
+				// waiting for another input must not blame the recovered one.
+				r.mu.Lock()
+				if r.status.State == "degraded" && r.watches[r.status.Source] != nil && len(r.stale) == 0 {
+					r.setState("starting", "", "")
+				}
+				r.mu.Unlock()
 			}
 			outcome, result = resultWaiting, "waiting"
 			// The change is written once the missing source has a value.
@@ -752,9 +763,10 @@ func (r *Runner) setState(state, source, message string) {
 }
 
 func (r *Runner) applyUpdate(u update, values map[string]any) {
-	if u.err == nil && u.value == nil {
+	if w := r.watches[u.source]; w != nil && (u.err != nil || u.value == nil) {
+		w.generation++
 		// An empty Property clears the value but cannot recover an expired source.
-		if w := r.watches[u.source]; w != nil && !w.since.IsZero() {
+		if u.err == nil && !w.since.IsZero() {
 			delete(values, u.source)
 			delete(r.status.SourceValues, u.source)
 			return
@@ -886,7 +898,7 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	}
 	if r.plan.Writes() {
 		if r.watches != nil {
-			ctx = writer.WithDeadlines(ctx, r.writeDeadlines(values, writes))
+			ctx = writer.WithFreshness(ctx, r.writeCheck(values))
 		}
 		return r.sinks.Write(ctx, &r.plan, writes)
 	}

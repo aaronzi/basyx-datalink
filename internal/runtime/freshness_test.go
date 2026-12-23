@@ -208,23 +208,48 @@ func TestFreshnessDeviceCalculation(t *testing.T) {
 }
 
 func TestFreshnessDeviceQueue(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		sender := &recordingSender{}
-		devices := writer.NewDevices(sender, 1, quiet)
-		p := plan.Plan{Sources: []plan.Source{{ID: "x", Freshness: plan.Freshness{MaxSilence: 500 * time.Millisecond}}},
-			Sinks: []plan.Sink{{ID: "x", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}}}
-		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
-		defer r.Stop()
-		for i := range 3 {
-			r.send(update{source: "x", value: i})
-			synctest.Wait()
-		}
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if !slices.Equal(sender.sent, []string{"http://device.local/x=1"}) {
-			t.Fatalf("sent after expiry: %v", sender.sent)
-		}
-	})
+	for _, mode := range []string{"silent", "repeated", "delayed", "recovered"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sender := &recordingSender{}
+				devices := writer.NewDevices(sender, 1, quiet)
+				limits := plan.Freshness{MaxSilence: 500 * time.Millisecond, MaxSourceAge: time.Minute}
+				if mode == "delayed" || mode == "recovered" {
+					limits.MaxSilence = 0
+				}
+				p := plan.Plan{Sources: []plan.Source{{ID: "x", Freshness: limits}},
+					Sinks: []plan.Sink{{ID: "x", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}}}
+				r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+				defer r.Stop()
+				send := func(v int, age time.Duration) {
+					r.send(update{source: "x", value: v, meta: endpoint.Metadata{OPCUAMetadata: &endpoint.OPCUAMetadata{SourceTimestamp: time.Now().Add(-age).UTC()}}})
+					synctest.Wait()
+				}
+				send(0, 0) // prime
+				send(1, 0) // takes the first rate-limit slot
+				send(2, 0)
+				want := []string{"http://device.local/x=1"}
+				switch mode {
+				case "repeated":
+					for range 4 {
+						time.Sleep(200 * time.Millisecond)
+						send(2, 0)
+					}
+					want = append(want, "http://device.local/x=2")
+				case "delayed", "recovered":
+					send(3, 2*time.Minute)
+					if mode == "recovered" {
+						send(2, 0)
+					}
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				if !slices.Equal(sender.sent, want) {
+					t.Fatalf("sent %v, want %v", sender.sent, want)
+				}
+			})
+		})
+	}
 }
 
 func BenchmarkFreshness(b *testing.B) {
@@ -286,6 +311,31 @@ func TestFreshnessEarliestLimit(t *testing.T) {
 			send(time.Now(), ts)
 		}
 		if st := r.Status(); st.State != "degraded" || st.SourceFreshness["x"].Reason != "sourceAge" || st.SourceFreshness["x"].Age != "1m1s" || st.SourceFreshness["x"].Since.Sub(ts) != time.Minute {
+			t.Fatal(st)
+		}
+	})
+}
+
+func TestFreshnessRecoveryWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := plan.Plan{Script: compile(t, `function aimc_main(s) return {out=s.a+s.b} end`),
+			Sources: []plan.Source{{ID: "a", Freshness: plan.Freshness{MaxSilence: time.Second}}, {ID: "b"}},
+			Sinks:   []plan.Sink{{ID: "out"}}}
+		r := Start(t.Context(), p, &fakeSources{}, newSinks(), quiet)
+		defer r.Stop()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if st := r.Status(); st.State != "degraded" || st.Source != "a" {
+			t.Fatal(st)
+		}
+		r.send(update{source: "a", value: 1.0})
+		synctest.Wait()
+		if st := r.Status(); st.State != "starting" || st.Source != "" || st.Error != "" || st.SourceFreshness != nil {
+			t.Fatal(st)
+		}
+		r.send(update{source: "b", value: 2.0})
+		synctest.Wait()
+		if st := r.Status(); st.State != "running" {
 			t.Fatal(st)
 		}
 	})

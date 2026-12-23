@@ -836,8 +836,10 @@ extend its lifetime.
 
 Before each device send or retry, DataLink checks the deadline of the
 matching input for direct pairs. Lua results share the earliest deadline
-of all inputs passed to the script. An expired command is dropped, ending
-an ordered sequence. Sends already in flight and AAS writes already handed
+of all inputs passed to the script. Repeated observations of the same
+value renew its deadline while it remains fresh. A change, failure or
+expiry of a watched input invalidates pending commands that used it,
+ending an ordered sequence. Recovery cannot revive those commands. Sends already in flight and AAS writes already handed
 to the writer may finish.
 
 ### Polling and Push

@@ -30,11 +30,12 @@ type SourceFreshness struct {
 }
 
 type watch struct {
-	limits   plan.Freshness
-	deadline time.Time
-	reason   string
-	limit    time.Duration
-	since    time.Time // nonzero while expired
+	limits     plan.Freshness
+	generation uint64 // a pending command belongs to one uninterrupted value
+	deadline   time.Time
+	reason     string
+	limit      time.Duration
+	since      time.Time // nonzero while expired
 }
 
 func (w *watch) status(now time.Time) SourceFreshness {
@@ -141,9 +142,13 @@ func (r *Runner) observe(u update, now time.Time) error {
 	if w == nil || u.err != nil || u.value == nil {
 		return u.err
 	}
-	received := u.at
-	if !u.meta.ReceivedAt.IsZero() {
-		received = u.at.Add(min(0, u.meta.ReceivedAt.Sub(u.at)))
+	received := u.meta.ReceivedAt
+	if received.IsZero() || received.After(u.at) {
+		received = u.at
+	}
+	// A late timer must not let a new observation revive an old command.
+	if !w.deadline.IsZero() && w.since.IsZero() && !received.Before(w.deadline) {
+		_ = r.markStale(u.source, w, now)
 	}
 	w.deadline = time.Time{}
 	if limit := w.limits.MaxSourceAge; limit > 0 {
@@ -169,6 +174,7 @@ func (r *Runner) observe(u update, now time.Time) error {
 	}
 	if !w.since.IsZero() {
 		w.since = time.Time{}
+		w.generation++
 		staleSources.Add(r.ctx, -1)
 		transitions.Add(r.ctx, 1, recovered)
 	}
@@ -176,25 +182,31 @@ func (r *Runner) observe(u update, now time.Time) error {
 	return nil
 }
 
-// Direct pairs expire independently. Lua can combine any inputs, so its
-// results share the earliest deadline of the values it received.
-func (r *Runner) writeDeadlines(values, writes map[string]any) map[string]time.Time {
-	deadlines := make(map[string]time.Time)
-	var first time.Time
+// A command can wait across several observations. Equal values renew
+// the deadline, but a recovery cannot revive an earlier command.
+func (r *Runner) writeCheck(values map[string]any) func(string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	inputs := make(map[string]uint64)
 	for id, w := range r.watches {
-		if _, ok := values[id]; !ok {
-			continue
-		}
-		if r.plan.Script == nil {
-			deadlines[id] = w.deadline
-		} else if first.IsZero() || w.deadline.Before(first) {
-			first = w.deadline
+		if _, ok := values[id]; ok {
+			inputs[id] = w.generation
 		}
 	}
-	if !first.IsZero() {
-		for id := range writes {
-			deadlines[id] = first
+	return func(sink string) bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		now := time.Now()
+		for id, n := range inputs {
+			// Direct pairs are independent. Lua can combine any of its inputs.
+			if r.plan.Script == nil && id != sink {
+				continue
+			}
+			w := r.watches[id]
+			if w.generation != n || !w.since.IsZero() || !now.Before(w.deadline) {
+				return false
+			}
 		}
+		return true
 	}
-	return deadlines
 }

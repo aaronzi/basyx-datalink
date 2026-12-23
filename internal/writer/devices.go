@@ -105,21 +105,21 @@ type queue struct {
 }
 
 type job struct {
-	deadlines map[string]time.Time
-	plan      *plan.Plan
-	state     *devicePlan
-	writes    []plan.Sink
-	values    map[string]any
-	cause     string
-	span      trace.SpanContext
+	fresh  func(string) bool
+	plan   *plan.Plan
+	state  *devicePlan
+	writes []plan.Sink
+	values map[string]any
+	cause  string
+	span   trace.SpanContext
 }
 
-type deadlineKey struct{}
+type freshnessKey struct{}
 
-// WithDeadlines bounds queued device commands by the freshness of their inputs.
-// Deadlines are by SinkId and apply up to the start of each send.
-func WithDeadlines(ctx context.Context, deadlines map[string]time.Time) context.Context {
-	return context.WithValue(ctx, deadlineKey{}, deadlines)
+// WithFreshness checks the inputs of a queued device command by SinkId
+// before each attempt and after waiting for a rate-limit slot.
+func WithFreshness(ctx context.Context, fresh func(string) bool) context.Context {
+	return context.WithValue(ctx, freshnessKey{}, fresh)
 }
 
 type causeKey struct{}
@@ -192,7 +192,7 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 // all of them. With ctx done, as for a stopping plan, it queues nothing.
 func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any) error {
 	cause := CauseOf(ctx)
-	deadlines, _ := ctx.Value(deadlineKey{}).(map[string]time.Time)
+	fresh, _ := ctx.Value(freshnessKey{}).(func(string) bool)
 	span := trace.SpanContextFromContext(ctx)
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -201,7 +201,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 	}
 	s := w.state(p)
 	now := time.Now()
-	ordered := &job{deadlines: deadlines, plan: p, state: s, values: values, cause: cause, span: span}
+	ordered := &job{fresh: fresh, plan: p, state: s, values: values, cause: cause, span: span}
 	for _, sink := range p.Sinks {
 		v, ok := values[sink.ID]
 		if !ok {
@@ -215,11 +215,14 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 			last = Canonical(st.status.Pending.Value)
 		}
 		if !p.Ordered && last == Canonical(v) {
-			continue
+			// An invalidated job cannot deliver this value anymore.
+			if st.pending == nil || st.pending.fresh == nil || st.pending.fresh(sink.ID) {
+				continue
+			}
 		}
 		j := ordered
 		if !p.Ordered {
-			j = &job{deadlines: deadlines, plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
+			j = &job{fresh: fresh, plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
 			w.enqueue(p.Fingerprint+"\x00"+sink.ID, j)
 		} else {
 			ordered.writes = append(ordered.writes, sink)
@@ -318,18 +321,11 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			return true
 		}
 	}
-	pending := j.state.ctx
-	deadline := j.deadlines[sink.ID]
-	if !deadline.IsZero() {
-		var cancel context.CancelFunc
-		pending, cancel = context.WithDeadline(pending, deadline)
-		defer cancel()
-	}
 	for attempt := 1; ; attempt++ {
-		if pending.Err() != nil {
+		if j.fresh != nil && !j.fresh(sink.ID) {
 			return false
 		}
-		ctx, cancel := context.WithTimeout(pending, 15*time.Second)
+		ctx, cancel := context.WithTimeout(j.state.ctx, 15*time.Second)
 		req, err := w.send.Prepare(ctx, d, value)
 		var out endpoint.Outcome
 		switch {
@@ -345,7 +341,7 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			if !j.plan.Ordered {
 				newer = q.newer
 			}
-			if !w.wait(pending, plan.DeviceOrigin(d)+modbusUnit(d), newer) || !deadline.IsZero() && !time.Now().Before(deadline) {
+			if !w.wait(j.state.ctx, plan.DeviceOrigin(d)+modbusUnit(d), newer) || j.fresh != nil && !j.fresh(sink.ID) {
 				cancel()
 				return false
 			}
@@ -376,7 +372,7 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			default:
 			}
 			return false
-		case <-pending.Done():
+		case <-j.state.ctx.Done():
 			return false
 		}
 	}
