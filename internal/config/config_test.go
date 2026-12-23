@@ -88,11 +88,14 @@ func TestOPCUAQueueSize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.OPCUA.QueueSize != want {
-			t.Fatalf("queue size %d, want %d", c.OPCUA.QueueSize, want)
+		if got := *c.OPCUA.QueueSize; got != want {
+			t.Fatalf("queue size %d, want %d", got, want)
 		}
 	}
 	check("", 1)
+	check("opcua: {}", 1)
+	check("opcua:\n  queueSize:\n", 0)
+	check("opcua: {queueSize: null}", 0)
 	check("opcua: {queueSize: 2}", 2)
 	check("opcua: {queueSize: 4294967295}", 4294967295)
 	invalid := []string{"0", "-1", "1.5", "4294967296", "invalid"}
