@@ -1050,9 +1050,9 @@ ends DataLink. So the evaluations run in worker processes:
 * If a used worker ends, the evaluation runs once more in a new one: what
   earlier evaluations left there, or the death of an idle worker, does not
   fail a mapping. Evaluations have no side effects.
-* The container needs DataLink's own memory plus `lua.workers` times
-  `lua.memoryLimitMiB` and about 30 MiB, or the kernel can end processes
-  before the limit does. Workers ask to be the first (`oom_score_adj`), but
+* The container needs DataLink's own memory, and for each of the
+  `lua.workers` `lua.memoryLimitMiB` plus about 30 MiB, or the kernel can
+  end processes before the limit does. Workers ask to be the first (`oom_score_adj`), but
   Kubernetes ends all processes of a container with cgroup v2.
 * DataLink's metrics of its process do not include the workers.
 
@@ -1643,8 +1643,8 @@ second, we measured over [eight hours](../benchmarks/reliability/results/memory/
 * The limit with transformations leaves room for the 4 workers of the
   default configuration at their limit; see
   [Transformations](#transformations). With other settings, add
-  `lua.workers` times `lua.memoryLimitMiB` and 30 MiB to DataLink's own
-  memory.
+  `lua.memoryLimitMiB` plus 30 MiB for each of the `lua.workers` to
+  DataLink's own memory.
 * Queues for [ordered delivery](#ordered-delivery-to-aas-properties) and
   large values need more.
 
