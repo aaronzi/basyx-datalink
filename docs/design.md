@@ -909,6 +909,8 @@ one new key. Conditions count even when their branch does not run.
 Dynamic keys, shared state, function blocks and unsupported helpers
 fall back to all inputs. One script still runs as a unit. A Lua error or
 a result that fails conversion can still stop the entire evaluation.
+An earlier unordered command can still run if its inputs remain valid
+and independent of the change that caused the error.
 An ordered device sequence stays together even for independent results.
 It watches the union of their inputs. An unused source cannot start
 or interrupt the sequence. A sink with no assignment in verified code

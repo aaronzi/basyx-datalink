@@ -683,7 +683,7 @@ func (r *Runner) run(ctx context.Context) {
 				all := maps.Clone(owedCauses)
 				maps.Copy(all, causes)
 				cause := strings.Join(slices.Compact(slices.Sorted(maps.Values(all))), ", ")
-				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, nil, all)
+				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, first, all)
 			default:
 				err = r.evaluate(evalCtx, fresh)
 			}
@@ -995,7 +995,7 @@ func (r *Runner) calculate(ctx context.Context, values map[string]any, first []s
 	}
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
-		r.evaluationFailed()
+		r.evaluationFailed(first)
 		return &transformError{err}
 	}
 	err = r.submit(ctx, writes, "", first, changes)

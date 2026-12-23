@@ -212,6 +212,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 	batch := make(map[string]*writer.Observation, len(writes))
 	previous := make(map[string]*writer.Observation, len(writes))
 	blocked := false
+	silent := len(first) > 0 && changes == nil
 	decide := func(id string) {
 		out, ok := r.status.Outputs[id]
 		if !ok {
@@ -252,7 +253,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			batch[id] = &obs
 			previous[id] = out.LastUsable
 			out.LastUsable = &obs
-			if len(first) > 0 && !out.usesFirst(first) || changes != nil && !r.plan.Ordered && !triggered {
+			if silent && !out.usesFirst(first) || changes != nil && !r.plan.Ordered && !triggered {
 				delete(writes, id)
 			}
 		}
@@ -274,7 +275,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			r.status.Outputs[id] = out
 		}
 		clear(writes)
-	} else if r.plan.Ordered && len(first) == 0 {
+	} else if r.plan.Ordered && !silent {
 		for id := range writes {
 			out := r.status.Outputs[id]
 			out.lastQueued = batch[id]
@@ -285,7 +286,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 	if len(writes) == 0 {
 		return nil
 	}
-	if len(first) > 0 {
+	if silent {
 		r.devices.Prime(&r.plan, writes)
 		return nil
 	}
@@ -306,7 +307,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 	return err
 }
 
-func (r *Runner) evaluationFailed() {
+func (r *Runner) evaluationFailed(first []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, out := range r.status.Outputs {
@@ -317,7 +318,9 @@ func (r *Runner) evaluationFailed() {
 		if out.Reason == "waiting" {
 			out.Reason = out.calculationReason
 		}
-		if r.plan.Writes() && !r.plan.Ordered {
+		// writeCheck already cancelled commands for changes. A first
+		// reading may also replace a default, but only for its own outputs.
+		if !r.plan.Ordered && out.usesFirst(first) {
 			out.invalidations++
 		}
 		out.EvaluatedAt = time.Now().UTC()

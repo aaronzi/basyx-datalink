@@ -641,3 +641,55 @@ func TestIndependentFirstReadingAfterEqualRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingCommandDuringLuaError(t *testing.T) {
+	for _, tc := range []struct {
+		name, expr string
+		startY     bool
+		keep       bool
+	}{
+		{"independent change", "s.x", true, true},
+		{"independent first", "s.x", false, true},
+		{"shared change", "s.x+(s.y or 2)", true, false},
+		{"shared first", "s.x+(s.y or 2)", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := directDevicePairs("PUT")
+				p.Script = compile(t, `function aimc_main(s)
+					local r={}
+					if s.x then r.x=`+tc.expr+` end
+					if s.y then r.y=1/s.y end
+					return r
+				end`)
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 1, quiet), nil, quiet)
+				defer r.Stop()
+				send := func(id string, v float64) { r.send(update{source: id, value: v}); synctest.Wait() }
+				if tc.startY {
+					send("y", 2)
+				}
+				for _, x := range []float64{0, 1, 2} {
+					send("x", x)
+				}
+				pending := r.Status().Outputs["x"].Pending
+				if pending == nil {
+					t.Fatal("no command waiting")
+				}
+				send("y", 0)
+				if o := r.Status().Outputs["y"]; o.Reason != "evaluationError" || o.Dependencies != "verified" {
+					t.Fatal(o)
+				}
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				want := []string{"http://device.local/x=3"}
+				if tc.keep {
+					want = []string{"http://device.local/x=1", "http://device.local/x=2"}
+				}
+				if o := r.Status().Outputs["x"]; o.Pending != nil || (o.Written == pending) != tc.keep || !slices.Equal(sender.sent, want) {
+					t.Fatal(o, sender.sent)
+				}
+			})
+		})
+	}
+}
