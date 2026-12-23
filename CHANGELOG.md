@@ -6,7 +6,10 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-23)
+
+DataLink's memory no longer grows over hours, and more OPC UA servers accept
+its anonymous sessions.
 
 ### Fixes
 
@@ -17,6 +20,9 @@ SPDX-License-Identifier: MIT
   hours with 1,000 mappings and 1,000 updates per second, the memory stayed
   flat. See [Memory](docs/design.md#memory) for what to expect and which
   container limit to set.
+* Some OPC UA servers refused anonymous sessions with
+  `BadIdentityTokenInvalid`, because DataLink did not send the policy ID the
+  server announces. This blocked browsing and reading (#87).
 
 ## 0.4.0 (2026-12-22)
 
