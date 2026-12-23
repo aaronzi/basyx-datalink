@@ -69,7 +69,7 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 		return result
 	}
 	o := s.Current
-	if now.IsZero() || uncertainty < 0 || now.Before(s.PublishedAt) || o.EvaluatedAt.After(s.PublishedAt) || !s.validReading(o) || !s.validReading(w.Observation) || !sameLimits(o.Inputs, w.Inputs) {
+	if now.IsZero() || uncertainty < 0 || now.Before(s.PublishedAt) || o.EvaluatedAt.After(s.PublishedAt) || w.EvaluatedAt.After(o.EvaluatedAt) || !s.validReading(o) || !s.validReading(w.Observation) || !sameLimits(o.Inputs, w.Inputs) {
 		return result
 	}
 	if now.Add(uncertainty).Before(o.ValidUntil) {
@@ -95,7 +95,7 @@ func (s Snapshot) validReading(o Observation) bool {
 	if o.SourceTime.Location() != time.UTC || o.ReceivedAt.Location() != time.UTC || o.ValidUntil.Location() != time.UTC || o.EvaluatedAt.Location() != time.UTC {
 		return false
 	}
-	if o.Freshness != "fresh" || o.EvaluatedAt.IsZero() || o.ValidUntil.IsZero() || !o.ValidUntil.Equal(Deadline(o.Inputs)) {
+	if o.Freshness != "fresh" || o.EvaluatedAt.IsZero() || !o.EvaluatedAt.Before(o.ValidUntil) || !o.ValidUntil.Equal(Deadline(o.Inputs)) {
 		return false
 	}
 	quality := "Good"

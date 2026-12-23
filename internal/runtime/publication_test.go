@@ -44,25 +44,26 @@ type qualityRepo struct {
 	history                []string
 }
 
+func fixtureSubmodel(t *testing.T, path string, index int) types.ISubmodel {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw any
+	if err = json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	env, err := jsonization.EnvironmentFromJsonable(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env.Submodels()[index]
+}
 func fixture(t *testing.T) *qualityRepo {
 	t.Helper()
-	get := func(path string, index int) types.ISubmodel {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var raw any
-		if err = json.Unmarshal(b, &raw); err != nil {
-			t.Fatal(err)
-		}
-		env, err := jsonization.EnvironmentFromJsonable(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return env.Submodels()[index]
-	}
-	sm := get("../../examples/dataquality/instance.json", 0)
-	target := get("../../docs/freshness-example.json", 2)
+	sm := fixtureSubmodel(t, "../../examples/dataquality/instance.json", 0)
+	target := fixtureSubmodel(t, "../../docs/freshness-example.json", 2)
 	return &qualityRepo{sm: sm, target: target, scalar: target.SubmodelElements()[0].(types.IProperty), snapshot: aasutil.Children(sm.SubmodelElements()[0])[1].(types.IProperty)}
 }
 
@@ -667,6 +668,69 @@ func TestWaitingDuringPublication(t *testing.T) {
 		advance(200 * time.Millisecond)
 		if q.patches != 1 || q.read(t, time.Now(), "unknown").Snapshot.Reason != "waiting" {
 			t.Fatal("persistent wait missing")
+		}
+	})
+}
+
+// Reverse one example mapping in memory. Even an explicit device allow
+// rule cannot make a companion event into a command.
+func TestPublicationCannotTriggerDevice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := fixture(t)
+		const path = "../../docs/freshness-example.json"
+		aid, aimc := fixtureSubmodel(t, path, 0), fixtureSubmodel(t, path, 1)
+		get := func(id string) (types.ISubmodel, error) {
+			if id == aid.ID() {
+				return aid, nil
+			}
+			if id == qualityID {
+				return q.sm, nil
+			}
+			return nil, errors.New("unexpected model")
+		}
+		el := aid.SubmodelElements()[0]
+		for _, name := range []string{"InteractionMetadata", "properties", "Sample"} {
+			el = aasutil.Child(aasutil.Children(el), "", name)
+		}
+		sample := aasutil.Children(el)
+		aasutil.Child(sample, "", "type").(types.IProperty).SetValue(new("string"))
+		form := aasutil.Child(sample, "", "forms")
+		aasutil.Child(aasutil.Children(form), "", "mqv_controlPacket").(types.IProperty).SetValue(new("publish"))
+		el.(types.ISubmodelElementCollection).SetValue(sample[:3]) // drop the object members
+		mapping := aasutil.Children(aimc.SubmodelElements()[0])[0]
+		first := func(name string) types.IReferenceElement {
+			list := aasutil.Child(aasutil.Children(mapping), "", name+"s").(types.ISubmodelElementList)
+			list.SetValue(list.Value()[:1])
+			return aasutil.Child(aasutil.Children(list.Value()[0]), "", name).(types.IReferenceElement)
+		}
+		src, sink := first("Source"), first("Sink")
+		sink.SetValue(src.Value())
+		sink.Value().SetKeys(sink.Value().Keys()[:5]) // write the complete Sample
+		keys := []types.IKey{types.NewKey(types.KeyTypesSubmodel, qualityID), types.NewKey(types.KeyTypesSubmodelElementCollection, "Meter"), types.NewKey(types.KeyTypesProperty, "Snapshot")}
+		s, r := runQuality(t, q, 0)
+		defer s.StopAll()
+		devices := &fakeDevices{fakeSinks: newSinks()}
+		s.Devices = devices
+		for _, n := range []int{2, 3} {
+			src.SetValue(types.NewReference(types.ReferenceTypesModelReference, keys[:n]))
+			opts := plan.Options{Events: true, Writes: []plan.WriteAllow{{AID: aid.ID(), Interface: "InterfaceMQTT", Origin: "mqtt://broker.invalid:1883", From: []string{qualityID}}}}
+			control, err := plan.Compile(aimc, get, opts)
+			if err != nil || len(control) != 1 || len(control[0].Findings) > 0 || !control[0].Writes() {
+				t.Fatal(err, control)
+			}
+			opts.Companion.Submodel = qualityID
+			blocked, err := plan.Compile(aimc, get, opts)
+			if err != nil || len(blocked) != 1 || !strings.Contains(strings.Join(blocked[0].Findings, " "), "reserved dataQuality submodel") {
+				t.Fatal(err, blocked)
+			}
+			s.Apply(t.Context(), []plan.Plan{r.plan, blocked[0]})
+			r.send(measurement("Reading", float64(n), "Good", time.Now().UTC()))
+			advance(150 * time.Millisecond)
+			s.Trigger(qualityID, "snapshot changed")
+			advance(time.Second)
+			if primed, _, writes := devices.counts(); primed != 0 || writes != 0 || q.read(t, time.Now(), "usableSnapshot").Snapshot.Written.Value != strconv.Itoa(n) {
+				t.Fatal(primed, writes)
+			}
 		}
 	})
 }

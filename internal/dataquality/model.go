@@ -101,8 +101,8 @@ func (e Entry) Resolve(sm types.ISubmodel, addr Address) (types.IProperty, bool)
 	if sm == nil || len(t.Keys) == 0 || t.SubmodelID != addr.Submodel || sm.ID() != addr.Submodel || t.Path() != addr.Path || sm.KindOrDefault() != types.ModellingKindInstance || semantic(sm, "Submodel") {
 		return nil, false
 	}
-	// AASd-022. A first-match lookup cannot establish an unambiguous binding.
-	if !verification.IDShortsAreUnique(sm.SubmodelElements()) {
+	// Check uniqueness and list declarations before resolving by name or position.
+	if verification.Verify(sm, func(*verification.VerificationError) bool { return true }) {
 		return nil, false
 	}
 	el, parents, err := t.Resolve(sm)
@@ -110,8 +110,7 @@ func (e Entry) Resolve(sm types.ISubmodel, addr Address) (types.IProperty, bool)
 		return nil, false
 	}
 	for i, p := range parents {
-		if !verification.IDShortsAreUnique(aasutil.Children(p)) ||
-			stringification.MustKeyTypesToString(t.Keys[i].Type()) != stringification.MustModelTypeToString(p.ModelType()) {
+		if stringification.MustKeyTypesToString(t.Keys[i].Type()) != stringification.MustModelTypeToString(p.ModelType()) {
 			return nil, false
 		}
 	}

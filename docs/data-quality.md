@@ -190,6 +190,9 @@ target independently. Never follow a URL supplied by a reference.
 3. For use, require a complete, unblocked current decision equal to
    `lastUsable`, `sameValue`, an acknowledged write, no outstanding
    delivery or failure, and valid inputs, policy and computed deadline.
+   Each evaluation must precede its own expiry. The written evaluation
+   cannot be newer than the last usable evaluation. A write may finish
+   after its inputs expire, without extending their lifetime.
    No deadline or incomplete coverage gives unknown. Treat the record
    as a statement by a trusted producer. A reader cannot verify omitted
    events, authenticity or actual sensor behavior from syntax alone.
@@ -359,7 +362,7 @@ snapshot to 12:00:09Z. It never changes `writtenAt`.
 | 1. Reuse, semantics and validation | Catalogue review above, `TestTemplateAndInstance`, SDK verification and schema checks |
 | 2. Exact targets and attempt evidence | `TestExactTarget`, `TestOutputDelivery`, `TestStudioPublication` with different source-age and silence clocks |
 | 3. Correlation and offline expiry | `TestInterleavings`, `TestReaderRejectsPartialEvidence`, `TestOfflineAndRecovery` and the [mixed-sample control](freshness-camel.md#control-for-mixed-samples) |
-| 4. Bounded transitions and isolation | `TestPublicationBudget`, `TestPublicationBacklog`, compiler reservations and device regressions |
+| 4. Bounded transitions and isolation | `TestPublicationBudget`, `TestPublicationBacklog`, `TestPublicationCannotTriggerDevice` and compiler reservations |
 | 5. Opt-in, failures and lifecycle | `TestConfiguration`, `TestCompanionIsolation`, `TestPublicationRetirement` and unchanged `TestMixedSample` |
 | 6. Consumer and mapping compatibility | `TestReader`, `TestTemplateAndInstance`, `TestStudioOutputs` and `TestStudioPublication` |
 

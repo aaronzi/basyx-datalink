@@ -144,6 +144,16 @@ func TestExactTarget(t *testing.T) {
 	}
 }
 
+func TestContradictoryListType(t *testing.T) {
+	subs := models(t, "instance.json")
+	entries, _ := dq.Entries(subs[companion], companion)
+	target := subs[other.Submodel]
+	target.SubmodelElements()[0].(types.ISubmodelElementList).SetTypeValueListElement(types.AASSubmodelElementsProperty)
+	if _, ok := entries["Other"].Resolve(target, other); ok {
+		t.Fatal("accepted a collection in a list of Properties")
+	}
+}
+
 func TestAmbiguousTarget(t *testing.T) {
 	subs := models(t, "instance.json")
 	entries, _ := dq.Entries(subs[companion], companion)
@@ -262,6 +272,27 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	} {
 		check(bad, now, 0, "unknown")
 	}
+	// The scalar write can finish after its inputs expire. Its evaluation
+	// must still precede expiry and cannot be newer than the latest result.
+	w := snap.Written
+	w.ReceivedAt = now.Add(-90 * time.Second)
+	w.Inputs = []dq.Input{{Quality: "Unknown", ReceivedAt: w.ReceivedAt, MaxSilence: time.Minute}}
+	w.ValidUntil = dq.Deadline(w.Inputs)
+	w.WrittenAt = now.Add(time.Second)
+	snap.PublishedAt = w.WrittenAt
+	history := func(at time.Time, want string) {
+		w.EvaluatedAt = at
+		b, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(string(b), snap.PublishedAt, 0, want)
+	}
+	history(w.ReceivedAt, "usableSnapshot")
+	history(w.ValidUntil, "unknown")
+	history(now, "unknown")
+	w.Observation = o
+	history(w.WrittenAt, "unknown")
 	check(raw, now, -1, "unknown")
 	check(raw, o.ValidUntil, time.Second, "unknown")
 	check(raw, o.ValidUntil.Add(time.Second), time.Second, "stale")
