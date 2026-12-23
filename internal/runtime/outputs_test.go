@@ -338,15 +338,20 @@ func (d *gatedPrime) Prime(p *plan.Plan, values map[string]any) {
 	d.Devices.Prime(p, values)
 }
 
+func directDevicePairs(method string) plan.Plan {
+	p := plan.Plan{}
+	for _, id := range []string{"x", "y"} {
+		p.Sources = append(p.Sources, plan.Source{ID: id})
+		p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: method}})
+	}
+	return p
+}
+
 func TestRejectionDuringEvaluation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sender := &recordingSender{}
 		devices := &gatedPrime{writer.NewDevices(sender, 100, quiet), make(chan struct{})}
-		p := plan.Plan{}
-		for _, id := range []string{"x", "y"} {
-			p.Sources = append(p.Sources, plan.Source{ID: id})
-			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
-		}
+		p := directDevicePairs("PUT")
 		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
 		defer r.Stop()
 		r.send(measurement("x", 0, "Good", time.Now()))
@@ -422,11 +427,7 @@ func TestUnchangedDeviceSuppression(t *testing.T) {
 
 func TestFirstReadingAfterSuppression(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := plan.Plan{}
-		for _, id := range []string{"x", "y"} {
-			p.Sources = append(p.Sources, plan.Source{ID: id})
-			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "POST"}})
-		}
+		p := directDevicePairs("POST")
 		p.Sinks[0].Policy.MaxInputSkew = time.Second
 		sender := &recordingSender{}
 		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 100, quiet), nil, quiet)
@@ -453,11 +454,7 @@ func TestRejectedFirstReading(t *testing.T) {
 	for _, timing := range []string{"together", "separate"} {
 		t.Run(timing, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p := plan.Plan{}
-				for _, id := range []string{"x", "y"} {
-					p.Sources = append(p.Sources, plan.Source{ID: id})
-					p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
-				}
+				p := directDevicePairs("PUT")
 				p.Sinks[0].Policy.MaxInputSkew = time.Second
 				sender := &recordingSender{}
 				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 100, quiet), nil, quiet)
@@ -593,11 +590,7 @@ func TestPrimeWithUnusableEarlierInput(t *testing.T) {
 
 func TestEqualDirectRecoveryAfterIndependentChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := plan.Plan{}
-		for _, id := range []string{"x", "y"} {
-			p.Sources = append(p.Sources, plan.Source{ID: id})
-			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
-		}
+		p := directDevicePairs("PUT")
 		sender := &recordingSender{}
 		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 100, quiet), nil, quiet)
 		defer r.Stop()
@@ -616,4 +609,35 @@ func TestEqualDirectRecoveryAfterIndependentChange(t *testing.T) {
 			t.Fatal(o, sender.sent)
 		}
 	})
+}
+
+func TestIndependentFirstReadingAfterEqualRecovery(t *testing.T) {
+	for _, timing := range []string{"before", "after"} {
+		t.Run(timing, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := directDevicePairs("PUT")
+				p.Sinks[0].Policy.MaxInputSkew = time.Second
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 100, quiet), nil, quiet)
+				defer r.Stop()
+				send := func(u update) { r.send(u); synctest.Wait() }
+				send(measurement("x", 0, "Good", time.Now()))
+				send(measurement("x", 1, "Good", time.Time{}))
+				send(measurement("x", 1, "Good", time.Now()))
+				if timing == "before" {
+					send(measurement("y", 1, "Good", time.Now()))
+				}
+				send(measurement("x", 2, "Good", time.Time{}))
+				if timing == "after" {
+					send(measurement("y", 1, "Good", time.Now()))
+				}
+				send(measurement("x", 1, "Good", time.Now()))
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if !slices.Equal(sender.sent, []string{"http://device.local/x=1"}) {
+					t.Fatal(sender.sent)
+				}
+			})
+		})
+	}
 }

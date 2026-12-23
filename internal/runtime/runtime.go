@@ -246,7 +246,7 @@ func (r *Runner) Status() Status {
 		}
 		out.Delivery = d
 		// A late cancellation belongs only to the decision that queued it.
-		if d.Blocked != nil && d.Blocked == out.LastUsable && out.Reason == "" {
+		if d.Blocked != nil && d.Blocked == out.lastQueued && out.Reason == "" {
 			out.Reason = "sequenceBlocked"
 		}
 		st.Outputs[id] = out
@@ -678,12 +678,12 @@ func (r *Runner) run(ctx context.Context) {
 			clear(reads)
 			switch {
 			case silent:
-				err = r.calculate(evalCtx, fresh, true, nil)
+				err = r.calculate(evalCtx, fresh, first, nil)
 			case writes:
 				all := maps.Clone(owedCauses)
 				maps.Copy(all, causes)
 				cause := strings.Join(slices.Compact(slices.Sorted(maps.Values(all))), ", ")
-				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, false, all)
+				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, nil, all)
 			default:
 				err = r.evaluate(evalCtx, fresh)
 			}
@@ -956,7 +956,7 @@ func (r *Runner) prime(ctx context.Context, before baseline, stale map[string]er
 		inputs := r.status.Outputs[id].Inputs
 		_, reason := r.assess(before.samples, inputs, sink.Policy)
 		if reason != "" || slices.ContainsFunc(inputs, func(src string) bool { return before.expired(src, now) }) ||
-			!slices.ContainsFunc(first, func(src string) bool { return slices.Contains(inputs, src) }) {
+			!r.status.Outputs[id].usesFirst(first) {
 			delete(writes, id)
 		}
 	}
@@ -975,10 +975,10 @@ func (e *transformError) Unwrap() error { return e.error }
 // evaluate runs the mapping on the values of the sources that have a fresh
 // one and queues the results.
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
-	return r.calculate(ctx, values, false, nil)
+	return r.calculate(ctx, values, nil, nil)
 }
 
-func (r *Runner) calculate(ctx context.Context, values map[string]any, silent bool, changes map[string]string) error {
+func (r *Runner) calculate(ctx context.Context, values map[string]any, first []string, changes map[string]string) error {
 	if !r.plan.Writes() && r.plan.Script == nil {
 		if len(values) > 1 {
 			ctx = writer.WithInitialDeadline(ctx)
@@ -986,7 +986,7 @@ func (r *Runner) calculate(ctx context.Context, values map[string]any, silent bo
 		var errs []error
 		for _, sink := range r.plan.Sinks {
 			if v, ok := values[sink.ID]; ok {
-				if err := r.submit(ctx, map[string]any{sink.ID: v}, sink.ID, false, nil); err != nil {
+				if err := r.submit(ctx, map[string]any{sink.ID: v}, sink.ID, nil, nil); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -998,7 +998,7 @@ func (r *Runner) calculate(ctx context.Context, values map[string]any, silent bo
 		r.evaluationFailed()
 		return &transformError{err}
 	}
-	err = r.submit(ctx, writes, "", silent, changes)
+	err = r.submit(ctx, writes, "", first, changes)
 	if err != nil && !r.plan.Writes() {
 		return &transformError{err}
 	}

@@ -410,11 +410,13 @@ func TestFreshnessOrderedTrigger(t *testing.T) {
 			devices := writer.NewDevices(sender, 1, quiet)
 			p := plan.Plan{Ordered: true, Sources: []plan.Source{{ID: "setpoint", Freshness: plan.Freshness{MaxSilence: 500 * time.Millisecond}}, {ID: "trigger"}}}
 			if verified {
-				p.Sources = append(p.Sources, plan.Source{ID: "unused"})
+				p.Sources = append(p.Sources, plan.Source{ID: "unused"}, plan.Source{ID: "z"})
+				p.Sinks = append(p.Sinks, plan.Sink{ID: "guarded", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/guarded", Method: "PUT"}})
 				p.Script = compile(t, `function aimc_main(s)
               local r={}
               if s.setpoint~=nil then r.setpoint=s.setpoint end
               if s.trigger~=nil then r.trigger=s.trigger end
+              if s.z and s.z>0 then r.guarded=s.z end
               return r
             end`)
 			}
@@ -431,6 +433,10 @@ func TestFreshnessOrderedTrigger(t *testing.T) {
 				r.send(update{source: "unused", value: 0.0})
 				synctest.Wait()
 				r.send(update{source: "unused", value: 1.0})
+				synctest.Wait()
+				// A participating first reading silently recomputes the trigger
+				// while the previous sequence is waiting for its rate limit.
+				r.send(update{source: "z", value: 0.0})
 				synctest.Wait()
 			}
 			time.Sleep(2 * time.Second)

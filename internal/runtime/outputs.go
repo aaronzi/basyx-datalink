@@ -22,9 +22,14 @@ type Output struct {
 	Reason       string              `json:"reason,omitempty"`
 	LastUsable   *writer.Observation `json:"lastUsable,omitempty"`
 	writer.Delivery
+	lastQueued        *writer.Observation // a silent calculation cannot replace an ordered step
 	invalidations     uint64
 	calculationReason string // retained across unchanged device polls
 	commandValue      string // canonical result of the last unordered Lua command
+}
+
+func (out Output) usesFirst(first []string) bool {
+	return slices.ContainsFunc(first, func(id string) bool { return slices.Contains(out.Inputs, id) })
 }
 
 func (out Output) dependsOnChange(changes map[string]string) bool {
@@ -199,7 +204,7 @@ func (r *Runner) refreshOutputs(evaluating bool) {
 // A decision precedes scalar deduplication. Keep its snapshot even when
 // the ordered writer waits through an expiry. Conversion errors roll back
 // only the candidate result, leaving the current source diagnostics intact.
-func (r *Runner) submit(ctx context.Context, writes map[string]any, only string, silent bool, changes map[string]string) error {
+func (r *Runner) submit(ctx context.Context, writes map[string]any, only string, first []string, changes map[string]string) error {
 	r.mu.Lock()
 	now := time.Now()
 	r.expire(now)
@@ -247,7 +252,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			batch[id] = &obs
 			previous[id] = out.LastUsable
 			out.LastUsable = &obs
-			if changes != nil && !r.plan.Ordered && !triggered {
+			if len(first) > 0 && !out.usesFirst(first) || changes != nil && !r.plan.Ordered && !triggered {
 				delete(writes, id)
 			}
 		}
@@ -269,12 +274,18 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			r.status.Outputs[id] = out
 		}
 		clear(writes)
+	} else if r.plan.Ordered && len(first) == 0 {
+		for id := range writes {
+			out := r.status.Outputs[id]
+			out.lastQueued = batch[id]
+			r.status.Outputs[id] = out
+		}
 	}
 	r.mu.Unlock()
 	if len(writes) == 0 {
 		return nil
 	}
-	if silent {
+	if len(first) > 0 {
 		r.devices.Prime(&r.plan, writes)
 		return nil
 	}

@@ -844,12 +844,13 @@ its command. Repeated observations of the same value
 renew its deadline while it remains fresh. A change to a relevant input
 supersedes a pending unordered command even when Lua returns no
 replacement and no freshness limit is set. Only results that pass the
-output policy can seed duplicate suppression at startup. When a first
-reading arrives with another input's change, the silent calculation
-checks the earlier observation against its original deadline and
-failure state.
-A running ordered sequence can finish
-within the earlier value's deadline. A failure or expiry stops pending
+output policy can seed duplicate suppression at startup. A first
+reading seeds only the outputs that use it. If another input changes
+in the same batch, the silent calculation checks its earlier observation
+against the original deadline and failure state.
+
+A running ordered sequence can finish within the earlier value's
+deadline. A failure or expiry stops pending
 commands that used the input, including the rest of an ordered sequence.
 Recovery cannot revive those commands. Allow enough time for every
 step of a sequence, including any reset and rate-limit waits. Sends
@@ -911,8 +912,9 @@ a result that fails conversion can still stop the entire evaluation.
 An ordered device sequence stays together even for independent results.
 It watches the union of their inputs. An unused source cannot start
 or interrupt the sequence. A sink with no assignment in verified code
-reports `noResult` and contributes no inputs. If expiry stops a sequence, remaining steps
-report `sequenceBlocked` unless they have a more specific reason.
+reports `noResult` and contributes no inputs. If expiry stops a sequence,
+remaining steps report `sequenceBlocked` unless they have a more specific
+reason. A silent evaluation cannot replace the last queued step.
 
 For the [Studio example](wago-pfc200.md#following-one-sample-in-basyx-studio)
 the power output needs Voltage and Current. The current conversion needs
