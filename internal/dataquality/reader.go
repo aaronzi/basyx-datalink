@@ -50,17 +50,16 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 		return result
 	}
 	result.Snapshot = &s
-	if s.Current.Freshness == "stale" {
-		result.State = "stale"
-		return result
+	// Expire the stored observation, never a later rejected attempt.
+	// A source can be blocked for missing time without proving expiry.
+	last := w.Observation
+	if s.SameValue {
+		last = *s.LastUsable
 	}
-	// A rejection does not replace the deadline of the stored reading.
-	if uncertainty >= 0 && !now.Before(s.PublishedAt) {
-		last := w.Observation
-		if s.SameValue {
-			last = *s.LastUsable
-		}
-		if !last.ValidUntil.IsZero() && !now.Add(-uncertainty).Before(last.ValidUntil) {
+	clockKnown := uncertainty >= 0 && !now.Before(s.PublishedAt)
+	if !last.ValidUntil.IsZero() {
+		reported := s.Current.Freshness == "stale" && !s.PublishedAt.Before(last.ValidUntil)
+		if reported || clockKnown && !now.Add(-uncertainty).Before(last.ValidUntil) {
 			result.State = "stale"
 			return result
 		}
@@ -68,7 +67,7 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 	if s.Reason != "" || s.Pending != nil || s.Active != nil || s.Failed != nil || !s.SameValue || !reflect.DeepEqual(s.Current, *s.LastUsable) {
 		return result
 	}
-	if s.Current.Freshness == "fresh" && uncertainty >= 0 && !now.Before(s.PublishedAt) && now.Add(uncertainty).Before(s.Current.ValidUntil) {
+	if s.Current.Freshness == "fresh" && clockKnown && now.Add(uncertainty).Before(s.Current.ValidUntil) {
 		result.State = "usableSnapshot"
 	}
 	return result
@@ -182,7 +181,12 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		return false
 	}
 	if !accepted {
-		return o.Freshness != "stale" || s.Reason == "stale" || s.Reason == "rejectedQuality"
+		if o.Freshness != "stale" {
+			return true
+		}
+		// A timer decision has a deadline. Failed inputs can omit it
+		// when their timestamps are unusable or the last watch expired.
+		return (s.Reason == "stale" || s.Reason == "rejectedQuality") && !o.ValidUntil.After(s.PublishedAt)
 	}
 	if o.Freshness != freshness || o.EvaluatedAt.IsZero() || !o.ValidUntil.IsZero() && !o.EvaluatedAt.Before(o.ValidUntil) {
 		return false

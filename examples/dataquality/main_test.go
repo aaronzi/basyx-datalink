@@ -302,6 +302,30 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	invalid.Current.Freshness, invalid.Reason = "stale", "stale"
 	checkHistory(invalid, o.ValidUntil, "unknown")
 
+	// A stale flag alone proves nothing about the stored reading.
+	expiry := snap
+	expiry.Current.Freshness, expiry.Reason = "stale", "stale"
+	checkHistory(expiry, now, "unknown")
+	checkHistory(expiry, o.ValidUntil, "unknown") // impossible at publication
+	expiry.PublishedAt = o.ValidUntil
+	checkHistory(expiry, o.ValidUntil, "stale")
+	unbounded := dq.Observation{Quality: "Unknown", Freshness: "unknown", ReceivedAt: now, EvaluatedAt: now, Inputs: []dq.Input{{Quality: "Unknown", ReceivedAt: now}}}
+	expiry.Current, expiry.LastUsable = unbounded, &unbounded
+	expiry.Written = &dq.Success{Observation: unbounded, Value: "22", WrittenAt: now}
+	expiry.Current.Freshness = "stale"
+	checkHistory(expiry, o.ValidUntil, "unknown")
+	// Missing measurement time blocks the attempt. The earlier success
+	// still expires at its own source-age deadline.
+	timed := o
+	timed.SourceTime = now
+	timed.Inputs = []dq.Input{{Quality: "Unknown", ReceivedAt: now, SourceTime: now, MaxSourceAge: time.Minute}}
+	expiry.PublishedAt = now
+	expiry.LastUsable = &timed
+	expiry.Written = &dq.Success{Observation: timed, Value: "22", WrittenAt: now}
+	expiry.Current.Inputs = []dq.Input{{Quality: "Unknown", ReceivedAt: now, MaxSourceAge: time.Minute}}
+	checkHistory(expiry, now, "unknown")
+	checkHistory(expiry, o.ValidUntil, "stale")
+
 	// The scalar write can finish after its inputs expire. Its evaluation
 	// must still precede expiry and cannot be newer than the latest result.
 	w := snap.Written

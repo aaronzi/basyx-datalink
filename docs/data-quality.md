@@ -187,9 +187,11 @@ unknown on contradictions even if the record says stale.
    Report inconsistent on disagreement. On agreement the separate
    scalar's observation identity is still unknown.
 2. Keep the acknowledged observation visible as history. Report stale
-   on explicit expiry. Check the deadline of the stored observation
-   even during rejection. A same-value renewal uses the new evaluation's
-   deadline. Exclude a missing or unbounded clock from positive decisions.
+   on explicit expiry only if the stored observation's deadline had
+   passed by publication. Missing source time can block an input without
+   proving expiry. Check the stored deadline even during rejection.
+   A same-value renewal uses the new evaluation's deadline. Exclude a
+   missing or unbounded clock from positive decisions.
 3. For use, require a complete, unblocked current decision equal to
    `lastUsable`, `sameValue`, an acknowledged write, no outstanding
    delivery or failure, and valid inputs, policy and computed deadline.
