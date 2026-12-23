@@ -98,6 +98,8 @@ func TestMixedSample(t *testing.T) {
 	start := time.Now()
 	var mu sync.Mutex
 	writes := map[string]string{}
+	var expected map[string]string
+	applied := map[string]string{}
 	mux := http.NewServeMux()
 	id := base64.RawURLEncoding.EncodeToString([]byte("https://example.org/data"))
 	mux.HandleFunc("PATCH /submodels/"+id+"/submodel-elements/{target}/$value", func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +113,15 @@ func TestMixedSample(t *testing.T) {
 		defer mu.Unlock()
 		target := r.PathValue("target")
 		t.Logf("PATCH %dms %s %v", time.Since(start).Milliseconds(), target, value)
+		// Check each request before a later PATCH can hide a regression.
+		if got := fmt.Sprint(value); expected[target] != got {
+			t.Errorf("unexpected intermediate PATCH %s=%s, want %v", target, got, expected)
+		}
 		writes[target] = fmt.Sprint(value)
+		applied[target] = writes[target]
+		if applied["Reading"] == "22" && applied["Quality"] == "Good" {
+			t.Log("replaying separate requests yields 22 with Good")
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	server := httptest.NewServer(mux)
@@ -146,8 +156,11 @@ func TestMixedSample(t *testing.T) {
 		t.Helper()
 		payload := fmt.Sprintf(`{"value":%s,"timestamp":"%s","quality":"%s"}`, reading, stamp, quality)
 		t.Logf("INPUT %dms %s", time.Since(start).Milliseconds(), payload)
-		broker.Publish(topic, payload)
 		want := map[string]string{"Reading": reading, "MeasuredAt": stamp, "Quality": quality}
+		mu.Lock()
+		expected = want
+		mu.Unlock()
+		broker.Publish(topic, payload)
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 			mu.Lock()
 			done := maps.Equal(writes, want)

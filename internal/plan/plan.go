@@ -30,8 +30,9 @@ import (
 
 // Options are DataLink's settings that a plan depends on.
 type Options struct {
-	Freshness      map[string]map[string]Freshness // mapping ID, then SourceId
-	Queues         map[string]int                  // AAS delivery capacity by mapping ID
+	OutputPolicy   map[string]map[string]OutputPolicy // mapping ID, then SinkId
+	Freshness      map[string]map[string]Freshness    // mapping ID, then SourceId
+	Queues         map[string]int                     // AAS delivery capacity by mapping ID
 	CAN            []aid.CANRoute
 	BACnet         map[string]string // device instance to UDP peer
 	DefaultPolling time.Duration
@@ -105,9 +106,16 @@ type Source struct {
 	Node      string        // the element, or the device address, for the loop check
 }
 
+// OutputPolicy applies to the inputs of one sink. Zero values impose no requirements.
+type OutputPolicy struct {
+	RequireGood  bool          `yaml:"requireGood"`
+	MaxInputSkew time.Duration `yaml:"maxInputSkew"`
+}
+
 // Sink is a resolved sink: a Property of a submodel, or an AID property
 // definition, a device sink.
 type Sink struct {
+	Policy    OutputPolicy
 	ID        string
 	Submodel  string // of the element, or of the AID for a device sink
 	Path      string
@@ -131,6 +139,12 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 	var inputs [][]any
 	for _, m := range mappings {
 		p, in := compile(submodel.ID(), m, get, options)
+		for i, sink := range p.Sinks {
+			if policy, ok := options.OutputPolicy[p.ID][sink.ID]; ok {
+				p.Sinks[i].Policy = policy
+				in = append(in, "outputPolicy", sink.ID, policy)
+			}
+		}
 		if capacity := options.Queues[p.ID]; capacity > 0 && !p.Writes() {
 			p.QueueCapacity = capacity
 			in = append(in, capacity)

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"slices"
 	"sync"
 	"time"
 
@@ -70,20 +69,24 @@ type devicePlan struct {
 }
 
 type sinkState struct {
-	last    string // the value last written, or taken at the plan's start
-	silent  string // a later silent result, until the output changes
-	written *Timed // the value last written, and when
-	status  DeviceStatus
-	failing time.Time // since when its writes fail
-	pending *job      // the job of status.Pending
+	success, failed, active *Observation
+	blocked                 *Observation // last command dropped with its ordered sequence
+	last                    string       // the value last written, or taken at the plan's start
+	silent                  string       // a later silent result, until the output changes
+	written                 *Timed       // the value last written, and when
+	status                  DeviceStatus
+	failing                 time.Time // since when its writes fail
+	pending                 *job      // the job of status.Pending
+	running                 *job      // outstanding step in the running ordered sequence
 }
 
 // DeviceStatus is the state of a device sink, for the admin API.
 type DeviceStatus struct {
-	Binding string `json:"binding"`
-	Target  string `json:"target"`
-	Node    string `json:"node,omitempty"`
-	Topic   string `json:"topic,omitempty"`
+	Delivery Delivery `json:"-"`
+	Binding  string   `json:"binding"`
+	Target   string   `json:"target"`
+	Node     string   `json:"node,omitempty"`
+	Topic    string   `json:"topic,omitempty"`
 	// Last is the last value handed to the writer, Pending one that waits
 	// for the rate limit or a retry.
 	Last     *Timed    `json:"last,omitempty"`
@@ -107,13 +110,15 @@ type queue struct {
 }
 
 type job struct {
-	fresh  func(string) bool
-	plan   *plan.Plan
-	state  *devicePlan
-	writes []plan.Sink
-	values map[string]any
-	cause  string
-	span   trace.SpanContext
+	at           time.Time
+	observations map[string]*Observation
+	fresh        func(string) bool
+	plan         *plan.Plan
+	state        *devicePlan
+	writes       []plan.Sink
+	values       map[string]any
+	cause        string
+	span         trace.SpanContext
 }
 
 type freshnessKey struct{}
@@ -181,12 +186,9 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.state(p)
-	watched := !p.Ordered && slices.ContainsFunc(p.Sources, func(src plan.Source) bool {
-		return src.Freshness != (plan.Freshness{})
-	})
 	for id, v := range values {
 		if st := s.sinks[id]; st != nil {
-			if watched && st.status.Last != nil {
+			if !p.Ordered && st.status.Last != nil {
 				// A first reading can produce other Lua outputs too. An expired
 				// command may be among them. Keep the last actual write intact.
 				st.silent = Canonical(v)
@@ -217,7 +219,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 	}
 	s := w.state(p)
 	now := time.Now()
-	ordered := &job{fresh: fresh, plan: p, state: s, values: values, cause: cause, span: span}
+	ordered := &job{at: now, observations: observations(ctx), fresh: fresh, plan: p, state: s, values: values, cause: cause, span: span}
 	for _, sink := range p.Sinks {
 		v, ok := values[sink.ID]
 		if !ok {
@@ -244,7 +246,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 		}
 		j := ordered
 		if !p.Ordered {
-			j = &job{fresh: fresh, plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
+			j = &job{observations: observations(ctx), fresh: fresh, plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
 			w.enqueue(p.Fingerprint+"\x00"+sink.ID, j)
 		} else {
 			ordered.writes = append(ordered.writes, sink)
@@ -270,7 +272,10 @@ func (w *Devices) enqueue(key string, j *job) {
 		if old := q.waiting; old != nil {
 			for _, sink := range old.writes {
 				if st := old.state.sinks[sink.ID]; st != nil && st.pending == old {
-					st.status.Pending, st.pending = nil, nil
+					st.status.Pending, st.pending = nil, st.running
+					if running := st.running; running != nil {
+						st.status.Pending = &Timed{running.values[sink.ID], running.at}
+					}
 				}
 			}
 		}
@@ -282,7 +287,18 @@ func (w *Devices) enqueue(key string, j *job) {
 		return
 	}
 	q.running = true
+	j.markRunning()
 	go w.run(key, q, j)
+}
+
+// A newer waiting job can hide a step in the running sequence. Keep
+// that job until the step finishes, in case the newer job is replaced.
+func (j *job) markRunning() {
+	if j.plan.Ordered {
+		for _, sink := range j.writes {
+			j.state.sinks[sink.ID].running = j
+		}
+	}
 }
 
 func (w *Devices) run(key string, q *queue, j *job) {
@@ -294,7 +310,9 @@ func (w *Devices) run(key string, q *queue, j *job) {
 		case <-q.newer:
 		default:
 		}
-		if j == nil {
+		if j != nil {
+			j.markRunning()
+		} else {
 			q.running = false
 			if w.queues[key] == q {
 				delete(w.queues, key)
@@ -436,6 +454,7 @@ func (w *Devices) wait(j *job, sink plan.Sink, newer chan struct{}) bool {
 				w.mu.Unlock()
 				return false
 			}
+			j.state.sinks[sink.ID].active = j.observations[sink.ID]
 			w.next[endpointKey] = time.Now().Add(w.interval)
 			w.mu.Unlock()
 			return true
@@ -474,7 +493,14 @@ func (w *Devices) dropPending(j *job, sinks []plan.Sink) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, sink := range sinks {
-		if st := j.state.sinks[sink.ID]; st != nil && st.pending == j {
+		st := j.state.sinks[sink.ID]
+		if st.running == j {
+			st.running = nil
+		}
+		if st.pending == j {
+			if j.plan.Ordered {
+				st.blocked = j.observations[sink.ID]
+			}
 			st.status.Pending, st.pending = nil, nil
 		}
 	}
@@ -506,9 +532,11 @@ func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value an
 	if st == nil || j.state.ctx.Err() != nil {
 		return
 	}
+	st.active = nil
 	st.status.Result, st.status.ResultAt, st.status.Answer, st.status.Error = out.Result, now, out.Answer, errText
 	switch out.Result {
 	case endpoint.Written, endpoint.Sent:
+		st.success, st.failed = j.observations[sink.ID], nil
 		st.last, st.failing, st.written = Canonical(value), time.Time{}, &Timed{value, now}
 	case endpoint.Refused, Unknown:
 		// Sent again only for another value: most refusals are for good,
@@ -517,11 +545,17 @@ func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value an
 	default:
 		st.last = ""
 	}
-	if out.Result != endpoint.Written && out.Result != endpoint.Sent && st.failing.IsZero() {
-		st.failing = now
+	if out.Result != endpoint.Written && out.Result != endpoint.Sent {
+		st.failed = j.observations[sink.ID]
+		if st.failing.IsZero() {
+			st.failing = now
+		}
 	}
-	if out.Result != endpoint.Failed && st.pending == j {
-		st.status.Pending, st.pending = nil, nil
+	if out.Result != endpoint.Failed {
+		st.running = nil
+		if st.pending == j {
+			st.status.Pending, st.pending = nil, nil
+		}
 	}
 }
 
@@ -585,17 +619,8 @@ func (w *Devices) Failure(p *plan.Plan) (sink string, since time.Time, err error
 
 // Written gives the last value written to the plan's sink and when, if any.
 func (w *Devices) Written(p *plan.Plan, sink string) (string, time.Time, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	s := w.plans[p.Fingerprint]
-	if s == nil || s.sinks[sink] == nil {
-		return "", time.Time{}, false
-	}
-	written := s.sinks[sink].written
-	if written == nil {
-		return "", time.Time{}, false
-	}
-	return Canonical(written.Value), written.At, true
+	d := w.Delivery(p, sink)
+	return d.Value, d.WrittenAt, !d.WrittenAt.IsZero()
 }
 
 // Status gives the state of the plan's device sinks, by SinkId.
@@ -608,6 +633,7 @@ func (w *Devices) Status(p *plan.Plan) map[string]DeviceStatus {
 		var st DeviceStatus
 		if s != nil && s.sinks[sink.ID] != nil {
 			st = s.sinks[sink.ID].status
+			st.Delivery = s.sinks[sink.ID].delivery(sink.ID)
 		} else {
 			t := endpoint.TargetOf(sink.Device)
 			st = DeviceStatus{Binding: t.Binding, Target: t.Target, Node: t.Node, Topic: t.Topic}
