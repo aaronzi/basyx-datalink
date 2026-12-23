@@ -868,3 +868,17 @@ func TestClearedLuaInput(t *testing.T) {
 		}
 	})
 }
+
+func TestUnusedSourceCannotMaskLuaError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := plan.Plan{Script: compile(t, `function aimc_main(s) local r={} if s.x then r.x=s.x+1 end return r end`),
+			Sources: []plan.Source{{ID: "x"}, {ID: "unused"}}, Sinks: []plan.Sink{{ID: "x"}}}
+		r := Start(t.Context(), p, &fakeSources{}, newSinks(), quiet)
+		defer r.Stop()
+		r.send(update{source: "x", value: "invalid"})
+		synctest.Wait()
+		if st := r.Status(); st.State != "failing" || st.Outputs["x"].Reason != "evaluationError" {
+			t.Fatal(st)
+		}
+	})
+}

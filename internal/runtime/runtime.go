@@ -594,7 +594,7 @@ func (r *Runner) run(ctx context.Context) {
 			r.expire(time.Now())
 			// Publish recovery with the reading, before a write can block.
 			if r.status.State == "degraded" && r.watches[r.status.Source] != nil {
-				r.setSourceState(r.plan.Script != nil && len(values) < len(r.plan.Sources))
+				r.setSourceState(r.plan.Script != nil && r.missingInput(values))
 			}
 			stale = nil
 			if len(r.stale) > 0 {
@@ -611,7 +611,7 @@ func (r *Runner) run(ctx context.Context) {
 		r.refreshOutputs(!unchanged)
 		if writes && (len(changed) > 0 || owed) {
 			check = r.writeCheck(values, causes)
-			targets = r.commandTargets(causes, len(values) < len(r.plan.Sources) || len(stale) > 0)
+			targets = r.commandTargets(causes, r.missingInput(values) || len(stale) > 0)
 		}
 		for _, id := range first {
 			before.samples[id] = r.status.SourceValues[id]
@@ -989,7 +989,23 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 // The plan state, metrics and output diagnostics use the same test.
 func (r *Runner) waitingForInput(err error, values map[string]any) bool {
 	var scriptErr *luasandbox.ScriptError
-	return err != nil && len(values) < len(r.plan.Sources) && errors.As(err, &scriptErr)
+	if err == nil || !errors.As(err, &scriptErr) {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.missingInput(values)
+}
+
+// The caller holds r.mu. An unused source cannot explain a Lua error.
+func (r *Runner) missingInput(values map[string]any) bool {
+	if len(values) >= len(r.plan.Sources) {
+		return false
+	}
+	return slices.ContainsFunc(r.plan.Sources, func(src plan.Source) bool {
+		_, present := values[src.ID]
+		return !present && r.required(src.ID)
+	})
 }
 
 func (r *Runner) calculate(ctx context.Context, values map[string]any, first []string, targets map[string]bool) error {

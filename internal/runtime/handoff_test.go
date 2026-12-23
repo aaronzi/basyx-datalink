@@ -82,6 +82,8 @@ func TestDirectPairsShareReadDeadline(t *testing.T) {
 			{ID: "x", Path: "x", ValueType: types.DataTypeDefXSDDouble},
 			{ID: "y", Path: "y", ValueType: types.DataTypeDefXSDDouble},
 		}}}
+		r.status.SourceValues = map[string]Value{"x": {Value: 1.0}, "y": {Value: 2.0}}
+		r.initOutputs()
 		start := time.Now()
 		if err := r.evaluate(t.Context(), map[string]any{"x": 1.0, "y": 2.0}); err != nil {
 			t.Fatal(err)
