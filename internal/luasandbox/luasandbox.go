@@ -54,6 +54,8 @@ var removed = []string{
 
 // Script is a compiled transformation.
 type Script struct {
+	// Inputs maps a result to the sources proven to cover its dependencies.
+	Inputs map[string][]string
 	source string
 	proto  *lua.FunctionProto
 	limits Limits
@@ -72,7 +74,7 @@ func Compile(source string, limits Limits) (*Script, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lua: %w", err)
 	}
-	return &Script{source: source, proto: proto, limits: limits}, nil
+	return &Script{Inputs: dependencies(chunk), source: source, proto: proto, limits: limits}, nil
 }
 
 // Run calls aimc_main with the sources, keyed by SourceId, in a fresh state

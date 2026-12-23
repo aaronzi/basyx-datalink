@@ -1,0 +1,363 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package runtime
+
+import (
+	"errors"
+	"math"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/eclipse-aascw/aas-core3.2-golang/types"
+	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
+)
+
+// Studio's guarded flow shape. The current conversion feeds two outputs.
+// The synthetic equipment code describes the equipment, not its measurement.
+const studioFlow = `
+local json_encode
+local function num(value)
+ local number = tonumber(value)
+ if number == nil then error("not a number: " .. tostring(value), 2) end
+ return number
+end
+local function text(value)
+ if type(value) == "number" then
+  if value == math.floor(value) and value > -1e15 and value < 1e15 then return string.format("%d", value) end
+  if value == value and value ~= math.huge and value ~= -math.huge then return string.format("%.14g", value) end
+ end
+ if type(value) == "table" and json_encode then return json_encode(value) end
+ return tostring(value)
+end
+function aimc_main(sources)
+ local v, result = {}, {}
+ do
+  local in1 = sources["Current"]
+  if in1 ~= nil then
+   local value = in1
+   value = num(value) * 0.001
+   v[1] = value
+  end
+ end
+ do
+  local in1, in2 = sources["Voltage"], v[1]
+  if in1 ~= nil and in2 ~= nil then
+   local value = in1
+   value = num(value) * num(in2)
+   v[2] = value
+  end
+ end
+ do
+  local in1 = sources["Temperature"]
+  if in1 ~= nil then
+   local value = in1
+   value = num(value) * 1.8 + 32
+   v[3] = value
+  end
+ end
+ do
+  local in1 = sources["ErrorCode"]
+  if in1 ~= nil then
+   local value = in1
+   local key = text(value)
+   if key == "0" then value = "Ready"
+   elseif key == "5" then value = "Current limit" end
+   v[4] = value
+  end
+ end
+ do
+  local in1 = sources["ErrorCode"]
+  if in1 ~= nil then
+   local value = in1
+   value = value ~= 0
+   v[5] = value
+  end
+ end
+ do local value = v[1] if value ~= nil then result["CurrentA"] = value end end
+ do local value = v[2] if value ~= nil then result["CalculatedPowerW"] = value end end
+ do local value = v[3] if value ~= nil then result["TemperatureF"] = value end end
+ do local value = v[4] if value ~= nil then result["Status"] = value end end
+ do local value = v[5] if value ~= nil then result["HasError"] = value end end
+ return result
+end`
+
+func measurement(id string, value float64, q string, stamp time.Time) update {
+	m := endpoint.Metadata{ReceivedAt: time.Now()}
+	if q != "" {
+		m.OPCUAMetadata = &endpoint.OPCUAMetadata{Severity: q, SourceTimestamp: stamp}
+	}
+	return update{source: id, value: value, meta: m}
+}
+
+func TestStudioOutputs(t *testing.T) {
+	for _, q := range []string{"Good", ""} {
+		synctest.Test(t, func(t *testing.T) {
+			p := plan.Plan{Script: compile(t, studioFlow)}
+			for _, id := range []string{"Voltage", "Current", "Temperature", "ErrorCode"} {
+				limit := time.Minute
+				if id == "Current" {
+					limit = 5 * time.Second
+				}
+				p.Sources = append(p.Sources, plan.Source{ID: id, Freshness: plan.Freshness{MaxSilence: limit}})
+			}
+			for _, id := range []string{"CurrentA", "CalculatedPowerW", "TemperatureF", "Status", "HasError"} {
+				p.Sinks = append(p.Sinks, plan.Sink{ID: id})
+			}
+			w := newSinks()
+			r := Start(t.Context(), p, &fakeSources{}, w, quiet)
+			defer r.Stop()
+			send := func(id string, v float64) { r.send(measurement(id, v, q, time.Now().UTC())); synctest.Wait() }
+			send("Current", 527)
+			time.Sleep(time.Second)
+			send("Voltage", 238)
+			send("Temperature", 26)
+			send("ErrorCode", 5)
+			check := func(stale bool) {
+				t.Helper()
+				want := q
+				if q == "" {
+					want = "Unknown"
+				}
+				for id, out := range r.Status().Outputs {
+					expired := stale && (id == "CurrentA" || id == "CalculatedPowerW")
+					if out.Dependencies != "verified" || out.Quality != want || (out.Reason == "stale") != expired || (out.Freshness == "fresh") == expired || out.LastUsable == nil || out.LastUsable.SourceTimestamp.IsZero() != (q == "") {
+						t.Fatalf("%s: %+v", id, out)
+					}
+				}
+				if w.get("CurrentA") != 0.527 || math.Abs(w.get("CalculatedPowerW").(float64)-125.426) > 1e-10 || w.get("Status") != "Current limit" || w.get("HasError") != true {
+					t.Fatal(w.written)
+				}
+			}
+			check(false)
+			first := r.Status().Outputs["CalculatedPowerW"]
+			if !slices.Equal(first.Inputs, []string{"Current", "Voltage"}) || first.EvaluatedAt.Sub(first.ReceivedAt) != time.Second || math.Abs(w.get("TemperatureF").(float64)-78.8) > 1e-10 {
+				t.Fatal(first, w.written)
+			}
+			count := len(w.history)
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			check(true)
+			if len(w.history) != count {
+				t.Fatal("expiry evaluated the mapping")
+			}
+			send("Temperature", 21)
+			check(true)
+			if len(w.history) != count+3 || math.Abs(w.get("TemperatureF").(float64)-69.8) > 1e-10 || r.Status().Outputs["CalculatedPowerW"].LastUsable.Sequence != first.Sequence {
+				t.Fatal(w.history)
+			}
+			send("Current", 527)
+			check(false)
+			if o := r.Status().Outputs["CalculatedPowerW"]; o.LastUsable.Sequence <= first.Sequence || o.ReceivedAt != first.EvaluatedAt {
+				t.Fatal(o)
+			}
+			send("ErrorCode", 0)
+			if w.get("Status") != "Ready" || w.get("HasError") != false {
+				t.Fatal(w.written)
+			}
+		})
+	}
+}
+
+func TestConservativeOutputs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := plan.Plan{Script: compile(t, `function aimc_main(s) local k="a" return {out=s[k]} end`),
+			Sources: []plan.Source{{ID: "a"}, {ID: "b", Freshness: plan.Freshness{MaxSilence: time.Minute}}},
+			Sinks:   []plan.Sink{{ID: "out", Policy: plan.OutputPolicy{RequireGood: true, MaxInputSkew: time.Second}}}}
+		w := newSinks()
+		r := Start(t.Context(), p, &fakeSources{}, w, quiet)
+		defer r.Stop()
+		now := time.Now().UTC()
+		send := func(q string, timestamp time.Time, reason, quality string) {
+			t.Helper()
+			n := len(w.history)
+			r.send(measurement("b", 2, q, timestamp))
+			synctest.Wait()
+			o := r.Status().Outputs["out"]
+			if o.Dependencies != "all" || o.Reason != reason || o.Quality != quality || (len(w.history) > n) != (reason == "") {
+				t.Fatal(o, w.history)
+			}
+		}
+		r.send(measurement("a", 1, "Good", now))
+		synctest.Wait()
+		send("", time.Time{}, "missingQuality", "Unknown")
+		send("Good", time.Time{}, "missingTimestamp", "Good")
+		send("Good", now.Add(-time.Second-time.Nanosecond), "inputSkew", "Good")
+		send("Good", now.Add(-time.Second), "", "Good")
+		good := r.Status().Outputs["out"]
+		if good.SourceTimestamp != now.Add(-time.Second) || good.Freshness != "unknown" {
+			t.Fatal(good)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		r.send(measurement("a", 22, "Good", now))
+		synctest.Wait()
+		if o := r.Status().Outputs["out"]; o.Reason != "stale" || w.get("out") != 1.0 {
+			t.Fatal(o)
+		}
+		send("Uncertain", now, "rejectedQuality", "Uncertain")
+		r.send(measurement("a", 22, "Bad", now))
+		synctest.Wait()
+		send("Uncertain", now, "rejectedQuality", "Bad")
+		r.send(update{source: "a", err: errors.New("offline")})
+		synctest.Wait()
+		send("Good", now, "sourceFailure", "Unknown")
+		if o := r.Status().Outputs["out"]; *o.LastUsable != good.Observation {
+			t.Fatal(o)
+		}
+	})
+}
+
+func TestOutputDelivery(t *testing.T) {
+	for _, capacity := range []int{0, 8} {
+		synctest.Test(t, func(t *testing.T) {
+			repo := &pausedRepository{gate: make(chan struct{})}
+			w := writer.New(repo, 50, quiet)
+			go w.Run(t.Context())
+			p := plan.Plan{Fingerprint: "fp", QueueCapacity: capacity, Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x", ValueType: types.DataTypeDefXSDDouble}}}
+			s := NewSupervisor(&fakeSources{}, w, quiet)
+			s.Apply(t.Context(), []plan.Plan{p})
+			defer s.StopAll()
+			r := s.runners["fp"]
+			output := func() Output { synctest.Wait(); return s.Status()[0].Outputs["x"] }
+			start := time.Now().UTC()
+			r.send(measurement("x", 21.5, "Good", start))
+			time.Sleep(time.Second)
+			first := output()
+			if first.Active == nil || *first.Active != first.Observation || first.LastUsable == nil || first.Written != nil {
+				t.Fatal(first)
+			}
+			second := time.Now().UTC()
+			r.send(measurement("x", 22, "Bad", second))
+			if o := output(); capacity == 0 && (o.Quality != "Bad" || o.Reason != "rejectedQuality" || o.SourceTimestamp != second || *o.LastUsable != first.Observation || o.Pending != nil || o.Active.SourceTimestamp != start) {
+				t.Fatal(o)
+			}
+			close(repo.gate)
+			if o := output(); o.Failed == nil || *o.Failed != first.Observation || *o.Pending != first.Observation || o.Written != nil {
+				t.Fatal(o)
+			}
+			time.Sleep(2 * time.Second)
+			if o := output(); o.Reason != "rejectedQuality" || *o.Written != first.Observation || o.Failed != nil || o.Pending != nil || o.WrittenAt.Sub(start) < 2*time.Second || !slices.Equal(repo.attempts, []string{"21.5", "21.5"}) {
+				t.Fatal(o, repo.attempts)
+			}
+			r.send(measurement("x", 22, "Uncertain", time.Now().UTC()))
+			if o := output(); o.Quality != "Uncertain" || *o.LastUsable != first.Observation {
+				t.Fatal(o)
+			}
+			r.send(measurement("x", 21.5, "Good", time.Now().UTC()))
+			if o := output(); o.Reason != "" || o.LastUsable.SourceTimestamp.Equal(start) || *o.Written != first.Observation || len(repo.attempts) != 2 {
+				t.Fatal(o)
+			}
+			repo.gate = make(chan struct{})
+			r.send(measurement("x", 7, "Good", time.Now().UTC()))
+			time.Sleep(time.Second)
+			refused := output()
+			if refused.Active == nil {
+				t.Fatal(refused)
+			}
+			r.send(measurement("x", 8, "Good", time.Now().UTC()))
+			synctest.Wait()
+			time.Sleep(time.Second)
+			last := time.Now().UTC()
+			r.send(measurement("x", 9, "", time.Time{}))
+			if o := output(); capacity == 0 && (o.Pending == nil || o.Pending.ReceivedAt != last || o.Pending.Quality != "Unknown" || o.Active.Sequence != refused.Sequence) {
+				t.Fatal(o)
+			}
+			close(repo.gate)
+			if o := output(); o.Failed == nil || *o.Failed != refused.Observation || *o.Written != first.Observation {
+				t.Fatal(o)
+			}
+			time.Sleep(2 * time.Second)
+			o := output()
+			expected := []string{"21.5", "21.5", "7", "9"}
+			if capacity > 0 {
+				expected = []string{"21.5", "21.5", "7", "8", "9"}
+			}
+			if !slices.Equal(repo.attempts, expected) || o.Written.Quality != "Unknown" || o.Written.ReceivedAt != last || !o.Written.SourceTimestamp.IsZero() || o.Failed != nil || s.Status()[0].SinkValues["x"].Value != "9" {
+				t.Fatal(o, repo.attempts)
+			}
+		})
+	}
+}
+
+func TestRejectedCommand(t *testing.T) {
+	for _, bad := range []string{"Bad", "Unknown", "missingTime"} {
+		synctest.Test(t, func(t *testing.T) {
+			sender := &recordingSender{}
+			devices := writer.NewDevices(sender, 1, quiet)
+			p := plan.Plan{Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "x", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/x", Method: "PUT"}}}}
+			if bad != "Bad" {
+				p.Sinks[0].Policy = plan.OutputPolicy{RequireGood: true, MaxInputSkew: time.Second}
+			}
+			r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+			defer r.Stop()
+			for _, v := range []float64{0, 1, 2} {
+				r.send(measurement("x", v, "Good", time.Now()))
+				synctest.Wait()
+			}
+			if o := r.Status().Outputs["x"]; o.Reason != "" || o.Quality != "Good" {
+				t.Fatal(o)
+			}
+			d := devices.Delivery(&p, "x")
+			if d.Pending == nil || d.Written == nil || d.Pending.Sequence == d.Written.Sequence {
+				t.Fatal(d)
+			}
+			rejected := measurement("x", 3, bad, time.Now())
+			if bad == "missingTime" {
+				rejected = measurement("x", 3, "Good", time.Time{})
+			}
+			r.send(rejected, measurement("x", 2, "Good", time.Now()))
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if o := r.Status().Outputs["x"]; o.Reason != "" || o.Quality != "Good" || o.LastUsable.Sequence != d.Pending.Sequence {
+				t.Fatal(o)
+			}
+			if got := devices.Delivery(&p, "x"); got.Pending != nil || *got.Written != *d.Written || !slices.Equal(sender.sent, []string{"http://device.local/x=1"}) {
+				t.Fatal(got, sender.sent)
+			}
+		})
+	}
+}
+
+// Hold the runner between selecting inputs and submitting a command.
+type gatedPrime struct {
+	*writer.Devices
+	gate chan struct{}
+}
+
+func (d *gatedPrime) Prime(p *plan.Plan, values map[string]any) {
+	if _, ok := values["y"]; ok {
+		<-d.gate
+	}
+	d.Devices.Prime(p, values)
+}
+
+func TestRejectionDuringEvaluation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender := &recordingSender{}
+		devices := &gatedPrime{writer.NewDevices(sender, 100, quiet), make(chan struct{})}
+		p := plan.Plan{}
+		for _, id := range []string{"x", "y"} {
+			p.Sources = append(p.Sources, plan.Source{ID: id})
+			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
+		}
+		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+		defer r.Stop()
+		r.send(measurement("x", 0, "Good", time.Now()))
+		synctest.Wait()
+		r.send(measurement("x", 1, "Good", time.Now()), measurement("y", 0, "Good", time.Now()))
+		synctest.Wait()
+		r.send(measurement("x", 2, "Bad", time.Now()), measurement("x", 1, "Good", time.Now()))
+		close(devices.gate)
+		synctest.Wait()
+		if len(sender.sent) != 0 {
+			t.Fatal(sender.sent)
+		}
+	})
+}

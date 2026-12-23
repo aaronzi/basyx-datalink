@@ -120,6 +120,13 @@ func (r *Runner) expire(now time.Time) {
 		}
 	}
 	r.schedule()
+	for _, sink := range r.plan.Sinks {
+		out := r.status.Outputs[sink.ID]
+		if o, reason := r.assess(out.Inputs, sink.Policy); o.Freshness == "stale" {
+			out.Observation, out.Reason = o, reason
+			r.status.Outputs[sink.ID] = out
+		}
+	}
 }
 
 func (r *Runner) markStale(id string, w *watch, now time.Time) error {
@@ -195,9 +202,12 @@ func (in commandInput) valid(now time.Time) bool {
 
 // A command can wait across several observations. Equal values renew
 // the deadline, but a recovery cannot revive an earlier command.
+// Capture generations under r.mu with the values, before running Lua.
 func (r *Runner) writeCheck(values map[string]any) func(string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	generations := make(map[string]uint64, len(r.status.Outputs))
+	for id, out := range r.status.Outputs {
+		generations[id] = out.invalidations
+	}
 	inputs := make(map[string]commandInput)
 	for id, w := range r.watches {
 		if _, ok := values[id]; !ok {
@@ -217,9 +227,22 @@ func (r *Runner) writeCheck(values map[string]any) func(string) bool {
 		defer r.mu.Unlock()
 		now := time.Now()
 		// An ordered sequence is one command, including unchanged triggers.
-		if r.plan.Script == nil && !r.plan.Ordered {
-			in, watched := inputs[sink]
-			return !watched || in.valid(now)
+		if !r.plan.Ordered {
+			out := r.status.Outputs[sink]
+			if out.invalidations != generations[sink] {
+				return false
+			}
+			for _, id := range out.Inputs {
+				if in, watched := inputs[id]; watched && !in.valid(now) {
+					return false
+				}
+			}
+			return true
+		}
+		for id, version := range generations {
+			if version != r.status.Outputs[id].invalidations {
+				return false
+			}
 		}
 		for _, in := range inputs {
 			if !in.valid(now) {

@@ -742,3 +742,20 @@ func TestFreshness(t *testing.T) {
 		t.Fatalf("moving the limit should restart the mapping: %v", err)
 	}
 }
+
+func TestOutputPolicy(t *testing.T) {
+	before := compile(t, nil)
+	sm, get := demo(t, nil)
+	o := options
+	policy := plan.OutputPolicy{RequireGood: true, MaxInputSkew: time.Second}
+	o.OutputPolicy = map[string]map[string]plan.OutputPolicy{
+		before[0].ID: {before[0].Sinks[0].ID: policy}, before[1].ID: {"absent": policy},
+	}
+	after, err := plan.Compile(sm, get, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after[0].Sinks[0].Policy != policy || after[0].Sinks[1].Policy != (plan.OutputPolicy{}) || after[0].Fingerprint == before[0].Fingerprint || after[1].Fingerprint != before[1].Fingerprint {
+		t.Fatal("only the matching sink should change")
+	}
+}

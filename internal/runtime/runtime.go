@@ -63,8 +63,7 @@ type Sinks interface {
 	// Failure gives the first sink whose last write failed, why, and since
 	// when; an empty sink if none.
 	Failure(p *plan.Plan) (sink string, since time.Time, err error)
-	// Written gives the last value written to the sink and when, if any.
-	Written(p *plan.Plan, sink string) (value string, at time.Time, ok bool)
+	Delivery(p *plan.Plan, sink string) writer.Delivery
 }
 
 // subscribeRetry is the first delay before a failed subscription is tried
@@ -139,15 +138,16 @@ type Runner struct {
 
 	// Sources deliver into latest without blocking, so a slow plan does not
 	// hold up an MQTT connection that other plans share.
-	mu      sync.Mutex
-	queue   []queuedUpdate // includes the update being evaluated, until its writes finish
-	latest  map[string]update
-	wake    chan struct{}
-	status  Status
-	stale   map[string]error
-	watches map[string]*watch
-	timer   *time.Timer
-	next    time.Time
+	mu       sync.Mutex
+	queue    []queuedUpdate // includes the update being evaluated, until its writes finish
+	latest   map[string]update
+	wake     chan struct{}
+	status   Status
+	sequence uint64
+	stale    map[string]error
+	watches  map[string]*watch
+	timer    *time.Timer
+	next     time.Time
 
 	endpoints map[string]source // by SourceId
 
@@ -181,6 +181,7 @@ type Status struct {
 	SourceValues    map[string]Value           `json:"sourceValues,omitempty"`
 	SourceFailures  map[string]SourceFailure   `json:"sourceFailures,omitempty"`
 	SourceFreshness map[string]SourceFreshness `json:"sourceFreshness,omitempty"`
+	Outputs         map[string]Output          `json:"outputs,omitempty"`
 	SinkValues      map[string]Value           `json:"sinkValues,omitempty"`
 	// DeviceSinks is the state of each device sink, by SinkId.
 	DeviceSinks map[string]writer.DeviceStatus `json:"deviceSinks,omitempty"`
@@ -203,11 +204,26 @@ type SourceFailure struct {
 
 // Status gives the runner's state.
 func (r *Runner) Status() Status {
+	// Writers take r.mu to recheck commands. Read them first so delivery
+	// cannot be newer than the evaluation visible in this snapshot.
+	var devices map[string]writer.DeviceStatus
+	deliveries := make(map[string]writer.Delivery, len(r.plan.Sinks))
+	if r.plan.Writes() {
+		devices = r.devices.Status(&r.plan)
+		for id, d := range devices {
+			deliveries[id] = d.Delivery
+		}
+	} else {
+		for _, sink := range r.plan.Sinks {
+			deliveries[sink.ID] = r.sinks.Delivery(&r.plan, sink.ID)
+		}
+	}
 	r.mu.Lock()
 	st := r.status
 	if len(r.queue) > 0 {
 		st.Queued, st.Oldest = len(r.queue), r.queue[0].at
 	}
+	st.Outputs = maps.Clone(st.Outputs)
 	st.SourceValues = maps.Clone(st.SourceValues)
 	st.SourceFailures = maps.Clone(st.SourceFailures)
 	if r.watches != nil {
@@ -222,6 +238,21 @@ func (r *Runner) Status() Status {
 		}
 	}
 	r.mu.Unlock()
+	st.DeviceSinks = devices
+	for id, d := range deliveries {
+		out, ok := st.Outputs[id]
+		if !ok {
+			continue
+		}
+		out.Delivery = d
+		st.Outputs[id] = out
+		if !d.WrittenAt.IsZero() {
+			if st.SinkValues == nil {
+				st.SinkValues = map[string]Value{}
+			}
+			st.SinkValues[id] = Value{Value: d.Value, At: d.WrittenAt}
+		}
+	}
 	// Outside the lock, which the sources need to deliver. JSON has no NaN
 	// or infinity, which a device can send as a float without a type in the
 	// AID; one of them would fail the whole answer.
@@ -278,6 +309,10 @@ func start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, de
 				"sink", sink.ID, "agent", o.SNMP.Host)
 		}
 	}
+	r.mu.Lock()
+	r.watchSources()
+	r.initOutputs()
+	r.mu.Unlock()
 	go r.run(ctx)
 	if p.Writes() {
 		// The values at the start, which are taken silently.
@@ -337,10 +372,8 @@ func (r *Runner) readAAS(ctx context.Context) {
 				failed[src.Submodel] = cause
 			}
 			u := update{source: src.ID, value: v, err: err, cause: cause}
-			if src.Freshness != (plan.Freshness{}) {
-				// Later reads in the same event batch can delay delivery.
-				u.meta.ReceivedAt = time.Now()
-			}
+			// Later reads in the same event batch can delay delivery.
+			u.meta.ReceivedAt = time.Now()
 			got = append(got, u)
 		}
 		r.send(got...)
@@ -394,6 +427,15 @@ func (r *Runner) send(us ...update) {
 	r.mu.Lock()
 	for _, u := range us {
 		u.at = time.Now()
+		if u.meta.ReceivedAt.IsZero() && u.value != nil {
+			u.meta.ReceivedAt = u.at
+		}
+		if q := quality(u.meta); u.err == nil && (q == "Bad" || q == "Uncertain") {
+			u.err = fmt.Errorf("rejected %s measurement", q)
+		}
+		if r.plan.Writes() {
+			r.invalidateCommands(u)
+		}
 		if src, ok := r.endpoints[u.source]; ok {
 			opt := src.ok
 			if u.err != nil {
@@ -432,9 +474,6 @@ func (r *Runner) run(ctx context.Context) {
 	defer close(r.done)
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	r.mu.Lock()
-	r.watchSources()
-	r.mu.Unlock()
 	if r.watches != nil {
 		defer r.stopWatching()
 	}
@@ -561,6 +600,12 @@ func (r *Runner) run(ctx context.Context) {
 				stale = maps.Clone(r.stale)
 			}
 		}
+		var check func(string) bool
+		unchanged := writes && len(changed) == 0 && len(first) == 0 && !owed
+		r.refreshOutputs(!unchanged)
+		if writes && (len(changed) > 0 || owed) {
+			check = r.writeCheck(values)
+		}
 		r.mu.Unlock()
 		// owe keeps a change for the next batch.
 		owe := func() {
@@ -607,7 +652,7 @@ func (r *Runner) run(ctx context.Context) {
 		silent := false
 		if writes {
 			switch {
-			case len(changed) == 0 && len(first) == 0 && !owed:
+			case unchanged:
 				// Nothing new, such as an event for another element. A loop
 				// ends when no source's last value is one, such as when a
 				// source is set back to its value from before.
@@ -622,25 +667,10 @@ func (r *Runner) run(ctx context.Context) {
 		// Sources without a value yet, or failing ones, are left out, so the
 		// other outputs of the mapping are still written.
 		fresh := values
-		directCommands := writes && !silent && r.plan.Script == nil && r.watches != nil
-		if len(stale) != 0 || directCommands {
+		if len(stale) != 0 {
 			fresh = maps.Clone(values)
 			for id := range stale {
 				delete(fresh, id)
-			}
-		}
-		if directCommands {
-			for id := range r.watches {
-				if r.plan.Ordered {
-					// A trigger must not be sent without its setpoint.
-					if _, ok := fresh[id]; !ok {
-						fresh = nil
-						break
-					}
-				} else if _, changed := causes[id]; !changed {
-					// Another pair cannot replay an expired command.
-					delete(fresh, id)
-				}
 			}
 		}
 		var err error
@@ -653,12 +683,12 @@ func (r *Runner) run(ctx context.Context) {
 			clear(reads)
 			switch {
 			case silent:
-				err = r.prime(evalCtx, fresh)
+				err = r.calculate(evalCtx, fresh, true, nil)
 			case writes:
 				all := maps.Clone(owedCauses)
 				maps.Copy(all, causes)
 				cause := strings.Join(slices.Compact(slices.Sorted(maps.Values(all))), ", ")
-				err = r.evaluate(writer.WithCause(evalCtx, cause), fresh)
+				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, false, all)
 			default:
 				err = r.evaluate(evalCtx, fresh)
 			}
@@ -709,6 +739,9 @@ func (r *Runner) run(ctx context.Context) {
 			invalid := r.queue[0].invalidate
 			for _, u := range invalid {
 				r.applyUpdate(u, values)
+			}
+			if len(invalid) > 0 {
+				r.refreshOutputs(false)
 			}
 			r.queue[0] = queuedUpdate{}
 			if len(r.queue) == 1 {
@@ -900,8 +933,10 @@ func (e *transformError) Unwrap() error { return e.error }
 // evaluate runs the mapping on the values of the sources that have a fresh
 // one and queues the results.
 func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
-	// Direct AAS pairs are independent. Pass each fresh value to its
-	// sink without first copying all pairs into an intermediate map.
+	return r.calculate(ctx, values, false, nil)
+}
+
+func (r *Runner) calculate(ctx context.Context, values map[string]any, silent bool, changes map[string]string) error {
 	if !r.plan.Writes() && r.plan.Script == nil {
 		if len(values) > 1 {
 			ctx = writer.WithInitialDeadline(ctx)
@@ -909,16 +944,7 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 		var errs []error
 		for _, sink := range r.plan.Sinks {
 			if v, ok := values[sink.ID]; ok {
-				// A previous pair may have blocked in the writer. Only this
-				// goroutine changes the deadline while applying an update.
-				if w := r.watches[sink.ID]; w != nil && !time.Now().Before(w.deadline) {
-					continue
-				}
-				if len(values) == 1 {
-					// Already a single pair. Write consumes it before returning.
-					return r.sinks.Write(ctx, &r.plan, values)
-				}
-				if err := r.sinks.Write(ctx, &r.plan, map[string]any{sink.ID: v}); err != nil {
+				if err := r.submit(ctx, map[string]any{sink.ID: v}, sink.ID, false, nil); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -927,29 +953,14 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	}
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
+		r.evaluationFailed()
 		return &transformError{err}
 	}
-	if r.plan.Writes() {
-		if r.watches != nil {
-			ctx = writer.WithFreshness(ctx, r.writeCheck(values))
-		}
-		return r.sinks.Write(ctx, &r.plan, writes)
-	}
-	// The script may have outlived one of its inputs.
-	if r.watches != nil {
-		now := time.Now()
-		for id, w := range r.watches {
-			if _, used := values[id]; used && !now.Before(w.deadline) {
-				return nil
-			}
-		}
-	}
-	// The writer refuses only values that do not fit their sink, which
-	// here are the transformation's results.
-	if err := r.sinks.Write(ctx, &r.plan, writes); err != nil {
+	err = r.submit(ctx, writes, "", silent, changes)
+	if err != nil && !r.plan.Writes() {
 		return &transformError{err}
 	}
-	return nil
+	return err
 }
 
 // Evaluate runs the plan's mapping on the values of the sources and gives
@@ -1007,20 +1018,8 @@ func (s *Supervisor) Status() []Status {
 	defer s.mu.Unlock()
 	out := slices.Collect(maps.Values(s.invalid))
 	for _, r := range s.runners {
+		sinks := r.sinks
 		st := r.Status()
-		sinks := s.sinks
-		if r.plan.Writes() {
-			sinks = s.Devices
-			st.DeviceSinks = s.Devices.Status(&r.plan)
-		}
-		for _, sink := range r.plan.Sinks {
-			if v, at, ok := sinks.Written(&r.plan, sink.ID); ok {
-				if st.SinkValues == nil {
-					st.SinkValues = map[string]Value{}
-				}
-				st.SinkValues[sink.ID] = Value{Value: v, At: at}
-			}
-		}
 		// Writes fail apart from the evaluation, in the writer.
 		if st.State == "running" || st.State == "degraded" || st.Queued > 0 {
 			if sink, since, err := sinks.Failure(&r.plan); sink != "" {

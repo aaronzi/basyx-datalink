@@ -429,3 +429,36 @@ func TestRepeatable(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceObservations(t *testing.T) {
+	f := &fakeDevice{started: make(chan struct{}, 2), block: make(chan struct{})}
+	defer close(f.block)
+	w := newDevices(f)
+	p := writePlan(false, "a")
+	defer w.Forget(p)
+	for i := 1; i <= 2; i++ {
+		ctx := WithObservations(t.Context(), map[string]*Observation{"a": {Sequence: uint64(i)}})
+		if err := w.Write(ctx, p, map[string]any{"a": i}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			select {
+			case <-f.started:
+			case <-time.After(time.Second):
+				t.Fatal("first send")
+			}
+		}
+	}
+	if d := w.Delivery(p, "a"); d.Active == nil || d.Active.Sequence != 1 || d.Pending == nil || d.Pending.Sequence != 2 || d.Written != nil {
+		t.Fatal(d)
+	}
+	f.block <- struct{}{}
+	select {
+	case <-f.started:
+	case <-time.After(time.Second):
+		t.Fatal("second send")
+	}
+	if d := w.Status(p)["a"].Delivery; d.Active == nil || d.Active.Sequence != 2 || d.Pending != nil || d.Written == nil || d.Written.Sequence != 1 || d.Value != "1" {
+		t.Fatal(d)
+	}
+}

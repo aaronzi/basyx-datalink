@@ -835,12 +835,12 @@ protect the value currently in use. A queued or dropped update cannot
 extend its lifetime.
 
 Before handing values to the AAS writer and before each device send or
-retry, DataLink checks the matching input for independent direct pairs.
-Lua results and ordered device sequences share the earliest deadline
-of their inputs, including those for unchanged triggers in a sequence.
-A direct ordered sequence requires a fresh value from each watched
-source. In an unordered direct pair, only a change of the watched
-source can issue its command. Repeated observations of the same value
+retry, DataLink checks the [inputs of each output](#output-observations).
+An ordered device sequence shares the earliest deadline of its inputs,
+including those for unchanged triggers in the sequence.
+A direct ordered sequence requires a usable value from each source.
+In an unordered direct pair, only a change of its own source can issue
+its command. Repeated observations of the same value
 renew its deadline while it remains fresh. A different value supersedes
 a pending unordered command. A running ordered sequence can finish
 within the earlier value's deadline. A failure or expiry stops pending
@@ -848,6 +848,65 @@ commands that used the input, including the rest of an ordered sequence.
 Recovery cannot revive those commands. Allow enough time for every
 step of a sequence, including any reset and rate-limit waits. Sends
 already in flight and AAS writes already handed to the writer may finish.
+
+### Output observations
+
+The runner evaluates quality and freshness alongside the scalar result,
+before the writer compares values. Direct pairs use matching IDs. For
+Lua the compiler checks the executable syntax tree. It follows literal
+source reads through independent guarded blocks and numbered intermediate
+values, including the reads in conditions. An editor header has no effect.
+If the compiler cannot verify independence, every source contributes to
+each result. Split such mappings to isolate failures.
+
+An output keeps the earliest receipt. It has a source time only when all
+its inputs provide one. Optional limits in DataLink YAML apply by mapping
+ID and SinkId. They do not change the AIMC or the Lua arguments.
+
+```yaml
+outputPolicy:
+  "urn:example:aimc#2":
+    CalculatedPowerW: {requireGood: true, maxInputSkew: 500ms}
+```
+
+Each entry needs at least one enabled check. Both default to off. The
+same restart, fingerprint and positional ID rules apply as for source
+limits. Use positive durations for `maxInputSkew`. It allows equality and
+compares the newest and oldest native source times in UTC. A missing
+time blocks this check even for one input. Clock agreement is the
+operator's responsibility. Skew alone sets no age limit.
+
+| First matching condition | Quality | Action |
+| --- | --- | --- |
+| Any Bad | Bad | Suppress |
+| Any Uncertain | Uncertain | Suppress |
+| Any unknown or no inputs | Unknown | Suppress if `requireGood` |
+| All Good | Good | Allow if the remaining checks pass |
+
+Only native OPC UA severity supplies quality. A payload field called
+`quality`, an equipment fault or a successful transport supplies none.
+A failed acquisition or stale dependency blocks delivery independently
+of quality. Any stale input makes the output stale. All inputs must
+have observations and enabled, passing freshness checks to give fresh.
+Otherwise freshness is unknown. A rejection does not renew a deadline.
+A Lua script may still provide a default for an absent, unwatched input
+when neither output check is enabled. Its evidence is unknown. An
+explicit failure or expiry blocks even a Lua default.
+
+The verified subset covers Studio's independent `if` and `do` blocks
+with literal source keys, numeric `v[i]` intermediates, local arithmetic,
+comparisons, conversions and text lookups. Each block writes at most
+one new key. Conditions count even when their branch does not run.
+Dynamic keys, shared state, function blocks and unsupported helpers
+fall back to all inputs. One script still runs as a unit. A Lua error or
+a result that fails conversion can still stop the entire evaluation.
+An ordered device sequence stays together even for independent results.
+
+For the [Studio example](wago-pfc200.md#following-one-sample-in-basyx-studio)
+the power output needs Voltage and Current. The current conversion needs
+only Current. At its deadline both stop. Temperature and the two equipment
+outputs can continue. A new 527 mA reading restores 0.527 A and, with
+238 V, 125.426 W. Error code 5 still means Current limit.
 
 ### Polling and Push
 
@@ -1866,6 +1925,33 @@ Both routes include `sourceFreshness` only for sources outside their
 the same units as the configuration. A timeout creates no synthetic
 reading or failure. A rejected observation carries its own metadata
 in `sourceFailures`. A usable observation clears both diagnostics.
+
+Both routes also return `outputs` by SinkId. The [OpenAPI schema](../internal/admin/openapi.yaml)
+lists the reasons. Read each entry in three parts.
+
+* `inputs` and `dependencies` identify direct pairs, verified reads or
+  the conservative `all` fallback. Current `quality`, `freshness`,
+  `receivedAt` and `sourceTimestamp` describe the latest input evidence.
+  Check `reason` and the source diagnostics for a rejection or expiry.
+  A timeout alone has no evaluation time.
+* `lastUsable` keeps the evidence for the last usable calculation.
+  A new calculation has its own `evaluatedAt` and local `sequence` even
+  if the scalar repeats. A device poll with an unchanged value updates
+  input evidence without another calculation or command.
+* `pending`, `active`, `failed` and `written` carry the observations
+  for a waiting, in-flight, failed and successful delivery respectively.
+  The AAS writer's active item includes its rate-limit wait. A retry
+  retains its original observation. A newer pending value can supersede
+  it. A failure stays until success. Only a successful write advances
+  `writtenAt` and the corresponding scalar in `sinkValues`. A skipped
+  duplicate does not relabel an earlier write.
+
+These snapshots add no payloads or credentials. A sequence resets with
+the runner and identifies a local decision only. Independent PATCHes
+can leave a reader with parts of different samples. See the
+[mixed-sample control](freshness-camel.md#control-for-mixed-samples).
+An exact target reference and a sequence carried only by a companion
+entry cannot establish correlation across those writes.
 
 ### Browsing and one-off reads
 

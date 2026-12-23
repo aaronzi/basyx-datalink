@@ -40,6 +40,7 @@ type targetValue struct {
 }
 
 type item struct {
+	observation *Observation
 	targetValue
 	previous *item         // earlier attempt to the same target, checked before selection
 	accepted bool          // PATCH succeeded, even if its plan stopped meanwhile
@@ -94,13 +95,15 @@ type elementWrite struct {
 }
 
 type written struct {
-	value string
-	at    time.Time
+	observation *Observation
+	value       string
+	at          time.Time
 }
 
 type failure struct {
-	err   error
-	since time.Time
+	observation *Observation
+	err         error
+	since       time.Time
 }
 
 // New creates a writer that sends at most maxPerSecond writes per second.
@@ -158,7 +161,7 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 			errs = append(errs, fmt.Errorf("sink %s: %w", sink.ID, err))
 			continue
 		}
-		it := &item{planID: p.ID, sink: sink, span: span}
+		it := &item{observation: observations(ctx)[sink.ID], planID: p.ID, sink: sink, span: span}
 		it.lexical = lexical
 		if w.endpoint != nil {
 			it.endpoint = w.endpoint(sink.Submodel)
@@ -408,10 +411,8 @@ func (w *Writer) Failure(p *plan.Plan) (sink string, since time.Time, err error)
 
 // Written gives the last value written to the plan's sink and when, if any.
 func (w *Writer) Written(p *plan.Plan, sink string) (string, time.Time, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	v, ok := w.written[key{p.Fingerprint, sink}]
-	return v.value, v.at, ok
+	d := w.Delivery(p, sink)
+	return d.Value, d.WrittenAt, !d.WrittenAt.IsZero()
 }
 
 func (w *Writer) signal() {
@@ -593,7 +594,7 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	}
 	if err == nil {
 		w.last[k] = it.targetValue
-		w.written[k] = written{it.lexical, time.Now()}
+		w.written[k] = written{value: it.lexical, at: time.Now(), observation: it.observation}
 		delete(w.failures, k)
 		delete(w.held, k)
 		delete(w.failed, k)
@@ -609,7 +610,7 @@ func (w *Writer) send(ctx context.Context, k key, it *item) {
 	if !ok {
 		f.since = time.Now()
 	}
-	f.err = err
+	f.err, f.observation = err, it.observation
 	w.failed[k] = f
 	delay := min(30*time.Second, w.backoff<<min(w.failures[k]-1, 5))
 	w.held[k] = time.Now().Add(delay)

@@ -534,6 +534,44 @@ components:
                   error:
                     type: string
                     description: Why this observation failed.
+        outputs:
+          type: object
+          description: Current decision and delivery evidence by SinkId.
+          additionalProperties:
+            allOf:
+              - $ref: '#/components/schemas/Observation'
+              - type: object
+                required: [dependencies]
+                properties:
+                  dependencies:
+                    type: string
+                    enum: [direct, verified, all]
+                    description: >-
+                      Matched IDs, verified Lua reads, or all sources.
+                      Split mappings to isolate outputs in the last case.
+                  inputs:
+                    type: array
+                    items:
+                      type: string
+                    description: Contributing SourceIds.
+                  reason:
+                    type: string
+                    enum: [waiting, missingInput, sourceFailure, rejectedQuality, stale, missingQuality, missingTimestamp, inputSkew, noResult, evaluationError, sequenceBlocked]
+                    description: Why there is no usable result or the sequence is blocked.
+                  lastUsable:
+                    $ref: '#/components/schemas/Observation'
+                  pending:
+                    $ref: '#/components/schemas/Observation'
+                  active:
+                    $ref: '#/components/schemas/Observation'
+                  failed:
+                    $ref: '#/components/schemas/Observation'
+                  written:
+                    $ref: '#/components/schemas/Observation'
+                  writtenAt:
+                    type: string
+                    format: date-time
+                    description: Completion of the successful write in sinkValues.
         sinkValues:
           type: object
           additionalProperties:
@@ -645,6 +683,32 @@ components:
             or EtherNet/IP write, S7 write, BACnet WriteProperty or SNMP SET.
             For Sparkplug B this is a preview such as T = 5.25.
             DataLink builds the binary payload with its timestamp when sending the command.
+    Observation:
+      type: object
+      required: [quality, freshness]
+      properties:
+        quality:
+          type: string
+          enum: [Good, Unknown, Uncertain, Bad]
+        freshness:
+          type: string
+          enum: [fresh, unknown, stale]
+        receivedAt:
+          type: string
+          format: date-time
+          description: Earliest contributing receipt if all are known.
+        sourceTimestamp:
+          type: string
+          format: date-time
+          description: Earliest native source time if all are known.
+        evaluatedAt:
+          type: string
+          format: date-time
+          description: Local evaluation time, absent for timer-only transitions.
+        sequence:
+          type: integer
+          minimum: 1
+          description: Local evaluation number within this runner, reset on restart.
     SourceMetadata:
       type: object
       description: >-

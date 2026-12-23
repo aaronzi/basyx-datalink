@@ -1,0 +1,254 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package runtime
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
+)
+
+// Output separates the current decision from historical results and writes.
+type Output struct {
+	writer.Observation
+	Dependencies string              `json:"dependencies"`
+	Inputs       []string            `json:"inputs,omitempty"`
+	Reason       string              `json:"reason,omitempty"`
+	LastUsable   *writer.Observation `json:"lastUsable,omitempty"`
+	writer.Delivery
+	invalidations uint64
+}
+
+func (r *Runner) initOutputs() {
+	all := make([]string, 0, len(r.plan.Sources))
+	for _, src := range r.plan.Sources {
+		all = append(all, src.ID)
+	}
+	r.status.Outputs = make(map[string]Output, len(r.plan.Sinks))
+	for _, sink := range r.plan.Sinks {
+		out := Output{Inputs: all, Dependencies: "all"}
+		if r.plan.Script == nil {
+			out.Inputs, out.Dependencies = []string{sink.ID}, "direct"
+		} else if ids, ok := r.plan.Script.Inputs[sink.ID]; ok && !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(all, id) }) {
+			out.Inputs, out.Dependencies = ids, "verified"
+		}
+		r.status.Outputs[sink.ID] = out
+	}
+	r.refreshOutputs(true)
+}
+
+func quality(meta endpoint.Metadata) string {
+	if meta.OPCUAMetadata != nil {
+		switch meta.Severity {
+		case "Good", "Uncertain", "Bad":
+			return meta.Severity
+		}
+	}
+	return "Unknown"
+}
+
+// Reject a waiting command even if the next delivery replaces this one
+// before evaluation. Cross-input skew is checked on the evaluated snapshot.
+func (r *Runner) invalidateCommands(u update) {
+	missingTime := u.meta.OPCUAMetadata == nil || u.meta.SourceTimestamp.IsZero()
+	failed := u.err != nil || u.value == nil
+	if w := r.watches[u.source]; w != nil {
+		if maxAge := w.limits.MaxSourceAge; maxAge > 0 {
+			failed = failed || missingTime || u.meta.SourceTimestamp.After(u.meta.ReceivedAt) || u.at.Sub(u.meta.SourceTimestamp) >= maxAge
+		}
+		if silence := w.limits.MaxSilence; silence > 0 && u.at.Sub(u.meta.ReceivedAt) >= silence {
+			failed = true
+		}
+	}
+	for _, sink := range r.plan.Sinks {
+		if !failed && !(sink.Policy.RequireGood && quality(u.meta) != "Good") && !(sink.Policy.MaxInputSkew > 0 && missingTime) {
+			continue
+		}
+		out := r.status.Outputs[sink.ID]
+		if slices.Contains(out.Inputs, u.source) {
+			out.invalidations++
+			r.status.Outputs[sink.ID] = out
+		}
+	}
+}
+
+// Use the latest attempt for the current decision, never to relabel an
+// earlier result. r.mu protects both the source snapshot and its watches.
+func (r *Runner) assess(ids []string, policy plan.OutputPolicy) (writer.Observation, string) {
+	o := writer.Observation{Quality: "Good", Freshness: "fresh"}
+	var newest time.Time
+	missingTime, missingReceipt := false, false
+	missing, failed := false, false
+	if len(ids) == 0 {
+		o.Quality, o.Freshness = "Unknown", "unknown"
+	}
+	for _, id := range ids {
+		v, ok := r.status.SourceValues[id]
+		m := v.Metadata
+		if failure, rejected := r.status.SourceFailures[id]; rejected {
+			m = failure.Metadata
+			failed = true
+		} else if !ok {
+			// Existing scripts may supply a default before an unwatched input
+			// first arrives. A rejection or expiry is never such a default.
+			missing = missing || r.plan.Script == nil || r.watches[id] != nil || policy != (plan.OutputPolicy{})
+		}
+		if w := r.watches[id]; w != nil && !w.since.IsZero() {
+			o.Freshness = "stale"
+		} else if (w == nil || !ok) && o.Freshness != "stale" {
+			o.Freshness = "unknown"
+		}
+		q := quality(m)
+		if q == "Bad" || q == "Uncertain" && o.Quality != "Bad" || q == "Unknown" && o.Quality == "Good" {
+			o.Quality = q
+		}
+		if m.ReceivedAt.IsZero() {
+			missingReceipt = true
+		} else if o.ReceivedAt.IsZero() || m.ReceivedAt.Before(o.ReceivedAt) {
+			o.ReceivedAt = m.ReceivedAt
+		}
+		if m.OPCUAMetadata == nil || m.SourceTimestamp.IsZero() {
+			missingTime = true
+			continue
+		}
+		t := m.SourceTimestamp.UTC()
+		if o.SourceTimestamp.IsZero() || t.Before(o.SourceTimestamp) {
+			o.SourceTimestamp = t
+		}
+		if newest.IsZero() || t.After(newest) {
+			newest = t
+		}
+	}
+	if missingTime {
+		o.SourceTimestamp = time.Time{}
+	}
+	if missingReceipt {
+		o.ReceivedAt = time.Time{}
+	}
+	switch {
+	case o.Quality == "Bad" || o.Quality == "Uncertain":
+		return o, "rejectedQuality"
+	case o.Freshness == "stale":
+		return o, "stale"
+	case failed:
+		return o, "sourceFailure"
+	case missing:
+		return o, "missingInput"
+	case policy.RequireGood && o.Quality != "Good":
+		return o, "missingQuality"
+	case policy.MaxInputSkew > 0 && o.SourceTimestamp.IsZero():
+		return o, "missingTimestamp"
+	case policy.MaxInputSkew > 0 && newest.Sub(o.SourceTimestamp) > policy.MaxInputSkew:
+		return o, "inputSkew"
+	}
+	return o, ""
+}
+
+// Publish suppression even if there is no value to evaluate or a PATCH
+// blocks the runner. A timer never calls Lua or submits a write.
+func (r *Runner) refreshOutputs(evaluating bool) {
+	for _, sink := range r.plan.Sinks {
+		out := r.status.Outputs[sink.ID]
+		out.Observation, out.Reason = r.assess(out.Inputs, sink.Policy)
+		if out.Reason == "" {
+			if evaluating || out.LastUsable == nil {
+				out.Reason = "waiting"
+			}
+		} else if r.plan.Writes() {
+			out.invalidations++
+		}
+		r.status.Outputs[sink.ID] = out
+	}
+}
+
+// A decision precedes scalar deduplication. Keep its snapshot even when
+// the ordered writer waits through an expiry. Conversion errors roll back
+// only the candidate result, leaving the current source diagnostics intact.
+func (r *Runner) submit(ctx context.Context, writes map[string]any, only string, silent bool, changes map[string]string) error {
+	r.mu.Lock()
+	now := time.Now()
+	r.expire(now)
+	r.sequence++
+	batch := make(map[string]*writer.Observation, len(writes))
+	previous := make(map[string]*writer.Observation, len(writes))
+	blocked := false
+	decide := func(id string) {
+		out, ok := r.status.Outputs[id]
+		if !ok {
+			return
+		}
+		out.EvaluatedAt, out.Sequence = now.UTC(), r.sequence
+		switch {
+		case out.Reason != "waiting":
+			blocked = true
+			delete(writes, id)
+		case writes[id] == nil:
+			out.Reason = "noResult"
+		default:
+			out.Reason = ""
+			obs := out.Observation
+			batch[id] = &obs
+			previous[id] = out.LastUsable
+			out.LastUsable = &obs
+			if changes != nil && !r.plan.Ordered && len(out.Inputs) > 0 && !slices.ContainsFunc(out.Inputs, func(input string) bool { _, ok := changes[input]; return ok }) {
+				delete(writes, id)
+			}
+		}
+		r.status.Outputs[id] = out
+	}
+	if only != "" {
+		decide(only)
+	} else {
+		for id := range r.status.Outputs {
+			decide(id)
+		}
+	}
+	if blocked && r.plan.Ordered {
+		for id := range writes {
+			out := r.status.Outputs[id]
+			out.Reason = "sequenceBlocked"
+			r.status.Outputs[id] = out
+		}
+		clear(writes)
+	}
+	r.mu.Unlock()
+	if len(writes) == 0 {
+		return nil
+	}
+	if silent {
+		r.devices.Prime(&r.plan, writes)
+		return nil
+	}
+	err := r.sinks.Write(writer.WithObservations(ctx, batch), &r.plan, writes)
+	if err != nil {
+		r.mu.Lock()
+		for id := range writes {
+			out := r.status.Outputs[id]
+			if out.Reason == "" {
+				out.Reason = "evaluationError"
+			}
+			out.LastUsable = previous[id]
+			r.status.Outputs[id] = out
+		}
+		r.mu.Unlock()
+	}
+	return err
+}
+
+func (r *Runner) evaluationFailed() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, out := range r.status.Outputs {
+		if out.Reason == "waiting" {
+			out.Reason = "evaluationError"
+			out.EvaluatedAt = time.Now().UTC()
+			r.status.Outputs[id] = out
+		}
+	}
+}

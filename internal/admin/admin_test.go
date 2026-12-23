@@ -35,6 +35,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/opcuasim"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
+	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -373,11 +374,14 @@ func TestMappingObservations(t *testing.T) {
 		sim.Set("X", dv)
 	}
 	set(ua.StatusUncertain, time.Time{}, time.Time{})
-	r := runtime.Start(t.Context(), plan.Plan{ID: "p", Sources: []plan.Source{src}}, pool, nil, discard)
-	defer r.Stop()
-	h := API{Plans: func() []runtime.Status { return []runtime.Status{r.Status()} }, Auth: Token(token), Log: discard}.Handler()
+	// Keep the writer stopped so delivery stays pending while evidence changes.
+	supervisor := runtime.NewSupervisor(pool, writer.New(nil, 50, discard), discard)
+	supervisor.Apply(t.Context(), []plan.Plan{{ID: "p", Sources: []plan.Source{src}, Sinks: []plan.Sink{{ID: "x", ValueType: types.DataTypeDefXSDDouble}}}})
+	defer supervisor.StopAll()
+	h := API{Plans: supervisor.Status, Auth: Token(token), Log: discard}.Handler()
 	type mapping struct {
 		SourceValues, SourceFailures map[string]map[string]any
+		Outputs                      map[string]runtime.Output
 	}
 	wait := func(code ua.StatusCode) mapping {
 		t.Helper()
@@ -392,7 +396,7 @@ func TestMappingObservations(t *testing.T) {
 			if current == nil {
 				current = m.SourceValues["x"]
 			}
-			if current["statusCode"] == float64(code) {
+			if current["statusCode"] == float64(code) && m.Outputs["x"].Reason != "waiting" {
 				return m
 			}
 			if time.Now().After(deadline) {
@@ -425,6 +429,10 @@ func TestMappingObservations(t *testing.T) {
 	}
 	set(ua.StatusBadSensorFailure, source.Add(time.Hour), time.Time{})
 	bad := wait(ua.StatusBadSensorFailure)
+	out := bad.Outputs["x"]
+	if out.Quality != "Bad" || out.Reason != "rejectedQuality" || out.LastUsable == nil || out.Pending == nil || *out.Pending != *out.LastUsable || out.Pending.Quality != "Good" || out.Written != nil {
+		t.Fatal(out)
+	}
 	failure := bad.SourceFailures["x"]
 	if !maps.Equal(good, bad.SourceValues["x"]) || failure["severity"] != "Bad" || failure["value"] != nil ||
 		failure["sourceTimestamp"] != "2026-12-01T09:00:00.1234567Z" || failure["serverTimestamp"] != nil ||
@@ -433,6 +441,11 @@ func TestMappingObservations(t *testing.T) {
 	}
 	set(ua.StatusOK, time.Time{}, time.Time{})
 	recovered := wait(ua.StatusOK)
+	one = get(h, "/mappings/"+base64.RawURLEncoding.EncodeToString([]byte("p")), token)
+	var single mapping
+	if err := json.Unmarshal(one.Body.Bytes(), &single); err != nil || single.Outputs["x"].Quality != "Good" || single.Outputs["x"].Reason != "" || single.Outputs["x"].Sequence <= out.LastUsable.Sequence {
+		t.Fatal(err, one.Body)
+	}
 	v := recovered.SourceValues["x"]
 	if recovered.SourceFailures != nil || v["value"] != 42.0 || v["severity"] != "Good" || v["at"] == good["at"] ||
 		v["sourceTimestamp"] != nil || v["serverTimestamp"] != nil {

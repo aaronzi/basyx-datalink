@@ -159,11 +159,14 @@ func (f *fakeSinks) Failure(*plan.Plan) (string, time.Time, error) {
 	return f.failing, time.Now(), errors.New("401 Unauthorized")
 }
 
-func (f *fakeSinks) Written(_ *plan.Plan, sink string) (string, time.Time, bool) {
+func (f *fakeSinks) Delivery(_ *plan.Plan, sink string) writer.Delivery {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	v, ok := f.written[sink]
-	return fmt.Sprint(v), time.Now(), ok
+	if !ok {
+		return writer.Delivery{}
+	}
+	return writer.Delivery{Value: fmt.Sprint(v), WrittenAt: time.Now()}
 }
 
 func (f *fakeSinks) Forget(p *plan.Plan) {
