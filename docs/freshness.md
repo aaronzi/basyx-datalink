@@ -15,9 +15,9 @@ show why we need two questions. When did this signal last report? How old
 was the measurement?
 
 Keep the Asset Interfaces Description (AID) and Asset Interfaces Mapping
-Configuration (AIMC) unchanged. Try separate, opt-in deadlines in the
-deployment first. If AAS consumers need the result, test a companion
-submodel against a second processor before agreeing on shared semantics.
+Configuration (AIMC) unchanged. Use DataLink's opt-in deployment limits
+for source freshness. If AAS consumers need the result, test a companion
+submodel with a second processor before agreeing on shared semantics.
 
 ## What the published templates carry
 
@@ -88,19 +88,79 @@ data. They provide no common AIMC selector for native status or timestamps.
 
 ## What DataLink already does
 
-At [3a600b9](https://github.com/eclipse-basyx/basyx-datalink/commit/3a600b9091c113cbbbee661d32296d95ff2f7a19),
-[GET /mappings](design.md#source-observations) records `receivedAt` at
-acquisition and `at` when the update reaches the runner. A shared poll
-can reach a new runner later. OPC UA adds the available UTC timestamps,
-full `statusCode` and `severity`. An Uncertain or Bad status, failed read
-or decoding error goes to `sourceFailures`. The last usable `sourceValues`
-entry keeps its own times. Evaluation omits the failed source until success.
-The three example fields remain ordinary values.
+[DataLink #106](https://github.com/eclipse-basyx/basyx-datalink/pull/106)
+implemented [source freshness][freshness] for [#94][94]. Configure
+`freshness` in DataLink YAML by exact mapping ID and `SourceId`.
+Both limits are off by default. Set either or both to positive durations.
+The first deadline reached wins. Polling intervals and the OPC UA
+monitored item queue size set no deadline. For example, to watch just the numeric field above,
+configure a silence limit for the first mapping.
 
-[Polling and push](design.md#polling-and-push) describes DataLink's local
-fallback and minimum interval, OPC UA sampling and monitored item queue.
-A larger queue can preserve more changes between publishes. It can also
-deliver older samples. None of these settings expires a silent publisher.
+```yaml
+freshness:
+  "https://example.org/aimc#0":
+    Reading: {maxSilence: 5s}
+```
+
+* `maxSilence` starts when the runner starts. Each successful observation
+  of that source restarts the monotonic timer, even if the value repeats.
+  Other topics and keepalives do not count. A retained message can count
+  as activity even if its measurement is old.
+* `maxSourceAge` waits for the first reading. It currently uses only
+  the native OPC UA `sourceTimestamp`. DataLink compares UTC times at
+  receipt and counts elapsed time locally after that, including time
+  spent in the queue. A missing or future timestamp makes the source
+  stale immediately. There is no clock tolerance or fallback to server
+  or receipt time.
+
+In the MQTT example, `timestamp` and `quality` remain ordinary mapped
+values. Setting `maxSourceAge` on `Reading` would give `missingTimestamp`
+even with a valid `MeasuredAt` string. Use `maxSilence` for periodic MQTT
+publishers. It cannot detect an old measurement delivered just now.
+
+### Expiry and recovery
+
+At the deadline the runner marks the source stale without waiting for
+a message. The mapping becomes `degraded` unless a failure takes precedence.
+The last usable reading stays visible but drops out of calculations.
+Independent direct pairs can still update. Expiry alone causes no evaluation.
+A new usable reading within all enabled limits clears staleness even if
+the number is unchanged. Recovery cannot revive pending device commands
+invalidated by expiry. If no other source or failure holds the mapping
+back, it returns to `running`.
+
+DataLink checks inputs before handing results to the AAS writer and before
+device sends and retries. Lua results and ordered device sequences share
+the earliest deadline of their participating watched inputs. Writes already
+handed off or in flight can finish. Per-output quality and dependency
+propagation remain part of [#95][95].
+
+### Diagnostics
+
+[GET /mappings and the individual mapping route][observations] keep
+`receivedAt` for acquisition and `at` for arrival at the runner. OPC UA
+can add source and server timestamps, full `statusCode` and `severity`.
+`sourceValues` retains the last usable reading. `sourceFailures` records
+rejected observations, including Uncertain and Bad OPC UA statuses.
+A timeout alone creates no failed observation.
+
+Only stale sources appear in `sourceFreshness`, keyed by `SourceId`.
+Each entry gives `reason` (`silence`, `sourceAge`, `missingTimestamp` or
+`futureTimestamp`), `limit`, UTC `since` and `age` when measurable.
+A usable observation clears both diagnostics for that source.
+`datalink_sources_stale` counts stale sources per replica.
+`datalink_freshness_transitions_total{result}` counts `stale` and
+`recovered` transitions. The companion AAS submodel in [#96][96]
+remains a proposal.
+
+### Change-only sources
+
+An unchanged OPC UA node or BACnet COV signal may be healthy while quiet.
+Leave both limits off in that case. Watch a separate periodic heartbeat
+with its own silence limit, or use bounded polling of a readable,
+non-observable property for periodic verification. A heartbeat verifies
+only its own path. DataLink adds no verification reads, changes no
+subscription triggers and preserves the device timestamp.
 
 ## Where a rule could live
 
@@ -151,8 +211,13 @@ validator acceptance and round trips remain unverified.
 
 ## Proposed rules for comparison
 
-These test assumptions cover [#94][94], [#95][95] and [#96][96].
-They are neither deployment defaults nor implemented configuration keys.
+The [implemented limits][freshness] cover silence and native source age.
+The rules below propose common behavior across processors. They go
+further on replay detection, clock uncertainty, binding payload fields
+to a measurement and reporting quality per output. In particular,
+DataLink marks missing or future native time stale when age checking
+is enabled. The proposal distinguishes unknown evidence from expiry
+and blocks use in both cases when that evidence is required.
 
 1. Track each signal separately. An observation is a successfully decoded
    sample for that signal, including a repeated value. Keep its value,
@@ -164,10 +229,10 @@ They are neither deployment defaults nor implemented configuration keys.
 2. Measure silence from the last accepted receipt with a monotonic clock.
    Before the first sample, report unknown and withhold the result. If
    configured, start the silence deadline at activation. At or beyond the
-   limit, mark stale even without traffic. For a change-only source, require
-   a heartbeat specific to the signal or a bounded verification read before
-   enabling this test. A successful read can verify liveness while leaving
-   the source timestamp unchanged.
+   limit, mark stale even without traffic. For change-only signals, enable a
+   silence check only with periodic observations of that signal, such as
+   bounded verification reads. A separate heartbeat cannot refresh it.
+   A successful read leaves the source timestamp unchanged.
 3. Check source age separately when the timestamp has an agreed meaning.
    For UTC age `a = now - sourceTime` and combined clock error bound `e`,
    first exclude missing times, unbounded errors and times more than `e`
@@ -183,9 +248,10 @@ They are neither deployment defaults nor implemented configuration keys.
    on a new acceptable observation passing the required checks, even if
    its number is unchanged. Expiry or recovery alone must never issue a device command.
 
-Quality describes measurement evidence independently of freshness. Good
-means the source reports a usable value, Uncertain means questionable, Bad means
-unusable and Unknown means no recognized assessment. A measured equipment
+The proposed quality states describe measurement evidence independently
+of freshness. Good means the source reports a usable value. Uncertain
+means questionable, Bad means unusable and Unknown means no recognized
+assessment. A measured equipment
 fault can itself be a Good observation. Transport success cannot promote
 Unknown to Good.
 
@@ -213,10 +279,20 @@ suppressed output even when its last scalar stays unchanged.
 
 ## Validation matrix for a second processor
 
-First load the example unchanged and compare all three targets. Then opt
-into the proposed rules in the test harness. Treat each message as one
-sample for `Reading`, with `timestamp` as measurement UTC and `quality`
-as required evidence. Monitor decisions before sink deduplication.
+We verified forwarding in two of the twelve rows using
+[AAS-Camel-DMP at 67d26f8](freshness-camel.md). In a separate control
+the recorder briefly saw 22 with Good even though the publisher
+sent 22 with Bad. Compare every write as well as the final values.
+
+The other ten rows describe proposed outcomes. We found no matching
+policies in this AAS-Camel-DMP revision. These rows remain unverified, with no
+failure assigned. DataLink's [source checks][freshness] cover some of
+the same cases but do not interpret the MQTT fields as native metadata.
+
+For the two forwarding cases leave policy off. For policy tests, use a
+processor that implements the rules and monitor its decisions before
+sink deduplication. Treat each MQTT object as one sample for `Reading`,
+with `timestamp` as measurement UTC and `quality` as required evidence.
 Use a simulated clock starting at the message time, a 5 s silence limit,
 an 8 s age limit and zero clock error unless stated. Advance the message
 timestamp with each send unless a case fixes it. Reset each case to
@@ -224,7 +300,7 @@ the initial Good sample at t = 0 unless specified. Times below are seconds.
 
 | Case | Stimulus | Expected result |
 | --- | --- | --- |
-| Baseline | Send the example, then change only quality to Bad, policy off | Read 21.5 and the original timestamp. Quality becomes Bad. No implicit gate. |
+| Baseline (verified) | Send the example, then change only quality to Bad, policy off | Read 21.5 and the original timestamp. Quality becomes Bad. No implicit gate. |
 | Startup | Start empty, receive nothing | Unknown and no output, then stale at 5 with no observation |
 | Stable signal | Repeat 21.5 every 1.1 with advancing timestamp through 9.9 | Fresh, Good and usable at 10 despite unchanged number |
 | Silent publisher | Keep broker and another topic active | Fresh at 4.999, stale at 5. Retain 21.5 and block dependent writes. |
@@ -235,20 +311,24 @@ the initial Good sample at t = 0 unless specified. Times below are seconds.
 | Plain value | MQTT text or Modbus register, only silence enabled, quality optional | Fresh on receipt, quality Unknown, no source time |
 | Change only | Stable OPC UA value, silence only, verified at 4 | Fresh at 5 with original source time. Without further verification expire at 9. |
 | Derived | Use fresh Good inputs of 238 V and 0.527 A. Keep voltage and temperature reporting. Stop current for 5 s, then restore it. | 125.426 W, then suppress power and current conversion, then recover. Independent temperature continues. |
-| Ignored Extension | Add only the example limit Extension, no local rule, reader ignores it | Ordinary forwarding remains possible. No expiry guarantee. |
+| Ignored Extension (forwarding verified) | Add only the example limit Extension, no local rule, reader ignores it | Ordinary forwarding remains possible. No expiry guarantee. |
 
-All second-processor runs and proposed policy outcomes are unverified.
 The example passed the [3.1.2][schema31] and [3.2][schema32] JSON schemas.
-An offline DataLink check at 3a600b9 resolved the references and decoded
-the three fields. This covers neither live delivery nor atomic writes.
+An offline DataLink check at `3a600b9` resolved the references and decoded
+the three fields. At `c091730` the [runner tests][runner] cover the two
+limits, queued readings and recovery. The [loopback MQTT test][mqtt-test]
+keeps the broker connected while one topic expires and recovers on the
+same value. These tests do not establish atomic writes.
 Record processor and version, enabled rules, input and receipt times,
 decisions, reasons and observed writes for each run. Record unsupported
 features separately from failures.
 
 ## Decisions before adoption
 
-* [#94][94] Which source identity survives reordering? Agree on precedence,
-  reload, clock tolerance, verification and the exact expiry boundary.
+* DataLink ([#94][94]) uses positional mapping IDs, expires at the first
+  deadline and requires a restart for YAML changes. Rediscovery keeps
+  the clock for an unchanged plan. How should a shared rule handle
+  reordering, replay and clock uncertainty?
 * [#95][95] How can processors prove sample association and dependencies?
   Compare the quality table, input skew and pending writes during recovery.
 * [#96][96] Can existing concepts be reused? Decide how a reader correlates
@@ -258,6 +338,10 @@ features separately from failures.
 * Reconcile the matrix with both implementations before selecting any
   exchange format or identifiers. A request to IDTA needs a separate decision.
 
+[freshness]: https://github.com/eclipse-basyx/basyx-datalink/blob/c0917309324b22f7d613e958dcd604909a206486/docs/design.md#source-freshness
+[observations]: https://github.com/eclipse-basyx/basyx-datalink/blob/c0917309324b22f7d613e958dcd604909a206486/docs/design.md#source-observations
+[runner]: https://github.com/eclipse-basyx/basyx-datalink/blob/c0917309324b22f7d613e958dcd604909a206486/internal/runtime/freshness_test.go
+[mqtt-test]: https://github.com/eclipse-basyx/basyx-datalink/blob/c0917309324b22f7d613e958dcd604909a206486/internal/admin/admin_test.go#L632-L685
 [94]: https://github.com/eclipse-basyx/basyx-datalink/issues/94
 [95]: https://github.com/eclipse-basyx/basyx-datalink/issues/95
 [96]: https://github.com/eclipse-basyx/basyx-datalink/issues/96
