@@ -730,8 +730,9 @@ payload.
 
 The compiler produces one plan per valid mapping. A plan holds everything the
 runner needs: the device requests, the AAS sources and sinks with their
-endpoints and paths, the polling intervals, the compiled Lua, and the sinks'
-value types. It does not reach back into the submodels.
+endpoints and paths, the polling intervals, the Lua transformation and its
+input dependencies, and the sinks' value types. It does not reach back
+into the submodels.
 
 The fingerprint is a SHA-256 over a canonical form of the plan's inputs: the
 mapping configuration as JSON, and for each source the AID interface's
@@ -1133,8 +1134,16 @@ Studio's block editor generates Lua in a subset that runs alike on 5.1 and
 ADR 0055). Such code fails to compile in DataLink and is reported as a
 mapping error.
 
-The `Transformation` Blob is compiled once per plan into a function prototype.
-Each evaluation runs it in a new `LState`, so that no global can carry state
+DataLink parses and compiles the `Transformation` Blob when it reads the
+mapping, so syntax and compiler errors appear before any source delivers
+a value. It derives [output dependencies](#output-observations) from the
+parsed code after compilation succeeds. Both execution modes keep those
+dependencies and the evaluation limits. With workers, the plan keeps the
+source and discards the function prototype. Each worker compiles the source
+on first use and caches the prototype. For local execution the plan keeps
+the prototype instead of the source.
+
+Each evaluation runs in a new `LState`, so that no global can carry state
 from one evaluation to the next. AIMC requires transformations to be
 stateless, and a fresh state makes that true rather than a convention. A new
 state with the compiled prototype costs tens of microseconds, small against
@@ -1800,9 +1809,88 @@ The single-replica case is the same code with one member.
 
 ### Memory
 
-DataLink's memory depends on the number of mappings and does not grow with
-time. With 1,000 mappings from MQTT to AAS Properties and 1,000 updates per
-second, we measured over [eight hours](../benchmarks/reliability/results/memory/README.md):
+When `events.resync` reads unchanged mappings again, the runners keep
+their original plans while the reconfiguration loop holds the latest plans.
+Keeping compiled Lua in both sets used memory proportional to the number
+of mappings. Further resyncs replace the latest set.
+
+#### Lua memory with 1,000 mappings
+
+[Issue #90](https://github.com/eclipse-basyx/basyx-datalink/issues/90)
+estimated a saving of about 70 MB after resync. The [eight-hour
+runs](../benchmarks/reliability/results/memory/README.md) estimated live
+heap from half the next GC target and compared different workloads.
+
+We ran the same workload on Linux arm64 at `7415e46` and at that revision
+with the compiler change from `35f0614`. Both builds predate the output
+dependency analysis in #107. The table gives medians of three runs per build in MiB
+([samples in bytes](../benchmarks/reliability/results/memory/lua-prototypes.csv)).
+The live heap covers the main process. The container includes its Lua worker.
+
+| Sample | Live heap before | After | Container before | After |
+|---|---:|---:|---:|---:|
+| Before resync (12 s) | 52.9 | 19.9 | 220.6 | 190.2 |
+| After one resync (28 s) | 94.7 | 28.7 | 241.7 | 205.6 |
+| After two resyncs (45 s) | 94.6 | 28.6 | 289.9 | 243.8 |
+| Container peak over the run | — | — | 312.8 | 244.3 |
+
+After two resyncs the main process retained 66.0 MiB less live heap.
+Container memory fell by 46.1 MiB at that point. It varied more between
+runs because Go can keep unused pages. All 1,000 final values were correct
+in each run. These short runs used one shared script and forced collections,
+so they say little about long-term peaks or worker caches with many
+different scripts.
+
+To reproduce the measurement, use the same fixture for both builds.
+
+1. Build `7415e46` twice, once unchanged and once with
+   `internal/luasandbox/luasandbox.go` from `35f0614`. Use Go 1.27.4 and
+   the Dockerfile's build flags. In both test builds enable
+   `collectors.WithGoCollectorRuntimeMetrics(collectors.MetricsGC)` in
+   `collectors.NewGoCollector` and add a local metrics handler that calls
+   `runtime.GC()` on request. The release image has neither change.
+2. Use the [MQTT fixture](../benchmarks/reliability/README.md#memory-over-hours)
+   with BaSyx Go 1.1.7, PostgreSQL 18 and Mosquitto 2.0.21. Run
+   `model.setup(["mqtt"], 1000)` and give every mapping the same
+   transformation from `soak.py` (`lua("start")`). Keep the mappings
+   unchanged and the broker and repository online.
+3. On a dedicated VM with 1 CPU and 2 GiB RAM, start a fresh 1 GiB DataLink
+   container for each run, in order A, B, B, A, A, B (A is before). Use
+   `benchmarks/datalink.yaml` with metrics enabled, `GODEBUG=disablethp=1`,
+   `GOMAXPROCS=1`, `lua.workers=1`, `aas.writes.maxPerSecond=10000`
+   and `events.resync=15s`.
+4. One second after readiness, publish 200 messages/s for 45 seconds
+   round-robin across the topics, QoS 1, each a 256-byte JSON object with
+   a changing string in `value`. At seconds 12, 28 and 45, read cgroup v2
+   `memory.current`, trigger GC, then read `go_gc_heap_live_bytes` from
+   `/metrics`. Read `memory.peak` before stopping the container. Verify
+   three successful AIMC reads, 1,000 running plans at each sample and
+   1,000 correct final values.
+
+We also [measured the Go heap offline](../benchmarks/reliability/results/memory/lua-script-heap.csv)
+after #107, comparing `2eed613` with that revision plus the change to
+`luasandbox.Compile`. For 1,000 scripts configured to run in workers,
+the median heap increase fell from 70.79 to 2.64 MiB for verified blocks
+and from 70.33 to 2.01 MiB for the all-input fallback. This measures one
+set of loaded scripts. There was no execution, worker process, resync or
+container in this comparison.
+
+Each sample used a fresh Go 1.27.4 test process on macOS arm64 with
+`GOMAXPROCS=2`. We used `studioFlow` from `internal/runtime/outputs_test.go`.
+For the fallback we replaced `sources["Current"]` with
+`sources["Cur" .. "rent"]`. We checked for five verified results or a nil
+dependency map respectively. After ten warm-up compilations we ran GC
+and read `runtime.MemStats.HeapAlloc`. We compiled 1,000 separate
+`strings.Clone` copies with one shared worker pool, ran GC and read
+`HeapAlloc` again, calling `runtime.KeepAlive` on the script slice after
+the second read. Each figure is the median difference across three runs.
+
+#### Sizing
+
+The earlier eight-hour runs measured container memory at 1,000 MQTT
+updates per second across 1,000 mappings to AAS Properties. The Lua run
+included outages and mapping changes and predates the change above.
+Keep the same headroom until a comparable long run measures peaks.
 
 | | Container, median | Highest | Suggested limit |
 |---|---|---|---|

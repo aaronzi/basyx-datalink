@@ -90,9 +90,11 @@ The confirmed writes are no measure of throughput, since both stacks shared
 the machine. In the run with faults, 6 of the test's own mapping changes
 failed because the repository was offline.
 
-The heap is larger with transformations because DataLink keeps each one
-compiled, about 35 kB for a one-line script, and those of the mappings before
-the last re-read as well. This does not grow with time.
+The version tested kept compiled transformations in the main process,
+about 35 kB per one-line script, for both running and rediscovered plans.
+The [later comparison](../../../../docs/design.md#lua-memory-with-1000-mappings)
+measured the effect of dropping those prototypes before DataLink began
+tracking input dependencies for each output.
 
 ## Not covered
 

@@ -5,6 +5,7 @@
 package plan_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -337,6 +338,9 @@ func TestFindings(t *testing.T) {
 		{"empty transformation", 1, func(env map[string]any) {
 			delete(dig(mapping(env, 1), "value", "Transformation").(map[string]any), "value")
 		}, "Transformation has no value"},
+		{"invalid Lua", 1, func(env map[string]any) {
+			set(mapping(env, 1), "Transformation", base64.StdEncoding.EncodeToString([]byte("function (")))
+		}, "transformation: lua syntax"},
 		{"absolute href to another host", 1, func(env map[string]any) {
 			set(forms(env, "InterfaceHTTP", "voltage_l1"), "href", "http://10.20.5.5:8080/x")
 		}, "leaves the endpoint's base"},

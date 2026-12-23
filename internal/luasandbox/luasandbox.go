@@ -52,16 +52,17 @@ var removed = []string{
 	"collectgarbage", "print", "_printregs", "getfenv", "setfenv", "newproxy",
 }
 
-// Script is a compiled transformation.
+// Script keeps the execution limits and dependencies in both modes.
 type Script struct {
-	// Inputs maps a result to the sources proven to cover its dependencies.
+	// Inputs maps each assigned result to its sources. A nil map means
+	// the script could not be verified and every result needs all sources.
 	Inputs map[string][]string
 	source string
 	proto  *lua.FunctionProto
 	limits Limits
 }
 
-// Compile parses and compiles the Lua source once.
+// Compile checks the transformation when the mapping is read.
 func Compile(source string, limits Limits) (*Script, error) {
 	if len(source) > maxSource {
 		return nil, fmt.Errorf("lua: the transformation is longer than %d bytes", maxSource)
@@ -74,7 +75,13 @@ func Compile(source string, limits Limits) (*Script, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lua: %w", err)
 	}
-	return &Script{Inputs: dependencies(chunk), source: source, proto: proto, limits: limits}, nil
+	s := &Script{Inputs: dependencies(chunk), limits: limits}
+	if limits.Workers != nil {
+		s.source = source
+	} else {
+		s.proto = proto
+	}
+	return s, nil
 }
 
 // Run calls aimc_main with the sources, keyed by SourceId, in a fresh state
