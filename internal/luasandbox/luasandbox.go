@@ -52,14 +52,14 @@ var removed = []string{
 	"collectgarbage", "print", "_printregs", "getfenv", "setfenv", "newproxy",
 }
 
-// Script is a compiled transformation.
+// Script holds the source for workers or the prototype for local execution.
 type Script struct {
 	source string
 	proto  *lua.FunctionProto
 	limits Limits
 }
 
-// Compile parses and compiles the Lua source once.
+// Compile checks the transformation when the mapping is read.
 func Compile(source string, limits Limits) (*Script, error) {
 	if len(source) > maxSource {
 		return nil, fmt.Errorf("lua: the transformation is longer than %d bytes", maxSource)
@@ -72,7 +72,10 @@ func Compile(source string, limits Limits) (*Script, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lua: %w", err)
 	}
-	return &Script{source: source, proto: proto, limits: limits}, nil
+	if limits.Workers != nil {
+		return &Script{source: source, limits: limits}, nil
+	}
+	return &Script{proto: proto, limits: limits}, nil
 }
 
 // Run calls aimc_main with the sources, keyed by SourceId, in a fresh state

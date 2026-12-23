@@ -35,6 +35,27 @@ func eval(t *testing.T, source string, l Limits, sources map[string]any) (map[st
 	return s.Run(t.Context(), sources)
 }
 
+func TestCompileForExecution(t *testing.T) {
+	for _, w := range []*Workers{workers, nil} {
+		l := limits
+		l.Workers = w
+		// The parser accepts break outside a loop, but the compiler rejects it.
+		if _, err := Compile("break", l); err == nil {
+			t.Error("accepted break outside a loop")
+		}
+		s, err := Compile(echo, l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w != nil && s.proto != nil {
+			t.Error("kept a prototype that only the worker needs")
+		}
+		if r, err := s.Run(t.Context(), map[string]any{"x": 1.0}); err != nil || r["x"] != 1.0 {
+			t.Errorf("workers=%t: got %v, %v", w != nil, r, err)
+		}
+	}
+}
+
 // TestValuesReachWorkers: devices also deliver NaN, infinities and bytes
 // that are not UTF-8.
 func TestValuesReachWorkers(t *testing.T) {
