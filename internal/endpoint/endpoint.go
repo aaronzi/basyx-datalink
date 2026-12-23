@@ -313,16 +313,35 @@ func basicScheme(d *aid.Property) string {
 	return slices.Min(names)
 }
 
+// Metadata belongs to one observation, including a rejected reading.
+// The native fields are absent when the protocol supplies no quality.
+type Metadata struct {
+	ReceivedAt time.Time `json:"receivedAt,omitzero"`
+	*OPCUAMetadata
+}
+
+// Deliver passes a decoded value and its metadata together to a runner.
+type Deliver func(value any, meta Metadata, err error)
+
+func (deliver Deliver) plain(value any, err error) {
+	deliver(value, Metadata{ReceivedAt: time.Now().UTC()}, err)
+}
+
 // Subscribe subscribes a pushed source. deliver is called with each value
 // or decoding error, from any goroutine. The returned function ends the
 // subscription.
 func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
+	return p.SubscribeSamples(ctx, src, func(v any, _ Metadata, err error) { deliver(v, err) })
+}
+
+// SubscribeSamples includes acquisition metadata for running plans.
+func (p *Pool) SubscribeSamples(ctx context.Context, src plan.Source, deliver Deliver) (func(), error) {
 	d := src.Device
 	if d.CAN != nil {
-		return p.subscribeCAN(ctx, d, deliver)
+		return p.subscribeCAN(ctx, d, deliver.plain)
 	}
 	if d.BACnet != nil {
-		return p.subscribeBACnet(ctx, d, deliver)
+		return p.subscribeBACnet(ctx, d, deliver.plain)
 	}
 	if d.OPCUA != nil {
 		return p.subscribeOPCUA(ctx, d, src.Sampling, deliver)
@@ -367,7 +386,7 @@ func (p *Pool) Subscribe(ctx context.Context, src plan.Source, deliver func(any,
 	first, refused := b.add(h)
 	p.mu.Unlock()
 	if refused != nil {
-		h.deliver(nil, refused)
+		h.deliver.plain(nil, refused)
 	}
 	for _, topic := range first {
 		b.subscribe(ctx, b.cm, topic, d.QoS)
@@ -402,7 +421,7 @@ type handler struct {
 	sparkplug sparkplugState
 	topics    []string
 	device    *aid.Property
-	deliver   func(any, error)
+	deliver   Deliver
 }
 
 // broker is one MQTT connection, shared by every plan that uses the broker
@@ -602,6 +621,7 @@ func (b *broker) resubscribe(cm *autopaho.ConnectionManager) {
 }
 
 func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
+	meta := Metadata{ReceivedAt: time.Now().UTC()}
 	b.mu.Lock()
 	var handlers []*handler
 	// Shared topics may already deliver while the other SUBACKs are
@@ -622,7 +642,7 @@ collect:
 	b.mu.Unlock()
 	for _, h := range handlers {
 		if h.device.SparkplugMetric != "" {
-			h.sparkplug.receive(h, pr.Packet.Topic, pr.Packet.Payload)
+			h.sparkplug.receive(h, pr.Packet.Topic, pr.Packet.Payload, meta)
 			continue
 		}
 		contentType := h.device.ContentType
@@ -630,10 +650,11 @@ collect:
 			contentType = pr.Packet.Properties.ContentType
 		}
 		if len(pr.Packet.Payload) > maxPayload {
-			h.deliver(nil, fmt.Errorf("MQTT message larger than %d bytes", maxPayload))
+			h.deliver(nil, meta, fmt.Errorf("MQTT message larger than %d bytes", maxPayload))
 			continue
 		}
-		h.deliver(Decode(contentType, h.device.Type, h.device.Keys, pr.Packet.Payload))
+		v, err := Decode(contentType, h.device.Type, h.device.Keys, pr.Packet.Payload)
+		h.deliver(v, meta, err)
 	}
 	return true, nil
 }
@@ -659,7 +680,7 @@ func (b *broker) fail(topic string, err error) {
 		if h.device.SparkplugMetric != "" {
 			h.sparkplug.disconnect()
 		}
-		h.deliver(nil, err)
+		h.deliver.plain(nil, err)
 	}
 }
 

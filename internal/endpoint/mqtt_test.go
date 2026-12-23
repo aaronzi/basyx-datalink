@@ -42,7 +42,14 @@ func TestSubscribeMQTT(t *testing.T) {
 	ctx := context.Background()
 
 	power := make(chan delivery, 16)
-	stopPower, err := pool.Subscribe(ctx, source("pm200/power"), func(v any, err error) { power <- delivery{v, err} })
+	powerSource := source("pm200/power")
+	powerSource.Device.ContentType = "text/plain"
+	stopPower, err := pool.SubscribeSamples(ctx, powerSource, func(v any, meta Metadata, err error) {
+		if err == nil && (meta.ReceivedAt.IsZero() || meta.OPCUAMetadata != nil) {
+			t.Errorf("plain MQTT: %+v", meta)
+		}
+		power <- delivery{v, err}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

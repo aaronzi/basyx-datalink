@@ -46,6 +46,61 @@ func opcuaSource(host, node, typ string) plan.Source {
 		OPCUA: &aid.OPCUA{Endpoint: endpoint, Host: host, NodeID: node}}}
 }
 
+func timedValue(v float64) *ua.DataValue {
+	source := time.Date(2026, 12, 11, 9, 0, 0, 123456700, time.FixedZone("CET", 3600))
+	dv := &ua.DataValue{Value: ua.MustVariant(v), Status: ua.StatusGoodClamped,
+		SourceTimestamp: source, ServerTimestamp: source.Add(time.Minute)}
+	dv.UpdateMask()
+	return dv
+}
+
+func checkTimedValue(t *testing.T, meta Metadata, dv *ua.DataValue) {
+	t.Helper()
+	if meta.ReceivedAt.IsZero() || meta.OPCUAMetadata == nil ||
+		meta.SourceTimestamp != dv.SourceTimestamp.UTC() || meta.ServerTimestamp != dv.ServerTimestamp.UTC() ||
+		meta.StatusCode != uint32(dv.Status) || meta.Severity != "Good" {
+		t.Errorf("received %v, native metadata %+v, want %+v", meta.ReceivedAt, meta.OPCUAMetadata, dv)
+	}
+}
+
+// The simulator sends its stored timestamps regardless of the request.
+func TestValueRequest(t *testing.T) {
+	nodes := []*ua.NodeID{ua.NewStringNodeID(2, "X"), ua.NewStringNodeID(2, "Y")}
+	for n := 1; n <= len(nodes); n++ {
+		req := valueRequest(nodes[:n]...)
+		if req.TimestampsToReturn != ua.TimestampsToReturnBoth || len(req.NodesToRead) != n {
+			t.Fatal(req)
+		}
+		for i, item := range req.NodesToRead {
+			if item.NodeID != nodes[i] || item.AttributeID != ua.AttributeIDValue {
+				t.Fatal(item)
+			}
+		}
+	}
+}
+
+func TestPollUnsupportedOPCUAValue(t *testing.T) {
+	sim, host := opcuaServer(t)
+	dv := timedValue(0)
+	dv.Value = ua.MustVariant(ua.NewExtensionObject(nil))
+	sim.Set("X", dv)
+	pool := localPool()
+	defer pool.Close()
+	got := make(chan Metadata, 1)
+	defer pool.Poll(withInterval(opcuaSource(host, "ns=2;s=X", "number")), func(v any, meta Metadata, err error) {
+		if v != nil || err == nil {
+			t.Errorf("accepted unsupported value %v", v)
+		}
+		got <- meta
+	})()
+	select {
+	case meta := <-got:
+		checkTimedValue(t, meta, dv)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no poll result")
+	}
+}
+
 func TestReadOPCUA(t *testing.T) {
 	s, host := opcuaServer(t)
 	s.Set("Float", float32(7.959168))
@@ -301,7 +356,8 @@ func TestOPCUAReconnects(t *testing.T) {
 	s, server := opcuaServer(t)
 	s.Set("Device.Temperature", 41.5)
 	restarted, restartedAt := opcuaServer(t) // before the pool, which closes first
-	restarted.Set("Device.Temperature", 44.5)
+	dv := timedValue(44.5)
+	restarted.Set("Device.Temperature", dv)
 	device, host := newProxy(t, server)
 	pool := localPool()
 	pool.OPCUAQueueSize = 4
@@ -309,7 +365,10 @@ func TestOPCUAReconnects(t *testing.T) {
 	got := make(chan any, 100)
 	src := opcuaSource(host, "ns=2;s=Device.Temperature", "number")
 	src.Sampling = 200 * time.Millisecond
-	stop, err := pool.Subscribe(context.Background(), src, func(v any, err error) {
+	stop, err := pool.SubscribeSamples(context.Background(), src, func(v any, meta Metadata, err error) {
+		if v == 44.5 {
+			checkTimedValue(t, meta, dv)
+		}
 		if err != nil {
 			v = err
 		}
@@ -406,11 +465,15 @@ func TestOPCUARefresh(t *testing.T) {
 	defer func(d time.Duration) { opcuaWatch = d }(opcuaWatch)
 	opcuaWatch = time.Hour // so that only the reconnect refreshes
 	s, host := opcuaServer(t)
-	s.Set("X", 1.0)
+	dv := timedValue(1.0)
+	s.Set("X", dv)
 	pool := localPool()
 	t.Cleanup(pool.Close)
 	got := make(chan any, 10)
-	stop, err := pool.Subscribe(context.Background(), opcuaSource(host, "ns=2;s=X", "number"), func(v any, err error) {
+	stop, err := pool.SubscribeSamples(context.Background(), opcuaSource(host, "ns=2;s=X", "number"), func(v any, meta Metadata, err error) {
+		if err == nil {
+			checkTimedValue(t, meta, dv)
+		}
 		if err != nil {
 			v = err
 		}

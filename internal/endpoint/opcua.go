@@ -304,7 +304,7 @@ func (s *opcuaSession) lost(err error) {
 	}
 	s.hmu.Unlock()
 	for _, h := range all {
-		h.deliver(nil, err)
+		h.deliver.plain(nil, err)
 	}
 }
 
@@ -323,19 +323,20 @@ func (s *opcuaSession) refresh() {
 	if c == nil || len(keys) == 0 {
 		return
 	}
-	req := &ua.ReadRequest{TimestampsToReturn: ua.TimestampsToReturnNeither}
-	for _, key := range keys {
-		req.NodesToRead = append(req.NodesToRead, &ua.ReadValueID{NodeID: ua.MustParseNodeID(key), AttributeID: ua.AttributeIDValue})
+	nodes := make([]*ua.NodeID, len(keys))
+	for i, key := range keys {
+		nodes[i] = ua.MustParseNodeID(key)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opcuaTimeout)
 	defer cancel()
-	resp, err := c.Read(ctx, req)
-	if err != nil || len(resp.Results) != len(keys) {
+	results, err := readValues(ctx, c, nodes...)
+	if err != nil {
 		s.stale.Store(true) // the watchdog tries again
 		return
 	}
+	received := time.Now().UTC()
 	for i, key := range keys {
-		s.deliver(key, resp.Results[i])
+		s.deliver(key, results[i], received)
 	}
 }
 
@@ -459,10 +460,7 @@ func (p *Pool) readNode(ctx context.Context, d *aid.Property) (*ua.DataValue, er
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.Read(ctx, &ua.ReadRequest{
-		NodesToRead:        []*ua.ReadValueID{{NodeID: nodeID, AttributeID: ua.AttributeIDValue}},
-		TimestampsToReturn: ua.TimestampsToReturnNeither,
-	})
+	results, err := readValues(ctx, c, nodeID)
 	if err != nil {
 		err = fmt.Errorf("%s: %w", d.Href, err)
 		if !unreachable(err) {
@@ -470,11 +468,31 @@ func (p *Pool) readNode(ctx context.Context, d *aid.Property) (*ua.DataValue, er
 		}
 		return nil, err
 	}
-	if len(resp.Results) != 1 {
-		return nil, answer{fmt.Errorf("%s: %d results for one node", d.Href, len(resp.Results))}
-	}
 	// A bad status of the node is an answer too, which decode reports.
-	return resp.Results[0], nil
+	return results[0], nil
+}
+
+func valueRequest(nodes ...*ua.NodeID) *ua.ReadRequest {
+	items := make([]*ua.ReadValueID, len(nodes))
+	for i, node := range nodes {
+		items[i] = &ua.ReadValueID{NodeID: node, AttributeID: ua.AttributeIDValue, DataEncoding: &ua.QualifiedName{}}
+	}
+	return &ua.ReadRequest{NodesToRead: items, TimestampsToReturn: ua.TimestampsToReturnBoth}
+}
+
+// Client.Read replaces the server's status for undecodable extension
+// objects. Keep the original status and let opcuaValue reject the value.
+func readValues(ctx context.Context, c *opcua.Client, nodes ...*ua.NodeID) ([]*ua.DataValue, error) {
+	var results []*ua.DataValue
+	err := c.Send(ctx, valueRequest(nodes...), func(response ua.Response) error {
+		resp, ok := response.(*ua.ReadResponse)
+		if !ok || resp == nil || len(resp.Results) != len(nodes) {
+			return ua.StatusBadUnknownResponse
+		}
+		results = resp.Results
+		return nil
+	})
+	return results, err
 }
 
 // unreachable tells whether a failed request means that the server could
@@ -503,7 +521,7 @@ func (s *opcuaSession) monitorRequest(node *ua.NodeID, sampling time.Duration) m
 
 // subscribeOPCUA monitors the node, which the server samples every
 // sampling (the plan's polling interval) and sends when it changed.
-func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling time.Duration, deliver func(any, error)) (func(), error) {
+func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling time.Duration, deliver Deliver) (func(), error) {
 	s, err := p.opcuaSession(d.OPCUA)
 	if err != nil {
 		return nil, err
@@ -562,10 +580,10 @@ func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling tim
 				err = a.error
 			}
 			if err != nil {
-				deliver(nil, err)
+				deliver.plain(nil, err)
 				return
 			}
-			deliver(opcuaValue(d, dv))
+			h.opcua(dv, time.Now().UTC())
 		}()
 	}
 	return func() {
@@ -659,17 +677,51 @@ func (s *opcuaSession) receive(_ *monitor.Subscription, msg *monitor.DataChangeM
 	if msg.Error != nil || msg.NodeID == nil {
 		return // a notification for no item DataLink knows
 	}
-	s.deliver(msg.NodeID.String(), msg.DataValue)
+	s.deliver(msg.NodeID.String(), msg.DataValue, time.Now().UTC())
 }
 
 // deliver gives a node's value to the plans that subscribe to it.
-func (s *opcuaSession) deliver(key string, dv *ua.DataValue) {
+func (s *opcuaSession) deliver(key string, dv *ua.DataValue, received time.Time) {
 	s.hmu.Lock()
 	hs := slices.Clone(s.handlers[key])
 	s.hmu.Unlock()
 	for _, h := range hs {
-		h.deliver(opcuaValue(h.device, dv))
+		h.opcua(dv, received)
 	}
+}
+
+// OPCUAMetadata preserves the full code, even when its severity is Good.
+type OPCUAMetadata struct {
+	SourceTimestamp time.Time `json:"sourceTimestamp,omitzero"`
+	ServerTimestamp time.Time `json:"serverTimestamp,omitzero"`
+	StatusCode      uint32    `json:"statusCode"`
+	Severity        string    `json:"severity"`
+}
+
+func opcuaMetadata(dv *ua.DataValue) *OPCUAMetadata {
+	if dv == nil {
+		return nil
+	}
+	return &OPCUAMetadata{
+		SourceTimestamp: dv.SourceTimestamp.UTC(), ServerTimestamp: dv.ServerTimestamp.UTC(),
+		StatusCode: uint32(dv.Status), Severity: severity(dv.Status),
+	}
+}
+
+func severity(code ua.StatusCode) string {
+	switch uint32(code) >> 30 {
+	case 0:
+		return "Good"
+	case 1:
+		return "Uncertain"
+	default:
+		return "Bad"
+	}
+}
+
+func (h *handler) opcua(dv *ua.DataValue, received time.Time) {
+	v, err := opcuaValue(h.device, dv)
+	h.deliver(v, Metadata{ReceivedAt: received, OPCUAMetadata: opcuaMetadata(dv)}, err)
 }
 
 // opcuaValue turns a data value into a value of the property's type.
@@ -677,8 +729,7 @@ func opcuaValue(d *aid.Property, dv *ua.DataValue) (any, error) {
 	if dv == nil {
 		return nil, fmt.Errorf("%s: no value", d.Href)
 	}
-	// Severity bits: 00 good, 01 uncertain, 10 bad.
-	if uint32(dv.Status)&0xC0000000 != 0 {
+	if severity(dv.Status) != "Good" {
 		return nil, fmt.Errorf("%s: %w", d.Href, dv.Status)
 	}
 	if dv.Value == nil {

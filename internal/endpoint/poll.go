@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gopcua/opcua/ua"
+
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
@@ -29,19 +31,20 @@ type pollGroup struct {
 
 type poller struct {
 	src     plan.Source
-	deliver func(any, error)
+	deliver Deliver
 }
 
 type polled struct {
-	raw any
-	err error
+	raw  any
+	meta Metadata
+	err  error
 }
 
 // Poll reads the polled source every src.Interval and delivers its values
 // until stop is called. Sources whose request and interval are the same
 // share one read per tick. A source that joins others gets their newest
 // value at once instead of waiting for the next tick.
-func (p *Pool) Poll(src plan.Source, deliver func(any, error)) (stop func()) {
+func (p *Pool) Poll(src plan.Source, deliver Deliver) (stop func()) {
 	key := requestKey(src) + "\x00" + src.Interval.String()
 	m := &poller{src: src, deliver: deliver}
 	p.mu.Lock()
@@ -90,7 +93,10 @@ func (p *Pool) runPoll(ctx context.Context, g *pollGroup) {
 		if ctx.Err() != nil {
 			return
 		}
-		got := &polled{raw: raw, err: err}
+		got := &polled{raw: raw, err: err, meta: Metadata{ReceivedAt: time.Now().UTC()}}
+		if dv, ok := raw.(*ua.DataValue); ok {
+			got.meta.OPCUAMetadata = opcuaMetadata(dv)
+		}
 		g.deliveries.Lock()
 		p.mu.Lock()
 		g.last = got
@@ -110,8 +116,9 @@ func (p *Pool) runPoll(ctx context.Context, g *pollGroup) {
 
 func (m *poller) give(a *polled) {
 	if a.err != nil {
-		m.deliver(nil, a.err)
+		m.deliver(nil, a.meta, a.err)
 		return
 	}
-	m.deliver(decode(m.src, a.raw))
+	v, err := decode(m.src, a.raw)
+	m.deliver(v, a.meta, err)
 }

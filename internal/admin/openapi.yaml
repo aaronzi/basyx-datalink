@@ -5,7 +5,7 @@
 openapi: 3.1.0
 info:
   title: Eclipse BaSyx DataLink admin API
-  version: 0.7.0
+  version: 0.8.0
   description: >-
     DataLink's admin API: the probes, the status of the plans on this
     replica, a full discovery on request, browsing an OPC UA server or the
@@ -481,13 +481,34 @@ components:
         sourceValues:
           type: object
           additionalProperties:
-            $ref: '#/components/schemas/LastValue'
+            allOf:
+              - $ref: '#/components/schemas/LastValue'
+              - $ref: '#/components/schemas/SourceMetadata'
           description: >-
-            The last value of each source that has one, by SourceId, as
+            The last usable value of each source that has one, by SourceId, as
             DataLink decoded it. A failing source keeps its last value; the
             plan is then degraded. A value with a float that JSON can not
             carry, alone or in a list, comes as text, such as "NaN", "+Inf"
             or "[1 NaN]".
+        sourceFailures:
+          type: object
+          description: >-
+            Latest failure by SourceId until the next successful observation.
+            A source may fail before its first usable value. The failure has
+            its own times and optional status and leaves sourceValues intact.
+          additionalProperties:
+            allOf:
+              - $ref: '#/components/schemas/SourceMetadata'
+              - type: object
+                required: [at, error]
+                properties:
+                  at:
+                    type: string
+                    format: date-time
+                    description: When the failure reached the runner.
+                  error:
+                    type: string
+                    description: Why this observation failed.
         sinkValues:
           type: object
           additionalProperties:
@@ -599,6 +620,34 @@ components:
             or EtherNet/IP write, S7 write, BACnet WriteProperty or SNMP SET.
             For Sparkplug B this is a preview such as T = 5.25.
             DataLink builds the binary payload with its timestamp when sending the command.
+    SourceMetadata:
+      type: object
+      description: >-
+        Optional fields on source observations. Times are UTC RFC 3339 with
+        up to nine fractional digits. An omitted field is unknown. Plain
+        MQTT text and Modbus registers supply no native times or quality.
+      properties:
+        receivedAt:
+          type: string
+          format: date-time
+          description: When DataLink received this observation, before delivery to the runner.
+        sourceTimestamp:
+          type: string
+          format: date-time
+          description: Source time from the OPC UA DataValue.
+        serverTimestamp:
+          type: string
+          format: date-time
+          description: Server time from the OPC UA DataValue.
+        statusCode:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Full unsigned OPC UA StatusCode, including subcodes and information bits.
+        severity:
+          type: string
+          enum: [Good, Uncertain, Bad]
+          description: Severity of the native OPC UA status. Only Good readings can supply a value.
     LastValue:
       type: object
       required: [value, at]
@@ -608,7 +657,7 @@ components:
         at:
           type: string
           format: date-time
-          description: When the value arrived from the source or was written.
+          description: When the value reached the runner or the sink was written.
     BrowseRequest:
       type: object
       description: Either interface or base.

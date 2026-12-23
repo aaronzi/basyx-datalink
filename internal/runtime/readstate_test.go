@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
@@ -18,7 +19,7 @@ import (
 func readOnly(t *testing.T, script string) (*Runner, func(id string, v any, err error)) {
 	p := plan.Plan{ID: "ro#0", Fingerprint: "ro", Script: compile(t, script),
 		Sources: []plan.Source{{ID: "a"}, {ID: "b"}}, Sinks: []plan.Sink{{ID: "out"}}}
-	src := &twoSources{deliver: map[string]func(any, error){}}
+	src := &twoSources{deliver: map[string]endpoint.Deliver{}}
 	r := Start(context.Background(), p, src, newSinks(), quiet)
 	t.Cleanup(r.Stop)
 	waitFor(t, "subscriptions", func() bool { src.mu.Lock(); defer src.mu.Unlock(); return len(src.deliver) == 2 })

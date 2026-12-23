@@ -29,6 +29,7 @@ import (
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/luasandbox"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
@@ -44,7 +45,7 @@ type fakeSources struct {
 	subscribeErr  error
 	subscribes    int
 	reads         int
-	deliver       func(any, error)
+	deliver       endpoint.Deliver
 	stopped       bool
 	unsubscribe   chan struct{} // if set, stopping a subscription waits for it
 	unsubscribing int           // stops waiting for unsubscribe
@@ -57,7 +58,7 @@ func (f *fakeSources) Read(context.Context, plan.Source) (any, error) {
 	return f.value, f.err
 }
 
-func (f *fakeSources) Poll(src plan.Source, deliver func(any, error)) func() {
+func (f *fakeSources) Poll(src plan.Source, deliver endpoint.Deliver) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		ticker := time.NewTicker(src.Interval)
@@ -67,7 +68,7 @@ func (f *fakeSources) Poll(src plan.Source, deliver func(any, error)) func() {
 			f.reads++
 			v, err := f.value, f.err
 			f.mu.Unlock()
-			deliver(v, err)
+			deliver(v, endpoint.Metadata{}, err)
 			select {
 			case <-ctx.Done():
 				return
@@ -78,7 +79,7 @@ func (f *fakeSources) Poll(src plan.Source, deliver func(any, error)) func() {
 	return cancel
 }
 
-func (f *fakeSources) Subscribe(_ context.Context, _ plan.Source, deliver func(any, error)) (func(), error) {
+func (f *fakeSources) SubscribeSamples(_ context.Context, _ plan.Source, deliver endpoint.Deliver) (func(), error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.subscribes++
@@ -104,7 +105,7 @@ func (f *fakeSources) push(v any) {
 	f.mu.Lock()
 	deliver := f.deliver
 	f.mu.Unlock()
-	deliver(v, nil)
+	deliver(v, endpoint.Metadata{}, nil)
 }
 
 func (f *fakeSources) subscribed() bool {
@@ -225,8 +226,16 @@ end`),
 	if sinks.get("sum") != nil {
 		t.Fatal("evaluated before every source had a value")
 	}
-	sources.push(2.0)
+	// Studio's arithmetic must still see the scalar, including for a
+	// delayed measurement with native metadata.
+	meta := endpoint.Metadata{ReceivedAt: time.Now().UTC(), OPCUAMetadata: &endpoint.OPCUAMetadata{
+		SourceTimestamp: time.Now().UTC().Add(-time.Hour), Severity: "Good",
+	}}
+	sources.deliver(2.0, meta, nil)
 	waitFor(t, "sum 3", func() bool { return sinks.get("sum") == 3.0 })
+	if v := s.Status()[0].SourceValues["pushed"]; v.Value != 2.0 || v.Metadata != meta {
+		t.Fatalf("transformation input: %+v", v)
+	}
 	sources.push(5.0)
 	waitFor(t, "sum 6", func() bool { return sinks.get("sum") == 6.0 })
 
@@ -480,8 +489,9 @@ func TestOrderedDelivery(t *testing.T) {
 		src.push(1.0)
 		time.Sleep(100 * time.Millisecond)
 		synctest.Wait()
+		admitted := time.Now()
 		for _, v := range []float64{2, 3, 4} {
-			src.push(v)
+			src.deliver(v, endpoint.Metadata{ReceivedAt: admitted.Add(-time.Duration(v) * time.Second)}, nil)
 		}
 		synctest.Wait()
 		if st := r.Status(); st.Queued != 3 || time.Since(st.Oldest) != 100*time.Millisecond || len(repo.attempts) != 1 {
@@ -499,6 +509,11 @@ func TestOrderedDelivery(t *testing.T) {
 		synctest.Wait()
 		if !slices.Equal(repo.attempts, []string{"1", "1", "2", "3"}) || r.Status().Queued != 0 {
 			t.Fatalf("after drain: %+v, attempts %v", r.Status(), repo.attempts)
+		}
+		// The rejected fourth update and the two-second retry must not
+		// change either timestamp of the last admitted reading.
+		if v := r.Status().SourceValues["x"]; v.Value != 3.0 || v.At != admitted || v.ReceivedAt != admitted.Add(-3*time.Second) {
+			t.Fatalf("drained ordered queue: %+v", v)
 		}
 		src.push(7.0)
 		src.push(8.0)
@@ -560,13 +575,17 @@ func TestOverflowInvalidatesSource(t *testing.T) {
 		r := Start(t.Context(), p, &fakeSources{}, sinks, quiet)
 		r.send(update{source: "a", value: 1.0})
 		synctest.Wait()
-		r.send(update{source: "a", err: errors.New("offline")})
+		failed := endpoint.Metadata{ReceivedAt: time.Now(), OPCUAMetadata: &endpoint.OPCUAMetadata{
+			StatusCode: 0x80000000, Severity: "Bad",
+		}}
+		r.send(update{source: "a", meta: failed, err: errors.New("offline")})
 		close(sinks.gate)
 		synctest.Wait()
 		r.send(update{source: "b", value: 2.0})
 		synctest.Wait()
 		r.Stop()
-		if st := r.Status(); st.State != "degraded" || st.Source != "a" || !slices.Equal(sinks.history, []any{1.0, 2.0}) {
+		if st := r.Status(); st.SourceFailures["a"].Metadata != failed || st.SourceValues["a"].OPCUAMetadata != nil ||
+			st.State != "degraded" || st.Source != "a" || !slices.Equal(sinks.history, []any{1.0, 2.0}) {
 			t.Fatalf("%+v, writes %v", st, sinks.history)
 		}
 	})
@@ -581,11 +600,17 @@ func TestReplacedBeforeEvaluation(t *testing.T) {
 		r := Start(t.Context(), p, sources, sinks, quiet)
 		synctest.Wait()
 		// One lock holds the runner until all three deliveries are in.
-		r.send(update{source: "x", value: 1.0}, update{source: "x", value: 2.0}, update{source: "x", value: 3.0})
+		latest := endpoint.Metadata{ReceivedAt: time.Now().Add(-time.Minute), OPCUAMetadata: &endpoint.OPCUAMetadata{
+			SourceTimestamp: time.Now().Add(-time.Hour), Severity: "Good",
+		}}
+		r.send(update{source: "x", value: 1.0}, update{source: "x", value: 2.0}, update{source: "x", value: 3.0, meta: latest})
 		synctest.Wait()
 		r.wake <- struct{}{} // another delivery woke the runner before it took the batch
 		synctest.Wait()
 		r.Stop()
+		if v := r.Status().SourceValues["x"]; v.Value != 3.0 || v.Metadata != latest || !v.At.After(latest.ReceivedAt) {
+			t.Fatalf("coalesced: %+v", v)
+		}
 		if got := telemetrytest.Value(t, "datalink.source.replaced") - before; got != 2 || !slices.Equal(sinks.history, []any{3.0}) {
 			t.Fatalf("replacements %v, evaluations %v", got, sinks.history)
 		}
@@ -681,7 +706,7 @@ func TestStatus(t *testing.T) {
 	if !s.Status()[0].Since.After(since) {
 		t.Error("the state's time did not change")
 	}
-	sources.deliver(nil, errors.New("device gone"))
+	sources.deliver(nil, endpoint.Metadata{}, errors.New("device gone"))
 	waitFor(t, "degraded", func() bool {
 		st := s.Status()[0]
 		return st.State == "degraded" && st.Source == "x" && st.Error == "device gone"
@@ -815,7 +840,7 @@ func TestTelemetry(t *testing.T) {
 	sources.mu.Lock()
 	deliver := sources.deliver
 	sources.mu.Unlock()
-	deliver(nil, errors.New("unreachable"))
+	deliver(nil, endpoint.Metadata{}, errors.New("unreachable"))
 	waitFor(t, "a failed read", func() bool { return value("datalink.reads", device, failed) == readsFailed+1 })
 	if n := value("datalink.reads", device, ok); n != readsOK+4 {
 		t.Errorf("%v reads, want %v", n, readsOK+4)
@@ -866,14 +891,14 @@ func TestTelemetry(t *testing.T) {
 // twoSources delivers the values of two subscribed sources apart.
 type twoSources struct {
 	mu      sync.Mutex
-	deliver map[string]func(any, error)
+	deliver map[string]endpoint.Deliver
 }
 
-func (f *twoSources) Poll(plan.Source, func(any, error)) func() { return func() {} }
+func (f *twoSources) Poll(plan.Source, endpoint.Deliver) func() { return func() {} }
 
 func (f *twoSources) Read(context.Context, plan.Source) (any, error) { return nil, nil }
 
-func (f *twoSources) Subscribe(_ context.Context, src plan.Source, deliver func(any, error)) (func(), error) {
+func (f *twoSources) SubscribeSamples(_ context.Context, src plan.Source, deliver endpoint.Deliver) (func(), error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deliver[src.ID] = deliver
@@ -884,7 +909,7 @@ func (f *twoSources) send(source string, v any, err error) {
 	f.mu.Lock()
 	deliver := f.deliver[source]
 	f.mu.Unlock()
-	deliver(v, err)
+	deliver(v, endpoint.Metadata{}, err)
 }
 
 // TestReadEvents: an evaluation's span has the last value or error of each
@@ -895,7 +920,7 @@ func TestReadEvents(t *testing.T) {
 	p := plan.Plan{ID: "reads#0", Fingerprint: "reads",
 		Script:  compile(t, `function aimc_main(s) return { out = (s.a or 0) + (s.b or 0) } end`),
 		Sources: []plan.Source{{ID: "a"}, {ID: "b"}}, Sinks: []plan.Sink{{ID: "out"}}}
-	sources := &twoSources{deliver: map[string]func(any, error){}}
+	sources := &twoSources{deliver: map[string]endpoint.Deliver{}}
 	s := NewSupervisor(sources, newSinks(), quiet)
 	defer s.StopAll()
 	s.Apply(context.Background(), []plan.Plan{p})
