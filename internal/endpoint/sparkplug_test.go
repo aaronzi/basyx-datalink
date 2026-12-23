@@ -254,6 +254,18 @@ func TestSparkplugRefusedSubscription(t *testing.T) {
 	}
 }
 
+func TestSparkplugReceipt(t *testing.T) {
+	meta := Metadata{ReceivedAt: time.Unix(100, 0).UTC()}
+	raw, _ := hex.DecodeString(named)
+	var got Metadata
+	h := &handler{device: &aid.Property{SparkplugMetric: "T", Type: "number"},
+		deliver: func(_ any, m Metadata, _ error) { got = m }}
+	h.sparkplug.receive(h, "spBv1.0/g/DDATA/e/d", raw, meta)
+	if got != meta {
+		t.Fatalf("receipt %+v, want %+v", got, meta)
+	}
+}
+
 func TestSparkplugInitialNodeBirth(t *testing.T) {
 	var s sparkplugState
 	if v, err := s.read("NBIRTH", "T", nil); v != nil || err != nil {

@@ -37,8 +37,8 @@ import (
 // Sources reads the sources of plans (the endpoint pool).
 type Sources interface {
 	// Poll reads the source every src.Interval until stop is called.
-	Poll(src plan.Source, deliver func(any, error)) (stop func())
-	Subscribe(ctx context.Context, src plan.Source, deliver func(any, error)) (func(), error)
+	Poll(src plan.Source, deliver endpoint.Deliver) (stop func())
+	SubscribeSamples(ctx context.Context, src plan.Source, deliver endpoint.Deliver) (func(), error)
 	// Read reads a source once: the AAS sources of plans that write to
 	// devices, on events.
 	Read(ctx context.Context, src plan.Source) (any, error)
@@ -111,6 +111,7 @@ var (
 type update struct {
 	source string
 	value  any
+	meta   endpoint.Metadata
 	err    error
 	at     time.Time
 	cause  string // the event that caused the read of an AAS source
@@ -120,7 +121,7 @@ type queuedUpdate struct {
 	update
 	// An overflow must not leave a failed or empty source fresh. Invalidate
 	// after the admitted tail and before any later evaluation.
-	invalidate map[string]error
+	invalidate map[string]update
 }
 
 // Runner runs one plan.
@@ -170,16 +171,26 @@ type Status struct {
 	Sinks    int      `json:"sinks"`
 	// The last value of each source, by SourceId, and the last value
 	// written to each sink, by SinkId.
-	SourceValues map[string]Value `json:"sourceValues,omitempty"`
-	SinkValues   map[string]Value `json:"sinkValues,omitempty"`
+	SourceValues   map[string]Value         `json:"sourceValues,omitempty"`
+	SourceFailures map[string]SourceFailure `json:"sourceFailures,omitempty"`
+	SinkValues     map[string]Value         `json:"sinkValues,omitempty"`
 	// DeviceSinks is the state of each device sink, by SinkId.
 	DeviceSinks map[string]writer.DeviceStatus `json:"deviceSinks,omitempty"`
 }
 
 // Value is a value and when it arrived or was written.
 type Value struct {
+	endpoint.Metadata
 	Value any       `json:"value"`
 	At    time.Time `json:"at"`
+}
+
+// SourceFailure describes the latest failed observation until recovery.
+// Its timestamps never replace those of the last usable value.
+type SourceFailure struct {
+	endpoint.Metadata
+	At    time.Time `json:"at"`
+	Error string    `json:"error"`
 }
 
 // Status gives the runner's state.
@@ -190,6 +201,7 @@ func (r *Runner) Status() Status {
 		st.Queued, st.Oldest = len(r.queue), r.queue[0].at
 	}
 	st.SourceValues = maps.Clone(st.SourceValues)
+	st.SourceFailures = maps.Clone(st.SourceFailures)
 	r.mu.Unlock()
 	// Outside the lock, which the sources need to deliver. JSON has no NaN
 	// or infinity, which a device can send as a float without a type in the
@@ -370,9 +382,9 @@ func (r *Runner) send(us ...update) {
 				if u.err != nil || u.value == nil {
 					tail := &r.queue[len(r.queue)-1]
 					if tail.invalidate == nil {
-						tail.invalidate = map[string]error{}
+						tail.invalidate = map[string]update{}
 					}
-					tail.invalidate[u.source] = u.err
+					tail.invalidate[u.source] = u
 				}
 			} else {
 				r.queue = append(r.queue, queuedUpdate{update: u})
@@ -510,7 +522,7 @@ func (r *Runner) run(ctx context.Context) {
 				}
 				seen[u.source] = true
 			}
-			apply(u, values, stale, r.status.SourceValues)
+			apply(u, values, stale, &r.status)
 			reads[u.source] = u
 		}
 		clear(r.latest)
@@ -645,8 +657,8 @@ func (r *Runner) run(ctx context.Context) {
 		if r.plan.QueueCapacity > 0 {
 			r.mu.Lock()
 			invalid := r.queue[0].invalidate
-			for source, err := range invalid {
-				apply(update{source: source, err: err}, values, stale, r.status.SourceValues)
+			for _, u := range invalid {
+				apply(u, values, stale, &r.status)
 			}
 			r.queue[0] = queuedUpdate{}
 			if len(r.queue) == 1 {
@@ -707,20 +719,25 @@ func degraded(stale map[string]error, setState func(string, ...any)) bool {
 // apply folds the update into the values, the stale sources and the
 // status's last values. A failing source keeps its last value, which the
 // degraded state marks stale.
-func apply(u update, values map[string]any, stale map[string]error, last map[string]Value) {
-	switch {
-	case u.err != nil:
+func apply(u update, values map[string]any, stale map[string]error, status *Status) {
+	if u.err != nil {
 		stale[u.source] = u.err
-	case u.value == nil:
-		// A Property without a value: the source has none yet.
-		delete(stale, u.source)
-		delete(values, u.source)
-		delete(last, u.source)
-	default:
-		delete(stale, u.source)
-		values[u.source] = u.value
-		last[u.source] = Value{u.value, u.at}
+		if status.SourceFailures == nil {
+			status.SourceFailures = map[string]SourceFailure{}
+		}
+		status.SourceFailures[u.source] = SourceFailure{Metadata: u.meta, At: u.at.UTC(), Error: short(u.err)}
+		return
 	}
+	delete(status.SourceFailures, u.source)
+	delete(stale, u.source)
+	if u.value == nil {
+		// A Property without a value: the source has none yet.
+		delete(values, u.source)
+		delete(status.SourceValues, u.source)
+		return
+	}
+	values[u.source] = u.value
+	status.SourceValues[u.source] = Value{Value: u.value, At: u.at, Metadata: u.meta}
 }
 
 // subscribe subscribes the source until the context ends, and tries again
@@ -728,8 +745,8 @@ func apply(u update, values map[string]any, stale map[string]error, last map[str
 func (r *Runner) subscribe(ctx context.Context, src plan.Source) {
 	delay := subscribeRetry
 	for {
-		stop, err := r.sources.Subscribe(ctx, src, func(v any, err error) {
-			r.send(update{source: src.ID, value: v, err: err})
+		stop, err := r.sources.SubscribeSamples(ctx, src, func(v any, meta endpoint.Metadata, err error) {
+			r.send(update{source: src.ID, value: v, meta: meta, err: err})
 		})
 		if err == nil {
 			<-ctx.Done()
@@ -747,8 +764,8 @@ func (r *Runner) subscribe(ctx context.Context, src plan.Source) {
 }
 
 func (r *Runner) poll(ctx context.Context, src plan.Source) {
-	stop := r.sources.Poll(src, func(v any, err error) {
-		r.send(update{source: src.ID, value: v, err: err})
+	stop := r.sources.Poll(src, func(v any, meta endpoint.Metadata, err error) {
+		r.send(update{source: src.ID, value: v, meta: meta, err: err})
 	})
 	<-ctx.Done()
 	stop()
@@ -895,7 +912,7 @@ func (s *Supervisor) Status() []Status {
 				if st.SinkValues == nil {
 					st.SinkValues = map[string]Value{}
 				}
-				st.SinkValues[sink.ID] = Value{v, at}
+				st.SinkValues[sink.ID] = Value{Value: v, At: at}
 			}
 		}
 		// Writes fail apart from the evaluation, in the writer.

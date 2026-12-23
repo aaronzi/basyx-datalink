@@ -43,7 +43,7 @@ func TestPollShares(t *testing.T) {
 			Href: server.URL + "/status", Type: "number", Keys: []string{key}}}
 	}
 	values := make(chan any, 16)
-	deliver := func(v any, err error) {
+	deliver := func(v any, _ Metadata, err error) {
 		if err != nil {
 			v = err
 		}
@@ -98,7 +98,7 @@ func (c *counting) Value(context.Context, string, string) (types.JsonValue, erro
 func TestPollOrder(t *testing.T) {
 	pool := NewPool(netguard.New(nil), nil, &counting{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	src := plan.Source{ID: "s", Submodel: "urn:sm", Path: "counter", Interval: time.Microsecond}
-	stop := pool.Poll(src, func(any, error) {}) // keeps the group polling
+	stop := pool.Poll(src, func(any, Metadata, error) {}) // keeps the group polling
 	defer stop()
 	var failed atomic.Value
 	for begin := time.Now(); time.Since(begin) < 300*time.Millisecond && failed.Load() == nil; {
@@ -107,7 +107,7 @@ func TestPollOrder(t *testing.T) {
 			wg.Go(func() {
 				var mu sync.Mutex
 				var last float64
-				stop := pool.Poll(src, func(v any, err error) {
+				stop := pool.Poll(src, func(v any, _ Metadata, err error) {
 					mu.Lock()
 					defer mu.Unlock()
 					n, ok := v.(float64)
@@ -142,7 +142,7 @@ func TestPollStops(t *testing.T) {
 	src := plan.Source{ID: "s", Interval: 10 * time.Millisecond, Device: &aid.Property{Binding: aid.BindingHTTP,
 		Method: "GET", Href: server.URL, Type: "integer"}}
 	var got atomic.Int32
-	stop := pool.Poll(src, func(any, error) { got.Add(1) })
+	stop := pool.Poll(src, func(any, Metadata, error) { got.Add(1) })
 	deadline := time.Now().Add(3 * time.Second)
 	for got.Load() < 3 {
 		if time.Now().After(deadline) {
@@ -223,7 +223,14 @@ func TestPollSharesModbus(t *testing.T) {
 	asFloat, asBits := registers, registers
 	asFloat.Type, asBits.Type = "float", "unsignedInt"
 	values := make(chan any, 4)
-	deliver := func(v any, err error) {
+	var first time.Time
+	deliver := func(v any, meta Metadata, err error) {
+		if first.IsZero() {
+			first = meta.ReceivedAt
+		}
+		if first.IsZero() || meta.ReceivedAt != first || meta.OPCUAMetadata != nil {
+			t.Errorf("shared register read: %+v, first receipt %v", meta, first)
+		}
 		if err != nil {
 			v = err
 		}
@@ -251,12 +258,14 @@ func TestPollSharesModbus(t *testing.T) {
 // TestPollSharesOPCUA: sources that read the same node share one group.
 func TestPollSharesOPCUA(t *testing.T) {
 	sim, host := opcuaServer(t)
-	sim.Set("Device.Temperature", 41.5)
+	dv := timedValue(41.5)
+	sim.Set("Device.Temperature", dv)
 	pool := localPool()
 	t.Cleanup(pool.Close)
 	values := make(chan any, 4)
 	for range 2 {
-		defer pool.Poll(withInterval(opcuaSource(host, "ns=2;s=Device.Temperature", "number")), func(v any, err error) {
+		defer pool.Poll(withInterval(opcuaSource(host, "ns=2;s=Device.Temperature", "number")), func(v any, meta Metadata, err error) {
+			checkTimedValue(t, meta, dv)
 			if err != nil {
 				v = err
 			}
@@ -289,7 +298,7 @@ func TestPollErrorReachesAll(t *testing.T) {
 	errs := make(chan error, 4)
 	for _, key := range []string{"voltage", "current"} {
 		defer pool.Poll(plan.Source{ID: key, Interval: time.Hour, Device: &aid.Property{Binding: aid.BindingHTTP, Method: "GET",
-			Href: server.URL, Type: "number", Keys: []string{key}}}, func(_ any, err error) { errs <- err })()
+			Href: server.URL, Type: "number", Keys: []string{key}}}, func(_ any, _ Metadata, err error) { errs <- err })()
 		select {
 		case err := <-errs:
 			if err == nil || !strings.Contains(err.Error(), "503") {

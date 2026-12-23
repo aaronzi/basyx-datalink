@@ -67,11 +67,11 @@ func (b *broker) resetSparkplug() {
 	b.mu.Unlock()
 	for _, h := range active {
 		h.sparkplug.disconnect()
-		h.deliver(nil, errors.New("lost Sparkplug B connection"))
+		h.deliver.plain(nil, errors.New("lost Sparkplug B connection"))
 	}
 }
 
-func (s *sparkplugState) receive(h *handler, topic string, body []byte) {
+func (s *sparkplugState) receive(h *handler, topic string, body []byte, meta Metadata) {
 	verb := strings.Split(topic, "/")[2]
 	s.mu.Lock()
 	value, err := s.read(verb, h.device.SparkplugMetric, body)
@@ -80,7 +80,7 @@ func (s *sparkplugState) receive(h *handler, topic string, body []byte) {
 		value, err = convert(value, h.device.Type)
 	}
 	if err != nil || value != nil {
-		h.deliver(value, err)
+		h.deliver(value, meta, err)
 	}
 }
 

@@ -750,7 +750,8 @@ running plans by fingerprint, not by ID, so a shift alone restarts nothing.
 
 Each plan has one runner, a goroutine that owns the plan's state:
 
-* the last value of each source, with its timestamp (the last-value cache),
+* the last usable value of each source with its acquisition metadata,
+* the latest failure of each source until it recovers,
 * the status (see [Errors and Status](#errors-and-status)).
 
 The writer keeps the last value written to each sink, which the status
@@ -1751,6 +1752,43 @@ without padding, as AAS Part 2 encodes identifiers, since an AIMC ID may have
 slashes that proxies decode. `POST /reload` starts a full discovery on the
 replica that answers and returns 202 without waiting for it; it does not
 read the configuration again, which needs a restart.
+
+### Source observations
+
+Both mappings routes return `sourceValues` keyed by SourceId. Each entry
+keeps its decoded `value` and `at`, the local time the update reached the
+runner. An older client can keep reading these fields and ignore the new
+ones. DataLink still passes only the decoded values to `aimc_main(sources)`
+and to sinks. No AID or AIMC changes are needed.
+
+| Optional field | Meaning |
+| --- | --- |
+| `receivedAt` | When DataLink received the poll result or push. A runner joining a shared poll gets the original receipt time, even if its own `at` is later. |
+| `sourceTimestamp` | When the OPC UA source assigned the value or status its timestamp. |
+| `serverTimestamp` | When the OPC UA server knew the value or status to be accurate. |
+| `statusCode` | The complete unsigned 32-bit OPC UA status, including Good subcodes and information bits. Zero is Good. |
+| `severity` | `Good`, `Uncertain` or `Bad`, from the status code. |
+
+The new timestamps use UTC RFC 3339 with up to nine fractional digits.
+OPC UA DateTime has 100 ns resolution. DataLink preserves those timestamps
+and leaves out the separate picosecond fields. An absent field means
+unknown. Plain MQTT text and ordinary Modbus registers have a receipt time
+only. A successful transfer says nothing about measurement quality.
+
+DataLink requests both OPC UA timestamps on reads, monitored items and
+refreshes after reconnect. Each delivered update carries its own metadata
+through the ordered queue or replaces the previous pending update as a
+whole. A new reading can have the same value and different timestamps.
+A server may send no notification while a value stays unchanged.
+
+An Uncertain or Bad status, a decoding error or a failed read leaves the
+last usable value and all its times intact. `sourceFailures` records the
+failure by SourceId with its own `at`, `error` and available metadata, even
+before the first usable value. The runner omits the failing source from
+evaluation until the next successful observation clears the failure.
+A connection error alone has no native measurement status.
+
+### Browsing and one-off reads
 
 `POST /browse` takes either a model reference to an interface of a stored
 AID (`interface`) or a `base`. With a reference, DataLink reads the AID

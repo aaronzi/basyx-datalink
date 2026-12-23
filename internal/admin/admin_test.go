@@ -12,14 +12,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 	"github.com/gopcua/opcua/ua"
@@ -28,6 +31,8 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/dryrun"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
+	"github.com/eclipse-basyx/basyx-datalink/internal/opcuasim"
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/runtime"
 	"go.yaml.in/yaml/v3"
 )
@@ -347,6 +352,90 @@ func TestOpenAPI(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/browse", nil))
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /browse: %d", w.Code)
+	}
+}
+
+// Follow a monitored item through the real pool, runner and HTTP handler.
+func TestMappingObservations(t *testing.T) {
+	sim, host, err := opcuasim.NewLocal(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sim.Close()
+	pool := endpoint.NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), nil, nil, discard)
+	defer pool.Close()
+	node := &aid.OPCUA{Endpoint: "opc.tcp://" + host, Host: host, NodeID: "ns=2;s=X"}
+	src := plan.Source{ID: "x", Device: &aid.Property{Binding: aid.BindingOPCUA, OPCUA: node, Type: "number", Href: node.Endpoint}}
+	set := func(code ua.StatusCode, source, server time.Time) {
+		dv := &ua.DataValue{Value: ua.MustVariant(42.0), Status: code, SourceTimestamp: source, ServerTimestamp: server}
+		dv.UpdateMask()
+		sim.Set("X", dv)
+	}
+	set(ua.StatusUncertain, time.Time{}, time.Time{})
+	r := runtime.Start(t.Context(), plan.Plan{ID: "p", Sources: []plan.Source{src}}, pool, nil, discard)
+	defer r.Stop()
+	h := API{Plans: func() []runtime.Status { return []runtime.Status{r.Status()} }, Auth: Token(token), Log: discard}.Handler()
+	type mapping struct {
+		SourceValues, SourceFailures map[string]map[string]any
+	}
+	wait := func(code ua.StatusCode) mapping {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			w := get(h, "/mappings", token)
+			var list struct{ Mappings []mapping }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil || len(list.Mappings) != 1 {
+				t.Fatal(w.Code, w.Body)
+			}
+			m := list.Mappings[0]
+			current := m.SourceFailures["x"]
+			if current == nil {
+				current = m.SourceValues["x"]
+			}
+			if current["statusCode"] == float64(code) {
+				return m
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiting for %v: %s", code, w.Body)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	first := wait(ua.StatusUncertain)
+	if first.SourceValues != nil || first.SourceFailures["x"]["severity"] != "Uncertain" {
+		t.Fatal(first)
+	}
+	source := time.Date(2026, 12, 1, 8, 0, 0, 123456700, time.UTC)
+	set(ua.StatusGoodClamped, source, source.Add(time.Minute))
+	good := wait(ua.StatusGoodClamped).SourceValues["x"]
+	if good["value"] != 42.0 || good["at"] == nil || good["receivedAt"] == nil || good["severity"] != "Good" ||
+		good["sourceTimestamp"] != "2026-12-01T08:00:00.1234567Z" || good["serverTimestamp"] != "2026-12-01T08:01:00.1234567Z" {
+		t.Fatal(good)
+	}
+	// A client that knows only value and at can still read this sample.
+	var legacy struct {
+		SourceValues map[string]struct {
+			Value float64
+			At    time.Time
+		}
+	}
+	one := get(h, "/mappings/"+base64.RawURLEncoding.EncodeToString([]byte("p")), token)
+	if err := json.Unmarshal(one.Body.Bytes(), &legacy); err != nil || legacy.SourceValues["x"].Value != 42 || legacy.SourceValues["x"].At.IsZero() {
+		t.Fatal(err, one.Body)
+	}
+	set(ua.StatusBadSensorFailure, source.Add(time.Hour), time.Time{})
+	bad := wait(ua.StatusBadSensorFailure)
+	failure := bad.SourceFailures["x"]
+	if !maps.Equal(good, bad.SourceValues["x"]) || failure["severity"] != "Bad" || failure["value"] != nil ||
+		failure["sourceTimestamp"] != "2026-12-01T09:00:00.1234567Z" || failure["serverTimestamp"] != nil ||
+		failure["receivedAt"] == nil || failure["receivedAt"] == good["receivedAt"] || failure["error"] == nil {
+		t.Fatal(bad)
+	}
+	set(ua.StatusOK, time.Time{}, time.Time{})
+	recovered := wait(ua.StatusOK)
+	v := recovered.SourceValues["x"]
+	if recovered.SourceFailures != nil || v["value"] != 42.0 || v["severity"] != "Good" || v["at"] == good["at"] ||
+		v["sourceTimestamp"] != nil || v["serverTimestamp"] != nil {
+		t.Fatal(recovered)
 	}
 }
 
