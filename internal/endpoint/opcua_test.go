@@ -7,6 +7,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"github.com/gopcua/opcua"
 	"github.com/gopcua/opcua/id"
 	"github.com/gopcua/opcua/ua"
+	"github.com/gopcua/opcua/uasc"
 
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
@@ -283,6 +285,16 @@ func (p *proxy) restart(target string) {
 	p.conns, p.target = nil, target
 }
 
+// Check the create request recorded by the server, which revises the queue to one.
+func checkOPCUAItem(t *testing.T, s *opcuasim.Server, name string, size uint32, sampling time.Duration) {
+	t.Helper()
+	params := s.MonitoringParameters(name)
+	if len(params) != 1 || params[0].QueueSize != size || !params[0].DiscardOldest ||
+		params[0].SamplingInterval != float64(sampling.Milliseconds()) {
+		t.Fatalf("%s: got %+v, want one item with queue %d, discard oldest and sampling %v", name, params, size, sampling)
+	}
+}
+
 func TestOPCUAReconnects(t *testing.T) {
 	defer func(d time.Duration) { opcuaReconnect = d }(opcuaReconnect)
 	opcuaReconnect = 100 * time.Millisecond
@@ -292,9 +304,12 @@ func TestOPCUAReconnects(t *testing.T) {
 	restarted.Set("Device.Temperature", 44.5)
 	device, host := newProxy(t, server)
 	pool := localPool()
+	pool.OPCUAQueueSize = 4
 	t.Cleanup(pool.Close)
 	got := make(chan any, 100)
-	stop, err := pool.Subscribe(context.Background(), opcuaSource(host, "ns=2;s=Device.Temperature", "number"), func(v any, err error) {
+	src := opcuaSource(host, "ns=2;s=Device.Temperature", "number")
+	src.Sampling = 200 * time.Millisecond
+	stop, err := pool.Subscribe(context.Background(), src, func(v any, err error) {
 		if err != nil {
 			v = err
 		}
@@ -317,6 +332,7 @@ func TestOPCUAReconnects(t *testing.T) {
 	if v := next(); v != 41.5 {
 		t.Fatalf("got %v", v)
 	}
+	checkOPCUAItem(t, s, "Device.Temperature", 4, src.Sampling)
 
 	// The device restarts: the plan hears of the lost connection, then gets
 	// the current value once gopcua has reconnected and recreated the item.
@@ -333,6 +349,7 @@ func TestOPCUAReconnects(t *testing.T) {
 			t.Fatalf("got %v", v)
 		}
 	}
+	checkOPCUAItem(t, restarted, "Device.Temperature", 4, src.Sampling)
 }
 
 func TestOPCUAValue(t *testing.T) {
@@ -494,25 +511,73 @@ func TestOPCUASilentServer(t *testing.T) {
 }
 
 func TestOPCUASampling(t *testing.T) {
-	s, host := opcuaServer(t)
+	t.Run("unsupported", func(t *testing.T) {
+		s, host := opcuaServer(t)
+		// If modification fails, keep the first interval.
+		checkSharedOPCUAItem(t, s, host, 0, time.Second)
+	})
+	for _, size := range []uint32{1, 4} {
+		t.Run(fmt.Sprintf("queue-%d", size), func(t *testing.T) {
+			// Accept the shorter interval but revise the queue to one.
+			modified := make(chan ua.MonitoringParameters, 2)
+			modify := func(_ *uasc.SecureChannel, r ua.Request, _ uint32) (ua.Response, error) {
+				req := r.(*ua.ModifyMonitoredItemsRequest)
+				if len(req.ItemsToModify) != 1 {
+					return nil, ua.StatusBadInvalidArgument
+				}
+				p := *req.ItemsToModify[0].RequestedParameters
+				modified <- p
+				return &ua.ModifyMonitoredItemsResponse{
+					ResponseHeader: &ua.ResponseHeader{RequestHandle: req.RequestHeader.RequestHandle, Timestamp: time.Now()},
+					Results:        []*ua.MonitoredItemModifyResult{{RevisedSamplingInterval: p.SamplingInterval, RevisedQueueSize: 1}},
+				}, nil
+			}
+			s, host, err := opcuasim.NewLocalWithModify(context.Background(), modify)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = s.Close() })
+			checkSharedOPCUAItem(t, s, host, size, 200*time.Millisecond)
+			if len(modified) != 1 {
+				t.Fatalf("got %d modifications, want one", len(modified))
+			}
+			if p := <-modified; p.SamplingInterval != 200 || p.QueueSize != size || !p.DiscardOldest {
+				t.Fatalf("modified parameters %+v", p)
+			}
+		})
+	}
+}
+
+func checkSharedOPCUAItem(t *testing.T, s *opcuasim.Server, host string, size uint32, want time.Duration) {
+	t.Helper()
 	s.Set("X", 1.0)
 	pool := localPool()
+	pool.OPCUAQueueSize = size
 	t.Cleanup(pool.Close)
 	src := opcuaSource(host, "ns=2;s=X", "number")
 	for _, sampling := range []time.Duration{time.Second, 200 * time.Millisecond, 500 * time.Millisecond} {
 		src.Sampling = sampling
-		stop, err := pool.Subscribe(context.Background(), src, func(any, error) {})
+		got := make(chan any, 1)
+		stop, err := pool.Subscribe(t.Context(), src, func(v any, err error) {
+			if err != nil {
+				v = err
+			}
+			got <- v
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stop()
+		// A shared item starts an asynchronous read. Finish it before
+		// teardown and before other tests change the reconnect interval.
+		expect(t, got, 1.0)
 	}
 	session := pool.opcua[(&aid.OPCUA{Endpoint: "opc.tcp://" + host}).Key()]
 	session.mu.Lock()
 	defer session.mu.Unlock()
-	// opcuasim can not modify items, so the first interval stays.
-	if got := session.sampling["ns=2;s=X"]; got != time.Second {
-		t.Fatalf("sampling %v", got)
+	checkOPCUAItem(t, s, "X", max(1, size), time.Second)
+	if got := session.sampling["ns=2;s=X"]; got != want {
+		t.Fatalf("sampling %v, want %v", got, want)
 	}
 }
 

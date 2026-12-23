@@ -128,6 +128,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		log.Warn("the allowlist is empty, so no device can be reached")
 	}
 	pool := endpoint.NewPool(netguard.New(cfg.Allowlist), secrets.Store(cfg.Credentials), aas, log)
+	pool.OPCUAQueueSize = uint32(cfg.OPCUA.QueueSize)
 	if pool.OPCUASecurity, err = opcuaSecurity(cfg); err != nil {
 		return err
 	}

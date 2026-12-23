@@ -65,6 +65,48 @@ credentials:
 	}
 }
 
+func TestOPCUAQueueSize(t *testing.T) {
+	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://localhost:8081")
+	const env = "DATALINK_OPCUA_QUEUESIZE"
+	t.Setenv(env, "")
+	if err := os.Unsetenv(env); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	check := func(file string, want queueSize) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if want == 0 {
+			if err == nil || !strings.Contains(err.Error(), "opcua.queueSize") {
+				t.Fatalf("for %q got %v", file, err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.OPCUA.QueueSize != want {
+			t.Fatalf("queue size %d, want %d", c.OPCUA.QueueSize, want)
+		}
+	}
+	check("", 1)
+	check("opcua: {queueSize: 2}", 2)
+	check("opcua: {queueSize: 4294967295}", 4294967295)
+	invalid := []string{"0", "-1", "1.5", "4294967296", "invalid"}
+	for _, bad := range invalid {
+		check("opcua: {queueSize: "+bad+"}", 0)
+	}
+	t.Setenv(env, "4")
+	check("opcua: {queueSize: 2}", 4)
+	for _, bad := range append(invalid, "") {
+		t.Setenv(env, bad)
+		check("opcua: {queueSize: 2}", 0)
+	}
+}
+
 func TestFeedDefaults(t *testing.T) {
 	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://basyx:5004")
 	t.Setenv("DATALINK_EVENTS_SOURCE", "feed")

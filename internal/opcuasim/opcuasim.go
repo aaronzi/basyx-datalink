@@ -32,6 +32,10 @@ type Server struct {
 // New starts a server at host and port, such as "localhost" and 4840, with
 // gopcua's options, such as further security policies.
 func New(ctx context.Context, host string, port int, opts ...server.Option) (*Server, error) {
+	return start(ctx, host, port, nil, opts...)
+}
+
+func start(ctx context.Context, host string, port int, modify server.Handler, opts ...server.Option) (*Server, error) {
 	srv := server.New(append([]server.Option{
 		server.EndPoint(host, port),
 		server.EnableSecurity("None", ua.MessageSecurityModeNone),
@@ -48,6 +52,9 @@ func New(ctx context.Context, host string, port int, opts ...server.Option) (*Se
 		return nil, err
 	}
 	root.Objects().AddRef(s.ns.Objects(), id.HasComponent, true)
+	if modify != nil {
+		srv.RegisterHandler(id.ModifyMonitoredItemsRequest_Encoding_DefaultBinary, modify)
+	}
 	if err := srv.Start(ctx); err != nil {
 		return nil, err
 	}
@@ -85,6 +92,20 @@ func (s *Server) Value(name string) any {
 		return nil
 	}
 	return n.Value().Value.Value()
+}
+
+// MonitoringParameters reports what the client requested for a variable.
+// The simulator itself always revises the queue size to one.
+func (s *Server) MonitoringParameters(name string) []ua.MonitoringParameters {
+	id := ua.NewStringNodeID(s.ns.ID(), name)
+	service := s.srv.MonitoredItemService
+	service.Mu.Lock()
+	defer service.Mu.Unlock()
+	var params []ua.MonitoringParameters
+	for _, item := range service.Nodes[id.String()] {
+		params = append(params, *item.Req.RequestedParameters)
+	}
+	return params
 }
 
 // SetAttribute sets an attribute of a variable that Set added, such as a
@@ -149,6 +170,12 @@ func (s *Server) Close() error {
 // server's host:port. gopcua does not tell the port it listens on, so it
 // picks one and tries again if another test took it meanwhile.
 func NewLocal(ctx context.Context, opts ...server.Option) (*Server, string, error) {
+	return NewLocalWithModify(ctx, nil, opts...)
+}
+
+// NewLocalWithModify lets a test handle ModifyMonitoredItems, which
+// gopcua's server rejects by default.
+func NewLocalWithModify(ctx context.Context, modify server.Handler, opts ...server.Option) (*Server, string, error) {
 	var err error
 	for range 5 {
 		var l net.Listener
@@ -158,7 +185,7 @@ func NewLocal(ctx context.Context, opts ...server.Option) (*Server, string, erro
 		port := l.Addr().(*net.TCPAddr).Port
 		_ = l.Close()
 		var s *Server
-		if s, err = New(ctx, "127.0.0.1", port, opts...); err == nil {
+		if s, err = start(ctx, "127.0.0.1", port, modify, opts...); err == nil {
 			return s, "127.0.0.1:" + strconv.Itoa(port), nil
 		}
 	}

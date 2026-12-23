@@ -82,6 +82,9 @@ type Pool struct {
 	publishers map[string]*publisher
 	dataTypes  sync.Map // the OPC UA data types of written nodes, by session key and node
 
+	// OPCUAQueueSize is the requested queue size per monitored item.
+	// Set it before using the pool. Zero keeps the default of one.
+	OPCUAQueueSize uint32
 	// OPCUASecurity is for OPC UA channels with a security policy. Set it
 	// before the pool is used.
 	OPCUASecurity OPCUASecurity

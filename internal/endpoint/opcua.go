@@ -53,9 +53,10 @@ var opcuaTimeout = 10 * time.Second
 // that reads it. Its one subscription carries the monitored items of all
 // plans.
 type opcuaSession struct {
-	endpoint string
-	dialer   *net.Dialer
-	security func(ctx context.Context, dialer opcua.Option) ([]opcua.Option, error)
+	queueSize uint32
+	endpoint  string
+	dialer    *net.Dialer
+	security  func(ctx context.Context, dialer opcua.Option) ([]opcua.Option, error)
 	// secured sessions are not reconnected by gopcua, whose reconnect does
 	// not repeat DataLink's trust check. restart connects them again through
 	// connect and the check.
@@ -103,9 +104,10 @@ func (p *Pool) newOPCUASession(server *aid.OPCUA) (*opcuaSession, error) {
 	}
 	o := *server
 	return &opcuaSession{
-		endpoint: server.Endpoint,
-		dialer:   p.guard.Dialer(host, n),
-		secured:  server.Policy != "",
+		endpoint:  server.Endpoint,
+		queueSize: max(1, p.OPCUAQueueSize),
+		dialer:    p.guard.Dialer(host, n),
+		secured:   server.Policy != "",
 		security: func(ctx context.Context, dialer opcua.Option) ([]opcua.Option, error) {
 			return p.opcuaSecurity(ctx, &o, host, dialer)
 		},
@@ -493,6 +495,12 @@ func unreachable(err error) bool {
 	return false
 }
 
+func (s *opcuaSession) monitorRequest(node *ua.NodeID, sampling time.Duration) monitor.Request {
+	return monitor.Request{NodeID: node, MonitoringMode: ua.MonitoringModeReporting, MonitoringParameters: &ua.MonitoringParameters{
+		SamplingInterval: float64(sampling.Milliseconds()), QueueSize: s.queueSize, DiscardOldest: true,
+	}}
+}
+
 // subscribeOPCUA monitors the node, which the server samples every
 // sampling (the plan's polling interval) and sends when it changed.
 func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling time.Duration, deliver func(any, error)) (func(), error) {
@@ -522,10 +530,7 @@ func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling tim
 	if s.idle != nil {
 		s.idle.Stop()
 	}
-	// One value queued per item: the plan uses only the newest.
-	item := monitor.Request{NodeID: nodeID, MonitoringMode: ua.MonitoringModeReporting, MonitoringParameters: &ua.MonitoringParameters{
-		SamplingInterval: float64(sampling.Milliseconds()), QueueSize: 1, DiscardOldest: true,
-	}}
+	item := s.monitorRequest(nodeID, sampling)
 	s.hmu.Lock()
 	first := len(s.handlers[key]) == 0
 	s.handlers[key] = append(s.handlers[key], h)
@@ -604,8 +609,7 @@ func (s *opcuaSession) resubscribe(c *opcua.Client) error {
 	s.hmu.Unlock()
 	var items []monitor.Request
 	for _, key := range keys {
-		items = append(items, monitor.Request{NodeID: ua.MustParseNodeID(key), MonitoringMode: ua.MonitoringModeReporting,
-			MonitoringParameters: &ua.MonitoringParameters{SamplingInterval: float64(s.sampling[key].Milliseconds()), QueueSize: 1, DiscardOldest: true}})
+		items = append(items, s.monitorRequest(ua.MustParseNodeID(key), s.sampling[key]))
 	}
 	if len(items) == 0 {
 		return nil
