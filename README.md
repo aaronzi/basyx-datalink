@@ -164,8 +164,9 @@ effect on the next resync. AAS sources that drive device writes need events.
 ### A WAGO PFC200 in BaSyx Studio
 
 A physical WAGO PFC200 generates nine simulated signals. DataLink reads the
-same signals over MQTT, OPC UA and Modbus TCP. Each protocol has its own
-mapping and target submodel so you can compare the readings in one AAS.
+same signals over MQTT with mutual TLS, OPC UA with `SignAndEncrypt` and
+unencrypted Modbus TCP. Each protocol has its own mapping and target
+submodel so you can compare the readings in one AAS.
 Studio’s **Overview** shows the changing numeric values and all three interfaces.
 
 <picture>
@@ -173,19 +174,20 @@ Studio’s **Overview** shows the changing numeric values and all three interfac
   <img alt="BaSyx Studio Overview showing eight live charts, three WAGO interfaces with nine properties each and four mappings" src="docs/assets/readme/wago-overview-light.webp">
 </picture>
 
-**Mapping 4** reuses four MQTT signals. The blocks convert 1,241 mA to
-1.241 A and multiply by 214 V. The result, **265.574 W**, matches the
-PLC’s `ActivePower` reading above. The other blocks convert 23 °C to 73.4 °F
-and map error code 0 to `Ready` and `HasError = false`. DataLink writes all
-five results to `DerivedData`.
+**Mapping 4** reuses four MQTT signals. The blocks convert 527 mA to
+0.527 A and multiply by 238 V. The result, **125.426 W**, matches the
+PLC’s `ActivePower` reading above. The other blocks convert 27 °C to 80.6 °F
+and map simulated error code 5 to `Current limit` and `HasError = true`.
+DataLink writes all five results to `DerivedData`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/mapping-editor-dark.webp">
   <img alt="Studio’s block editor showing DataLink running Mapping 4, with current in amps feeding both CurrentA and the calculation of CalculatedPowerW" src="docs/assets/readme/mapping-editor-light.webp">
 </picture>
 
-Both views show the same recorded sample. The PLC address uses an example
-hostname.
+Both views replay the same recorded sample with example hostnames.
+See the [WAGO test results](docs/wago-pfc200.md) for photos, matched
+readings and what happened when certificate checks failed.
 
 ## Device benchmarks
 
