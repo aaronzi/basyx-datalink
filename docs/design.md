@@ -901,6 +901,9 @@ Dynamic keys, shared state, function blocks and unsupported helpers
 fall back to all inputs. One script still runs as a unit. A Lua error or
 a result that fails conversion can still stop the entire evaluation.
 An ordered device sequence stays together even for independent results.
+It watches the union of their inputs. An unused source cannot start
+or interrupt the sequence. If expiry stops a sequence, remaining steps
+report `sequenceBlocked` unless they have a more specific reason.
 
 For the [Studio example](wago-pfc200.md#following-one-sample-in-basyx-studio)
 the power output needs Voltage and Current. The current conversion needs

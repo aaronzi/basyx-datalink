@@ -361,3 +361,54 @@ func TestRejectionDuringEvaluation(t *testing.T) {
 		}
 	})
 }
+
+func TestOrderedBlockInputs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender := &recordingSender{}
+		devices := writer.NewDevices(sender, 100, quiet)
+		p := plan.Plan{Ordered: true, Script: compile(t, `function aimc_main(s) local r={} if s.y then r.out=s.y end return r end`),
+			Sources: []plan.Source{{ID: "x", Freshness: plan.Freshness{MaxSilence: time.Second}}, {ID: "y"}},
+			Sinks:   []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
+		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+		defer r.Stop()
+		r.send(update{source: "x", value: 0.0}, update{source: "y", value: 0.0})
+		synctest.Wait()
+		r.send(update{source: "x", value: 1.0})
+		synctest.Wait()
+		if len(sender.sent) > 0 {
+			t.Fatal("unused input issued a command", sender.sent)
+		}
+		time.Sleep(2 * time.Second)
+		r.send(update{source: "y", value: 1.0})
+		synctest.Wait()
+		if out := r.Status().Outputs["out"]; out.Reason != "" || out.Written == nil || !slices.Equal(sender.sent, []string{"http://device.local/out=1"}) {
+			t.Fatal(out, sender.sent)
+		}
+	})
+}
+
+func TestUnchangedDeviceSuppression(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := plan.Plan{Script: compile(t, `function aimc_main(s) local r={} if s.x<0 then error("negative") end if s.x>0 then r.out=s.x end return r end`),
+			Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "out", Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/out", Method: "PUT"}}}}
+		devices := &fakeDevices{fakeSinks: newSinks()}
+		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+		defer r.Stop()
+		send := func(v float64) Output {
+			time.Sleep(time.Second)
+			r.send(update{source: "x", value: v})
+			synctest.Wait()
+			return r.Status().Outputs["out"]
+		}
+		first := send(1)
+		for _, tc := range []struct {
+			v      float64
+			reason string
+		}{{0, "noResult"}, {-1, "evaluationError"}} {
+			before, after := send(tc.v), send(tc.v)
+			if before.Reason != tc.reason || after.Reason != tc.reason || after.LastUsable != first.LastUsable || !after.ReceivedAt.After(before.ReceivedAt) || len(devices.history) > 0 {
+				t.Fatal(before, after)
+			}
+		}
+	})
+}

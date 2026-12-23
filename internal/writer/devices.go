@@ -71,9 +71,10 @@ type devicePlan struct {
 
 type sinkState struct {
 	success, failed, active *Observation
-	last                    string // the value last written, or taken at the plan's start
-	silent                  string // a later silent result, until the output changes
-	written                 *Timed // the value last written, and when
+	blocked                 *Observation // last command dropped with its ordered sequence
+	last                    string       // the value last written, or taken at the plan's start
+	silent                  string       // a later silent result, until the output changes
+	written                 *Timed       // the value last written, and when
 	status                  DeviceStatus
 	failing                 time.Time // since when its writes fail
 	pending                 *job      // the job of status.Pending
@@ -479,6 +480,9 @@ func (w *Devices) dropPending(j *job, sinks []plan.Sink) {
 	defer w.mu.Unlock()
 	for _, sink := range sinks {
 		if st := j.state.sinks[sink.ID]; st != nil && st.pending == j {
+			if j.plan.Ordered {
+				st.blocked = j.observations[sink.ID]
+			}
 			st.status.Pending, st.pending = nil, nil
 		}
 	}

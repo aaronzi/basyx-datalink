@@ -245,6 +245,10 @@ func (r *Runner) Status() Status {
 			continue
 		}
 		out.Delivery = d
+		// A late cancellation belongs only to the decision that queued it.
+		if d.Blocked != nil && d.Blocked == out.LastUsable && out.Reason == "" {
+			out.Reason = "sequenceBlocked"
+		}
 		st.Outputs[id] = out
 		if !d.WrittenAt.IsZero() {
 			if st.SinkValues == nil {

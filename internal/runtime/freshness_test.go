@@ -419,6 +419,9 @@ func TestFreshnessOrderedTrigger(t *testing.T) {
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
+		if out := r.Status().Outputs["trigger"]; out.Reason != "sequenceBlocked" || out.Pending != nil || out.Written != nil {
+			t.Fatalf("dropped trigger: %+v", out)
+		}
 		// The stale setpoint must also block a new trigger-only sequence.
 		r.send(update{source: "trigger", value: true})
 		synctest.Wait()

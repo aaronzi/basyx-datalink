@@ -210,7 +210,7 @@ func (r *Runner) writeCheck(values map[string]any) func(string) bool {
 	}
 	inputs := make(map[string]commandInput)
 	for id, w := range r.watches {
-		if _, ok := values[id]; !ok {
+		if _, ok := values[id]; !ok || !r.required(id) {
 			continue
 		}
 		until := &w.deadline

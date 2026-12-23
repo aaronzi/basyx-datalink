@@ -22,7 +22,8 @@ type Output struct {
 	Reason       string              `json:"reason,omitempty"`
 	LastUsable   *writer.Observation `json:"lastUsable,omitempty"`
 	writer.Delivery
-	invalidations uint64
+	invalidations     uint64
+	calculationReason string // retained across unchanged device polls
 }
 
 func (r *Runner) initOutputs() {
@@ -41,6 +42,18 @@ func (r *Runner) initOutputs() {
 		r.status.Outputs[sink.ID] = out
 	}
 	r.refreshOutputs(true)
+}
+
+func (r *Runner) required(source string) bool {
+	if r.plan.Script == nil {
+		return true
+	}
+	for _, out := range r.status.Outputs {
+		if slices.Contains(out.Inputs, source) {
+			return true
+		}
+	}
+	return false
 }
 
 func quality(meta endpoint.Metadata) string {
@@ -157,7 +170,10 @@ func (r *Runner) refreshOutputs(evaluating bool) {
 		out := r.status.Outputs[sink.ID]
 		out.Observation, out.Reason = r.assess(out.Inputs, sink.Policy)
 		if out.Reason == "" {
-			if evaluating || out.LastUsable == nil {
+			if !evaluating {
+				out.Reason = out.calculationReason
+			}
+			if evaluating || out.LastUsable == nil && out.Reason == "" {
 				out.Reason = "waiting"
 			}
 		} else if r.plan.Writes() {
@@ -178,6 +194,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 	batch := make(map[string]*writer.Observation, len(writes))
 	previous := make(map[string]*writer.Observation, len(writes))
 	blocked := false
+	triggered := false
 	decide := func(id string) {
 		out, ok := r.status.Outputs[id]
 		if !ok {
@@ -190,14 +207,19 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			delete(writes, id)
 		case writes[id] == nil:
 			out.Reason = "noResult"
+			out.calculationReason = out.Reason
 		default:
-			out.Reason = ""
+			out.Reason, out.calculationReason = "", ""
 			obs := out.Observation
 			batch[id] = &obs
 			previous[id] = out.LastUsable
 			out.LastUsable = &obs
-			if changes != nil && !r.plan.Ordered && len(out.Inputs) > 0 && !slices.ContainsFunc(out.Inputs, func(input string) bool { _, ok := changes[input]; return ok }) {
-				delete(writes, id)
+			if changes != nil {
+				if slices.ContainsFunc(out.Inputs, func(input string) bool { _, ok := changes[input]; return ok }) {
+					triggered = true
+				} else if !r.plan.Ordered {
+					delete(writes, id)
+				}
 			}
 		}
 		r.status.Outputs[id] = out
@@ -213,8 +235,13 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 		for id := range writes {
 			out := r.status.Outputs[id]
 			out.Reason = "sequenceBlocked"
+			out.calculationReason = out.Reason
+			out.LastUsable = previous[id]
 			r.status.Outputs[id] = out
 		}
+		clear(writes)
+	} else if changes != nil && r.plan.Ordered && !triggered {
+		// An update outside the verified graph cannot trigger a sequence.
 		clear(writes)
 	}
 	r.mu.Unlock()
@@ -233,6 +260,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			if out.Reason == "" {
 				out.Reason = "evaluationError"
 			}
+			out.calculationReason = "evaluationError"
 			out.LastUsable = previous[id]
 			r.status.Outputs[id] = out
 		}
@@ -247,6 +275,7 @@ func (r *Runner) evaluationFailed() {
 	for id, out := range r.status.Outputs {
 		if out.Reason == "waiting" {
 			out.Reason = "evaluationError"
+			out.calculationReason = out.Reason
 			out.EvaluatedAt = time.Now().UTC()
 			r.status.Outputs[id] = out
 		}

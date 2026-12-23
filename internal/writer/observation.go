@@ -38,6 +38,7 @@ func observations(ctx context.Context) map[string]*Observation {
 // Delivery is one locked snapshot. Only the existing sinkValues field
 // publishes the value of the last successful write.
 type Delivery struct {
+	Blocked   *Observation `json:"-"`
 	Pending   *Observation `json:"pending,omitempty"`
 	Active    *Observation `json:"active,omitempty"`
 	Failed    *Observation `json:"failed,omitempty"`
@@ -74,7 +75,7 @@ func (w *Devices) Delivery(p *plan.Plan, sink string) Delivery {
 }
 
 func (st *sinkState) delivery(sink string) Delivery {
-	d := Delivery{Failed: st.failed, Written: st.success, Active: st.active}
+	d := Delivery{Failed: st.failed, Written: st.success, Active: st.active, Blocked: st.blocked}
 	if st.written != nil {
 		d.Value = Canonical(st.written.Value)
 		d.WrittenAt = st.written.At
