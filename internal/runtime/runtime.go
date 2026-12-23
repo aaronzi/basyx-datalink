@@ -681,8 +681,7 @@ func (r *Runner) run(ctx context.Context) {
 			}
 		}
 		took, outcome, result := time.Since(start).Seconds(), resultOK, "ok"
-		var scriptErr *luasandbox.ScriptError
-		waiting := err != nil && len(fresh) < len(r.plan.Sources) && errors.As(err, &scriptErr)
+		waiting := r.waitingForInput(err, fresh)
 		if writes && !silent {
 			if waiting {
 				owedBefore = before
@@ -976,6 +975,13 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	return r.calculate(ctx, values, nil, nil)
 }
 
+// Only an error raised by the script itself may be a wait for a source.
+// The plan state, metrics and output diagnostics use the same test.
+func (r *Runner) waitingForInput(err error, values map[string]any) bool {
+	var scriptErr *luasandbox.ScriptError
+	return err != nil && len(values) < len(r.plan.Sources) && errors.As(err, &scriptErr)
+}
+
 func (r *Runner) calculate(ctx context.Context, values map[string]any, first []string, targets map[string]bool) error {
 	if !r.plan.Writes() && r.plan.Script == nil {
 		if len(values) > 1 {
@@ -993,7 +999,7 @@ func (r *Runner) calculate(ctx context.Context, values map[string]any, first []s
 	}
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
-		r.evaluationFailed(first)
+		r.evaluationFailed(first, r.waitingForInput(err, values))
 		return &transformError{err}
 	}
 	err = r.submit(ctx, writes, "", first, targets)

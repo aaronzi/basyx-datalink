@@ -301,6 +301,12 @@ func TestUnguardedTransformationWaits(t *testing.T) {
 	defer s.StopAll()
 	s.Apply(context.Background(), []plan.Plan{p})
 	waitFor(t, "a poll", func() bool { return sources.readCount() >= 3 })
+	waitFor(t, "the first evaluation", func() bool {
+		return !s.Status()[0].Outputs["sum"].EvaluatedAt.IsZero()
+	})
+	if o := s.Status()[0].Outputs["sum"]; o.Reason != "waiting" || o.LastUsable != nil {
+		t.Fatal(o)
+	}
 	sources.push(2.0)
 	waitFor(t, "sum 3", func() bool { return sinks.get("sum") == 3.0 })
 	if strings.Contains(log.String(), "failing") {

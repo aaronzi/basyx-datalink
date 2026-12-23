@@ -380,14 +380,18 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 	return err
 }
 
-func (r *Runner) evaluationFailed(first []string) {
+func (r *Runner) evaluationFailed(first []string, waiting bool) {
+	reason := "evaluationError"
+	if waiting {
+		reason = "waiting"
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, out := range r.status.Outputs {
 		if out.Reason == "noResult" {
 			continue // unassigned sink
 		}
-		out.calculationReason = "evaluationError"
+		out.calculationReason = reason
 		if out.Reason == "waiting" {
 			out.Reason = out.calculationReason
 		}
