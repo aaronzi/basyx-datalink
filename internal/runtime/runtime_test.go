@@ -567,6 +567,17 @@ func TestOrderedRetryAfterConversionError(t *testing.T) {
 	})
 }
 
+func TestSourceFailureTimeUTC(t *testing.T) {
+	at := time.Date(2026, 12, 1, 8, 0, 0, 123, time.FixedZone("CET", 3600))
+	st := Status{SourceValues: map[string]Value{}}
+	values, stale := map[string]any{}, map[string]error{}
+	apply(update{source: "x", at: at, value: 1.0}, values, stale, &st)
+	apply(update{source: "x", at: at.Add(time.Minute), err: errors.New("offline")}, values, stale, &st)
+	if st.SourceValues["x"].At != at || st.SourceFailures["x"].At != at.Add(time.Minute).UTC() {
+		t.Fatalf("last value %v, failure %v", st.SourceValues["x"].At, st.SourceFailures["x"].At)
+	}
+}
+
 func TestOverflowInvalidatesSource(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		sinks := newSinks()

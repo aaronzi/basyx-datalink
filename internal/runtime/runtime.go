@@ -725,7 +725,7 @@ func apply(u update, values map[string]any, stale map[string]error, status *Stat
 		if status.SourceFailures == nil {
 			status.SourceFailures = map[string]SourceFailure{}
 		}
-		status.SourceFailures[u.source] = SourceFailure{Metadata: u.meta, At: u.at, Error: short(u.err)}
+		status.SourceFailures[u.source] = SourceFailure{Metadata: u.meta, At: u.at.UTC(), Error: short(u.err)}
 		return
 	}
 	delete(status.SourceFailures, u.source)
