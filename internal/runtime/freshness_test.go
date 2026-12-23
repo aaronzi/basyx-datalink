@@ -404,33 +404,50 @@ func TestFreshnessIndependentPairs(t *testing.T) {
 }
 
 func TestFreshnessOrderedTrigger(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		sender := &recordingSender{}
-		devices := writer.NewDevices(sender, 1, quiet)
-		p := plan.Plan{Ordered: true, Sources: []plan.Source{{ID: "setpoint", Freshness: plan.Freshness{MaxSilence: 500 * time.Millisecond}}, {ID: "trigger"}}}
-		for _, id := range []string{"setpoint", "trigger"} {
-			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
-		}
-		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
-		defer r.Stop()
-		r.send(update{source: "setpoint", value: 0}, update{source: "trigger", value: false})
-		synctest.Wait()
-		r.send(update{source: "setpoint", value: 1})
-		synctest.Wait()
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if out := r.Status().Outputs["trigger"]; out.Reason != "sequenceBlocked" || out.Pending != nil || out.Written != nil {
-			t.Fatalf("dropped trigger: %+v", out)
-		}
-		// The stale setpoint must also block a new trigger-only sequence.
-		r.send(update{source: "trigger", value: true})
-		synctest.Wait()
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if !slices.Equal(sender.sent, []string{"http://device.local/setpoint=1"}) {
-			t.Fatal(sender.sent)
-		}
-	})
+	for _, verified := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			sender := &recordingSender{}
+			devices := writer.NewDevices(sender, 1, quiet)
+			p := plan.Plan{Ordered: true, Sources: []plan.Source{{ID: "setpoint", Freshness: plan.Freshness{MaxSilence: 500 * time.Millisecond}}, {ID: "trigger"}}}
+			if verified {
+				p.Sources = append(p.Sources, plan.Source{ID: "unused"})
+				p.Script = compile(t, `function aimc_main(s)
+              local r={}
+              if s.setpoint~=nil then r.setpoint=s.setpoint end
+              if s.trigger~=nil then r.trigger=s.trigger end
+              return r
+            end`)
+			}
+			for _, id := range []string{"setpoint", "trigger"} {
+				p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
+			}
+			r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+			defer r.Stop()
+			r.send(update{source: "setpoint", value: 0.0}, update{source: "trigger", value: false})
+			synctest.Wait()
+			r.send(update{source: "setpoint", value: 1.0})
+			synctest.Wait()
+			if verified {
+				r.send(update{source: "unused", value: 0.0})
+				synctest.Wait()
+				r.send(update{source: "unused", value: 1.0})
+				synctest.Wait()
+			}
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if out := r.Status().Outputs["trigger"]; out.Reason != "sequenceBlocked" || out.Pending != nil || out.Written != nil {
+				t.Fatalf("dropped trigger: %+v", out)
+			}
+			// The stale setpoint must also block a new trigger-only sequence.
+			r.send(update{source: "trigger", value: true})
+			synctest.Wait()
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if !slices.Equal(sender.sent, []string{"http://device.local/setpoint=1"}) {
+				t.Fatal(sender.sent)
+			}
+		})
+	}
 }
 
 func TestFreshnessRecoveryBeforeWrite(t *testing.T) {

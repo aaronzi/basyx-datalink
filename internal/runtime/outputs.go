@@ -36,7 +36,7 @@ func (r *Runner) initOutputs() {
 		out := Output{Inputs: all, Dependencies: "all"}
 		if r.plan.Script == nil {
 			out.Inputs, out.Dependencies = []string{sink.ID}, "direct"
-		} else if ids, ok := r.plan.Script.Inputs[sink.ID]; ok && !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(all, id) }) {
+		} else if ids := r.plan.Script.Inputs[sink.ID]; r.plan.Script.Inputs != nil && !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(all, id) }) {
 			out.Inputs, out.Dependencies = ids, "verified"
 		}
 		r.status.Outputs[sink.ID] = out
@@ -168,6 +168,14 @@ func (r *Runner) assess(ids []string, policy plan.OutputPolicy) (writer.Observat
 func (r *Runner) refreshOutputs(evaluating bool) {
 	for _, sink := range r.plan.Sinks {
 		out := r.status.Outputs[sink.ID]
+		if out.Dependencies == "verified" {
+			if _, assigned := r.plan.Script.Inputs[sink.ID]; !assigned {
+				out.Observation = writer.Observation{Quality: "Unknown", Freshness: "unknown"}
+				out.Reason = "noResult"
+				r.status.Outputs[sink.ID] = out
+				continue
+			}
+		}
 		out.Observation, out.Reason = r.assess(out.Inputs, sink.Policy)
 		if out.Reason == "" {
 			if !evaluating {
@@ -194,7 +202,6 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 	batch := make(map[string]*writer.Observation, len(writes))
 	previous := make(map[string]*writer.Observation, len(writes))
 	blocked := false
-	triggered := false
 	decide := func(id string) {
 		out, ok := r.status.Outputs[id]
 		if !ok {
@@ -202,6 +209,8 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 		}
 		out.EvaluatedAt, out.Sequence = now.UTC(), r.sequence
 		switch {
+		case out.Reason == "noResult":
+			delete(writes, id)
 		case out.Reason != "waiting":
 			blocked = true
 			delete(writes, id)
@@ -214,12 +223,8 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			batch[id] = &obs
 			previous[id] = out.LastUsable
 			out.LastUsable = &obs
-			if changes != nil {
-				if slices.ContainsFunc(out.Inputs, func(input string) bool { _, ok := changes[input]; return ok }) {
-					triggered = true
-				} else if !r.plan.Ordered {
-					delete(writes, id)
-				}
+			if changes != nil && !r.plan.Ordered && !slices.ContainsFunc(out.Inputs, func(input string) bool { _, ok := changes[input]; return ok }) {
+				delete(writes, id)
 			}
 		}
 		r.status.Outputs[id] = out
@@ -239,9 +244,6 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			out.LastUsable = previous[id]
 			r.status.Outputs[id] = out
 		}
-		clear(writes)
-	} else if changes != nil && r.plan.Ordered && !triggered {
-		// An update outside the verified graph cannot trigger a sequence.
 		clear(writes)
 	}
 	r.mu.Unlock()

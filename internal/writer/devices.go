@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"slices"
 	"sync"
 	"time"
 
@@ -185,12 +184,9 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.state(p)
-	watched := !p.Ordered && slices.ContainsFunc(p.Sources, func(src plan.Source) bool {
-		return src.Freshness != (plan.Freshness{})
-	})
 	for id, v := range values {
 		if st := s.sinks[id]; st != nil {
-			if watched && st.status.Last != nil {
+			if !p.Ordered && st.status.Last != nil {
 				// A first reading can produce other Lua outputs too. An expired
 				// command may be among them. Keep the last actual write intact.
 				st.silent = Canonical(v)

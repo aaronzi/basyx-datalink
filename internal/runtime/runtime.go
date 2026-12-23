@@ -566,6 +566,8 @@ func (r *Runner) run(ctx context.Context) {
 				delete(looping, u.source)
 				old, had := values[u.source]
 				switch {
+				case !r.required(u.source):
+					// Keep the source diagnostics without starting a command.
 				case !seen[u.source]:
 					if u.value != nil {
 						first = append(first, u.source)
@@ -643,7 +645,7 @@ func (r *Runner) run(ctx context.Context) {
 			for id := range stale {
 				delete(primed, id)
 			}
-			if err := r.prime(ctx, primed); err != nil {
+			if err := r.prime(ctx, primed, first); err != nil {
 				r.log.Debug("priming the first values failed", "error", short(err))
 			}
 		}
@@ -918,11 +920,21 @@ func (r *Runner) loopCheck(u update) error {
 
 // prime evaluates silently: the results become the last written values of
 // the device sinks, and nothing is sent.
-func (r *Runner) prime(ctx context.Context, values map[string]any) error {
+func (r *Runner) prime(ctx context.Context, values map[string]any, first []string) error {
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
 		return &transformError{err}
 	}
+	// A previous value of another pair might have failed output policy.
+	// It must never become that pair's silent baseline.
+	r.mu.Lock()
+	for id := range writes {
+		inputs := r.status.Outputs[id].Inputs
+		if !slices.ContainsFunc(first, func(src string) bool { return slices.Contains(inputs, src) }) {
+			delete(writes, id)
+		}
+	}
+	r.mu.Unlock()
 	r.devices.Prime(&r.plan, writes)
 	return nil
 }

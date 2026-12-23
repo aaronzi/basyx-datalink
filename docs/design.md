@@ -902,7 +902,8 @@ fall back to all inputs. One script still runs as a unit. A Lua error or
 a result that fails conversion can still stop the entire evaluation.
 An ordered device sequence stays together even for independent results.
 It watches the union of their inputs. An unused source cannot start
-or interrupt the sequence. If expiry stops a sequence, remaining steps
+or interrupt the sequence. A sink with no assignment in verified code
+reports `noResult` and contributes no inputs. If expiry stops a sequence, remaining steps
 report `sequenceBlocked` unless they have a more specific reason.
 
 For the [Studio example](wago-pfc200.md#following-one-sample-in-basyx-studio)
