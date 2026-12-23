@@ -854,7 +854,8 @@ deadline. A failure or expiry stops pending
 commands that used the input, including the rest of an ordered sequence.
 Recovery cannot revive those commands. When a Lua calculation waits
 for a missing input, expiry or rejection of the triggering input also
-cancels the deferred change. Allow enough time for every
+cancels the deferred change. Missing quality or time required by just
+one output cancels only its part of an unordered change. Allow enough time for every
 step of a sequence, including any reset and rate-limit waits. Sends
 already in flight and AAS writes already handed to the writer may finish.
 

@@ -154,7 +154,7 @@ type Runner struct {
 	// For a plan that writes to devices: the device writer, the AAS
 	// writer's loop check, and the submodels whose AAS sources wait for a
 	// read, with the event that asked for it.
-	deferred map[string]string // causes waiting for a missing input, guarded by mu
+	deferred map[string]deferredChange // causes waiting for a missing input, guarded by mu
 	devices  Devices
 	wrote    func(submodel, path string, value any) (planID string, ok bool)
 	dirty    map[string]string
@@ -602,6 +602,7 @@ func (r *Runner) run(ctx context.Context) {
 			}
 		}
 		var check func(string) bool
+		var targets map[string]bool
 		owed := len(r.deferred) != 0
 		if owed {
 			before = owedBefore
@@ -610,14 +611,7 @@ func (r *Runner) run(ctx context.Context) {
 		r.refreshOutputs(!unchanged)
 		if writes && (len(changed) > 0 || owed) {
 			check = r.writeCheck(values, causes)
-			// Register before unlocking. A rejection during Lua or a timer
-			// expiry must be able to cancel even a newly deferred change.
-			for id, cause := range r.deferred {
-				if _, changed := causes[id]; !changed {
-					causes[id] = cause
-				}
-			}
-			r.deferred = maps.Clone(causes)
+			targets = r.commandTargets(causes, len(values) < len(r.plan.Sources) || len(stale) > 0)
 		}
 		for _, id := range first {
 			before.samples[id] = r.status.SourceValues[id]
@@ -681,7 +675,7 @@ func (r *Runner) run(ctx context.Context) {
 				err = r.calculate(evalCtx, fresh, first, nil)
 			case writes:
 				cause := strings.Join(slices.Compact(slices.Sorted(maps.Values(causes))), ", ")
-				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, first, causes)
+				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, first, targets)
 			default:
 				err = r.evaluate(evalCtx, fresh)
 			}
@@ -982,7 +976,7 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 	return r.calculate(ctx, values, nil, nil)
 }
 
-func (r *Runner) calculate(ctx context.Context, values map[string]any, first []string, changes map[string]string) error {
+func (r *Runner) calculate(ctx context.Context, values map[string]any, first []string, targets map[string]bool) error {
 	if !r.plan.Writes() && r.plan.Script == nil {
 		if len(values) > 1 {
 			ctx = writer.WithInitialDeadline(ctx)
@@ -1002,7 +996,7 @@ func (r *Runner) calculate(ctx context.Context, values map[string]any, first []s
 		r.evaluationFailed(first)
 		return &transformError{err}
 	}
-	err = r.submit(ctx, writes, "", first, changes)
+	err = r.submit(ctx, writes, "", first, targets)
 	if err != nil && !r.plan.Writes() {
 		return &transformError{err}
 	}

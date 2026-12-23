@@ -773,3 +773,48 @@ func TestOrderedPendingStepAfterReplacement(t *testing.T) {
 		}
 	})
 }
+
+func TestDeferredOutputPolicy(t *testing.T) {
+	for _, ordered := range []bool{false, true} {
+		for _, missing := range []string{"timestamp", "quality", "timestamp restored"} {
+			synctest.Test(t, func(t *testing.T) {
+				p := directDevicePairs("PUT")
+				p.Ordered = ordered
+				p.Script = compile(t, `function aimc_main(s)
+					local r={}
+					do r.x=s.x end
+					do r.y=s.x+s.y end
+					return r
+				end`)
+				q := "Good"
+				if missing != "quality" {
+					p.Sinks[0].Policy.MaxInputSkew = time.Second
+				} else {
+					p.Sinks[0].Policy.RequireGood = true
+					q = ""
+				}
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 10, quiet), nil, quiet)
+				defer r.Stop()
+				send := func(u update) { r.send(u); synctest.Wait() }
+				good := func(id string, v float64) update { return measurement(id, v, "Good", time.Now()) }
+				send(good("x", 0))
+				send(good("x", 1))
+				send(measurement("x", 1, q, time.Time{}))
+				if missing == "timestamp restored" {
+					send(good("x", 1))
+				}
+				send(good("y", 10))
+				time.Sleep(time.Second)
+				synctest.Wait()
+				var want []string
+				if !ordered {
+					want = []string{"http://device.local/y=11"}
+				}
+				if !slices.Equal(sender.sent, want) {
+					t.Fatalf("ordered=%v missing=%s: %v", ordered, missing, sender.sent)
+				}
+			})
+		}
+	}
+}

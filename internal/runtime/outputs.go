@@ -6,6 +6,7 @@ package runtime
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -76,6 +77,62 @@ func quality(meta endpoint.Metadata) string {
 	return "Unknown"
 }
 
+// An unordered output policy can reject the same change that another
+// sink still needs. Preserve the remaining targets until Lua can run.
+type deferredChange struct {
+	cause   string
+	targets map[string]bool
+}
+
+func missingEvidence(policy plan.OutputPolicy, meta endpoint.Metadata) bool {
+	return policy.RequireGood && quality(meta) != "Good" ||
+		policy.MaxInputSkew > 0 && (meta.OPCUAMetadata == nil || meta.SourceTimestamp.IsZero())
+}
+
+// Register before unlocking so that expiry or rejection during evaluation
+// can cancel a newly deferred command. Only Lua can wait for missing inputs.
+func (r *Runner) commandTargets(causes map[string]string, missing bool) map[string]bool {
+	targets := make(map[string]bool)
+	for id, change := range r.deferred {
+		if _, replaced := causes[id]; !replaced {
+			maps.Copy(targets, change.targets)
+			continue
+		}
+		delete(r.deferred, id)
+	}
+	if missing && r.plan.Script != nil {
+		if r.deferred == nil {
+			r.deferred = make(map[string]deferredChange)
+		}
+		for id, cause := range causes {
+			r.deferred[id] = deferredChange{cause, make(map[string]bool)}
+		}
+	}
+	for _, sink := range r.plan.Sinks {
+		for _, id := range r.status.Outputs[sink.ID].Inputs {
+			if _, changed := causes[id]; !changed {
+				continue
+			}
+			targets[sink.ID] = true
+			if change, waiting := r.deferred[id]; waiting {
+				if !missingEvidence(sink.Policy, r.status.SourceValues[id].Metadata) {
+					change.targets[sink.ID] = true
+				} else if r.plan.Ordered {
+					delete(r.deferred, id)
+				}
+			}
+		}
+	}
+	for id, change := range r.deferred {
+		if len(change.targets) == 0 {
+			delete(r.deferred, id)
+		} else {
+			causes[id] = change.cause
+		}
+	}
+	return targets
+}
+
 // Reject a waiting command even if the next delivery replaces this one
 // before evaluation. Cross-input skew is checked on the evaluated snapshot.
 func (r *Runner) invalidateCommands(u update) {
@@ -90,12 +147,17 @@ func (r *Runner) invalidateCommands(u update) {
 		}
 	}
 	for _, sink := range r.plan.Sinks {
-		if !failed && !(sink.Policy.RequireGood && quality(u.meta) != "Good") && !(sink.Policy.MaxInputSkew > 0 && missingTime) {
+		if !failed && !missingEvidence(sink.Policy, u.meta) {
 			continue
 		}
 		out := r.status.Outputs[sink.ID]
 		if slices.Contains(out.Inputs, u.source) {
-			delete(r.deferred, u.source)
+			if change, ok := r.deferred[u.source]; ok {
+				delete(change.targets, sink.ID)
+				if failed || r.plan.Ordered || len(change.targets) == 0 {
+					delete(r.deferred, u.source)
+				}
+			}
 			out.invalidations++
 			r.status.Outputs[sink.ID] = out
 		}
@@ -205,7 +267,7 @@ func (r *Runner) refreshOutputs(evaluating bool) {
 // A decision precedes scalar deduplication. Keep its snapshot even when
 // the ordered writer waits through an expiry. Conversion errors roll back
 // only the candidate result, leaving the current source diagnostics intact.
-func (r *Runner) submit(ctx context.Context, writes map[string]any, only string, first []string, changes map[string]string) error {
+func (r *Runner) submit(ctx context.Context, writes map[string]any, only string, first []string, targets map[string]bool) error {
 	r.mu.Lock()
 	now := time.Now()
 	r.expire(now)
@@ -213,7 +275,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 	batch := make(map[string]*writer.Observation, len(writes))
 	previous := make(map[string]*writer.Observation, len(writes))
 	blocked := false
-	silent := len(first) > 0 && changes == nil
+	silent := len(first) > 0 && targets == nil
 	decide := func(id string) {
 		out, ok := r.status.Outputs[id]
 		if !ok {
@@ -230,7 +292,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 				out.calculationReason = "noResult"
 			}
 		}
-		triggered := changes != nil && out.dependsOnChange(changes)
+		triggered := targets[id]
 		if r.plan.Writes() && !r.plan.Ordered && r.plan.Script != nil {
 			// A first reading can replace a Lua default without issuing a
 			// command. Keep a waiting send only if the result still matches.
@@ -254,7 +316,7 @@ func (r *Runner) submit(ctx context.Context, writes map[string]any, only string,
 			batch[id] = &obs
 			previous[id] = out.LastUsable
 			out.LastUsable = &obs
-			if silent && !out.usesFirst(first) || changes != nil && !r.plan.Ordered && !triggered {
+			if silent && !out.usesFirst(first) || targets != nil && !r.plan.Ordered && !triggered {
 				delete(writes, id)
 			}
 		}
