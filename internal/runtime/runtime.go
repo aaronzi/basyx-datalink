@@ -465,13 +465,8 @@ func (r *Runner) run(ctx context.Context) {
 			r.setState("failing", "", evalErr)
 		case len(looping) > 0:
 			r.setState("failing", "", looping[slices.Min(slices.Collect(maps.Keys(looping)))])
-		case len(r.stale) > 0:
-			for id, err := range r.stale {
-				r.setState("degraded", id, short(err))
-				break
-			}
 		default:
-			r.setState("running", "", "")
+			r.setSourceState(false)
 		}
 		state = r.status.State
 	}
@@ -552,6 +547,10 @@ func (r *Runner) run(ctx context.Context) {
 		clear(r.latest)
 		if r.watches != nil {
 			r.expire(time.Now())
+			// Publish recovery with the reading, before a write can block.
+			if r.status.State == "degraded" && r.watches[r.status.Source] != nil {
+				r.setSourceState(r.plan.Script != nil && len(values) < len(r.plan.Sources))
+			}
 			stale = nil
 			if len(r.stale) > 0 {
 				stale = maps.Clone(r.stale)
@@ -658,14 +657,6 @@ func (r *Runner) run(ctx context.Context) {
 			}
 			if len(stale) > 0 || writes && (state != "" || len(looping) > 0) {
 				settle()
-			} else if r.watches != nil {
-				// A timeout can precede the first evaluation. Once it clears,
-				// waiting for another input must not blame the recovered one.
-				r.mu.Lock()
-				if r.status.State == "degraded" && r.watches[r.status.Source] != nil && len(r.stale) == 0 {
-					r.setState("starting", "", "")
-				}
-				r.mu.Unlock()
 			}
 			outcome, result = resultWaiting, "waiting"
 			// The change is written once the missing source has a value.
@@ -744,6 +735,19 @@ func short(err error) string {
 		s = s[:1<<10] + fmt.Sprintf("… (%d bytes)", len(s))
 	}
 	return s
+}
+
+// setSourceState reports any remaining stale source after a batch.
+func (r *Runner) setSourceState(waiting bool) {
+	for id, err := range r.stale {
+		r.setState("degraded", id, short(err))
+		return
+	}
+	if waiting {
+		r.setState("starting", "", "")
+	} else {
+		r.setState("running", "", "")
+	}
 }
 
 // setState runs under r.mu, including when a deadline fires during an evaluation.

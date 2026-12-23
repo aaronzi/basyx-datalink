@@ -394,3 +394,47 @@ func TestFreshnessSharedDeviceSlot(t *testing.T) {
 		}
 	})
 }
+
+func TestFreshnessOrderedTrigger(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sender := &recordingSender{}
+		devices := writer.NewDevices(sender, 1, quiet)
+		p := plan.Plan{Ordered: true, Sources: []plan.Source{{ID: "setpoint", Freshness: plan.Freshness{MaxSilence: 500 * time.Millisecond}}, {ID: "trigger"}}}
+		for _, id := range []string{"setpoint", "trigger"} {
+			p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "PUT"}})
+		}
+		r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+		defer r.Stop()
+		r.send(update{source: "setpoint", value: 0}, update{source: "trigger", value: true})
+		synctest.Wait()
+		r.send(update{source: "setpoint", value: 1})
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if !slices.Equal(sender.sent, []string{"http://device.local/setpoint=1"}) {
+			t.Fatal(sender.sent)
+		}
+	})
+}
+
+func TestFreshnessRecoveryBeforeWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := plan.Plan{QueueCapacity: 2, Sources: []plan.Source{{ID: "x", Freshness: plan.Freshness{MaxSourceAge: time.Minute}}}, Sinks: []plan.Sink{{ID: "x"}}}
+		sinks := newSinks()
+		sinks.gate = make(chan struct{})
+		r := Start(t.Context(), p, &fakeSources{}, sinks, quiet)
+		defer r.Stop()
+		defer close(sinks.gate)
+		r.send(update{source: "x", value: 1})
+		synctest.Wait()
+		if st := r.Status(); st.State != "degraded" || st.SourceFreshness["x"].Reason != "missingTimestamp" {
+			t.Fatal(st)
+		}
+		r.send(update{source: "x", value: 2, meta: endpoint.Metadata{OPCUAMetadata: &endpoint.OPCUAMetadata{SourceTimestamp: time.Now().UTC()}}})
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if st := r.Status(); st.Queued != 1 || st.State != "running" || st.Error != "" || st.Source != "" || len(st.SourceFailures) > 0 || st.SourceFreshness != nil {
+			t.Fatal(st)
+		}
+	})
+}

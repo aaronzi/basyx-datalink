@@ -197,8 +197,8 @@ func (r *Runner) writeCheck(values map[string]any) func(string) bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		now := time.Now()
-		// Direct pairs are independent. Lua can combine any of its inputs.
-		if r.plan.Script == nil {
+		// An ordered sequence is one command, including unchanged triggers.
+		if r.plan.Script == nil && !r.plan.Ordered {
 			n, watched := inputs[sink]
 			return !watched || r.watches[sink].valid(now, n)
 		}
