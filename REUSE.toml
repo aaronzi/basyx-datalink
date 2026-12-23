@@ -33,3 +33,10 @@ path = ["benchmarks/results/*/*.csv", "benchmarks/results/*/run.json"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
 SPDX-License-Identifier = "MIT"
+
+# Photographs of the WAGO test bench supplied by its owner.
+[[annotations]]
+path = "docs/assets/wago/*.webp"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 the Eclipse BaSyx Authors"
+SPDX-License-Identifier = "MIT"
