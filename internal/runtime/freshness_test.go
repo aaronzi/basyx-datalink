@@ -451,3 +451,38 @@ func TestFreshnessRecoveryBeforeWrite(t *testing.T) {
 		}
 	})
 }
+
+func TestFreshnessPrimeIndependentPairs(t *testing.T) {
+	for _, together := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			sender := &recordingSender{}
+			devices := writer.NewDevices(sender, 1, quiet)
+			p := plan.Plan{Sources: []plan.Source{{ID: "a", Freshness: plan.Freshness{MaxSilence: 500 * time.Millisecond}}, {ID: "b"}}}
+			for _, id := range []string{"a", "b"} {
+				p.Sinks = append(p.Sinks, plan.Sink{ID: id, Device: &aid.Property{Binding: aid.BindingHTTP, Href: "http://device.local/" + id, Method: "POST"}})
+			}
+			r := start(t.Context(), p, &fakeSources{}, nil, devices, nil, quiet)
+			defer r.Stop()
+			for i := range 3 {
+				r.send(update{source: "a", value: i})
+				synctest.Wait()
+			}
+			time.Sleep(1100 * time.Millisecond)
+			synctest.Wait()
+			r.send(update{source: "a", value: 2}) // recover without sending the expired 2
+			synctest.Wait()
+			first, change := update{source: "b", value: 0}, update{source: "a", value: 1}
+			if together {
+				r.send(first, change)
+			} else {
+				r.send(first)
+				synctest.Wait()
+				r.send(change)
+			}
+			synctest.Wait()
+			if !slices.Equal(sender.sent, []string{"http://device.local/a=1"}) {
+				t.Fatalf("together=%t: %v", together, sender.sent)
+			}
+		})
+	}
+}

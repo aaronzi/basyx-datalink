@@ -589,7 +589,7 @@ func (r *Runner) run(ctx context.Context) {
 			for id := range stale {
 				delete(primed, id)
 			}
-			if err := r.prime(ctx, primed); err != nil {
+			if err := r.prime(ctx, primed, first); err != nil {
 				r.log.Debug("priming the first values failed", "error", short(err))
 			}
 		}
@@ -648,7 +648,7 @@ func (r *Runner) run(ctx context.Context) {
 			clear(reads)
 			switch {
 			case silent:
-				err = r.prime(evalCtx, fresh)
+				err = r.prime(evalCtx, fresh, first)
 			case writes:
 				all := maps.Clone(owedCauses)
 				maps.Copy(all, causes)
@@ -872,10 +872,22 @@ func (r *Runner) loopCheck(u update) error {
 
 // prime evaluates silently: the results become the last written values of
 // the device sinks, and nothing is sent.
-func (r *Runner) prime(ctx context.Context, values map[string]any) error {
+func (r *Runner) prime(ctx context.Context, values map[string]any, first []string) error {
 	writes, err := Evaluate(ctx, &r.plan, values)
 	if err != nil {
 		return &transformError{err}
+	}
+	if r.watches != nil && !r.plan.Ordered && r.plan.Script == nil {
+		// A recovered reading may never have reached the device. Priming
+		// another pair must not overwrite the last command actually sent.
+		for id := range r.watches {
+			delete(writes, id)
+		}
+		for _, id := range first {
+			if v, ok := values[id]; ok {
+				writes[id] = v
+			}
+		}
 	}
 	r.devices.Prime(&r.plan, writes)
 	return nil
