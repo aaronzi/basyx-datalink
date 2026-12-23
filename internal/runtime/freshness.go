@@ -122,7 +122,7 @@ func (r *Runner) expire(now time.Time) {
 	r.schedule()
 	for _, sink := range r.plan.Sinks {
 		out := r.status.Outputs[sink.ID]
-		if o, reason := r.assess(r.status.SourceValues, out.Inputs, sink.Policy); o.Freshness == "stale" {
+		if o, reason := r.assess(r.status.SourceValues, out.Inputs, sink); o.Freshness == "stale" {
 			out.Observation, out.Reason = o, reason
 			r.status.Outputs[sink.ID] = out
 		}

@@ -16,8 +16,8 @@ was the measurement?
 
 Keep the Asset Interfaces Description (AID) and Asset Interfaces Mapping
 Configuration (AIMC) unchanged. Use DataLink's opt-in deployment limits
-for source freshness. If AAS consumers need the result, test a companion
-submodel with a second processor before agreeing on shared semantics.
+for source freshness. The optional [DataQuality submodel](data-quality.md) implements a BaSyx
+proposal. Test it with a second processor before agreeing on shared semantics.
 
 ## What the published templates carry
 
@@ -172,8 +172,8 @@ Each entry gives `reason` (`silence`, `sourceAge`, `missingTimestamp` or
 A usable observation clears both diagnostics for that source.
 `datalink_sources_stale` counts stale sources per replica.
 `datalink_freshness_transitions_total{result}` counts `stale` and
-`recovered` transitions. The companion AAS submodel in [#96][96]
-remains a proposal.
+`recovered` transitions. The [#96][96] implementation can publish [output evidence](data-quality.md)
+for AAS readers. The template remains a project proposal.
 
 ### Change-only sources
 
@@ -360,12 +360,10 @@ features separately from failures.
   verify the same dependencies and agree on explicit payload bindings?
   The [control](freshness-camel.md#implications-for-the-proposals)
   checks ordinary forwarding only.
-* [#96][96] Can existing concepts be reused? Decide how a reader correlates
-  a scalar with a separately written entry, detects partial writes and
-  computes expiry offline. A target reference identifies the Property.
-  A sequence on the companion alone cannot prove which write it describes.
-  A timestamped deadline could avoid per-second
-  writes. A frozen fresh flag cannot.
+* [#96][96] Try the [provisional template](data-quality.md) with another
+  producer. It uses one typed snapshot with absolute deadlines. A separate
+  scalar's observation identity remains unknown. Review the cost of copying
+  the value, permissions, clock bounds and JSON representation before adoption.
 * Reconcile the matrix with both implementations before selecting any
   exchange format or identifiers. A request to IDTA needs a separate decision.
 

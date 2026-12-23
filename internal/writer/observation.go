@@ -8,18 +8,20 @@ import (
 	"context"
 	"time"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/dataquality"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 )
 
 // Observation travels with one result. A retry or an equal later evaluation
 // must never change the evidence for a write already in progress.
 type Observation struct {
-	Quality         string    `json:"quality"`
-	Freshness       string    `json:"freshness"`
-	ReceivedAt      time.Time `json:"receivedAt,omitzero"`
-	SourceTimestamp time.Time `json:"sourceTimestamp,omitzero"`
-	EvaluatedAt     time.Time `json:"evaluatedAt,omitzero"`
-	Sequence        uint64    `json:"sequence,omitempty"`
+	Evidence        *dataquality.Observation `json:"-"` // immutable inputs for opted-in sinks
+	Quality         string                   `json:"quality"`
+	Freshness       string                   `json:"freshness"`
+	ReceivedAt      time.Time                `json:"receivedAt,omitzero"`
+	SourceTimestamp time.Time                `json:"sourceTimestamp,omitzero"`
+	EvaluatedAt     time.Time                `json:"evaluatedAt,omitzero"`
+	Sequence        uint64                   `json:"sequence,omitempty"`
 }
 
 type observationsKey struct{}
@@ -38,6 +40,7 @@ func observations(ctx context.Context) map[string]*Observation {
 // Delivery is one locked snapshot. Only the existing sinkValues field
 // publishes the value of the last successful write.
 type Delivery struct {
+	Matching  *Observation `json:"-"` // most recent converted result, only if equal to Value
 	Blocked   *Observation `json:"-"`
 	Pending   *Observation `json:"pending,omitempty"`
 	Active    *Observation `json:"active,omitempty"`
@@ -54,6 +57,9 @@ func (w *Writer) Delivery(p *plan.Plan, sink string) Delivery {
 	k := key{p.Fingerprint, sink}
 	v := w.written[k]
 	d := Delivery{Value: v.value, WrittenAt: v.at, Written: v.observation, Failed: w.failed[k].observation}
+	if last, ok := w.converted[k]; ok && last.value == v.value && v.observation != nil {
+		d.Matching = last.observation
+	}
 	if it := w.pending[k]; it != nil {
 		d.Pending = it.observation
 	}

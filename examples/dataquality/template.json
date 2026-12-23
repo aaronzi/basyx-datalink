@@ -1,0 +1,132 @@
+{
+  "submodels": [
+    {
+      "modelType": "Submodel",
+      "id": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Template",
+      "idShort": "DataQuality",
+      "kind": "Template",
+      "semanticId": {
+        "type": "ExternalReference",
+        "keys": [
+          {
+            "type": "GlobalReference",
+            "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Submodel"
+          }
+        ]
+      },
+      "submodelElements": [
+        {
+          "modelType": "SubmodelElementCollection",
+          "idShort": "Entry__000__",
+          "semanticId": {
+            "type": "ExternalReference",
+            "keys": [
+              {
+                "type": "GlobalReference",
+                "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Entry"
+              }
+            ]
+          },
+          "qualifiers": [
+            {
+              "kind": "TemplateQualifier",
+              "type": "SMT/Cardinality",
+              "valueType": "xs:string",
+              "value": "OneToMany",
+              "semanticId": {
+                "type": "ExternalReference",
+                "keys": [
+                  {
+                    "type": "GlobalReference",
+                    "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"
+                  }
+                ]
+              }
+            }
+          ],
+          "description": [
+            {
+              "language": "en",
+              "text": "Evidence for one target Property."
+            }
+          ],
+          "value": [
+            {
+              "modelType": "ReferenceElement",
+              "idShort": "Target",
+              "semanticId": {
+                "type": "ExternalReference",
+                "keys": [
+                  {
+                    "type": "GlobalReference",
+                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Target"
+                  }
+                ]
+              },
+              "qualifiers": [
+                {
+                  "kind": "TemplateQualifier",
+                  "type": "SMT/Cardinality",
+                  "valueType": "xs:string",
+                  "value": "One",
+                  "semanticId": {
+                    "type": "ExternalReference",
+                    "keys": [
+                      {
+                        "type": "GlobalReference",
+                        "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"
+                      }
+                    ]
+                  }
+                }
+              ],
+              "description": [
+                {
+                  "language": "en",
+                  "text": "Exact model reference to the operational Property."
+                }
+              ]
+            },
+            {
+              "modelType": "Property",
+              "idShort": "Snapshot",
+              "semanticId": {
+                "type": "ExternalReference",
+                "keys": [
+                  {
+                    "type": "GlobalReference",
+                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Snapshot"
+                  }
+                ]
+              },
+              "valueType": "xs:string",
+              "qualifiers": [
+                {
+                  "kind": "TemplateQualifier",
+                  "type": "SMT/Cardinality",
+                  "valueType": "xs:string",
+                  "value": "One",
+                  "semanticId": {
+                    "type": "ExternalReference",
+                    "keys": [
+                      {
+                        "type": "GlobalReference",
+                        "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"
+                      }
+                    ]
+                  }
+                }
+              ],
+              "description": [
+                {
+                  "language": "en",
+                  "text": "One DataQuality 1.0 JSON snapshot. No value before first publication."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

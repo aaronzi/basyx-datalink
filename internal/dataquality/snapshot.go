@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package dataquality
+
+import "time"
+
+// Input identifies a contributor by position. Durations use integer nanoseconds.
+type Input struct {
+	Quality      string        `json:"quality"`
+	ReceivedAt   time.Time     `json:"receivedAt,omitzero"`
+	SourceTime   time.Time     `json:"sourceTime,omitzero"`
+	ServerTime   time.Time     `json:"serverTime,omitzero"`
+	MaxSilence   time.Duration `json:"maxSilenceNs,omitempty"`
+	MaxSourceAge time.Duration `json:"maxSourceAgeNs,omitempty"`
+}
+
+// Deadline is independent of evaluation, publication and retry times.
+func Deadline(inputs []Input) time.Time {
+	var until time.Time
+	earlier := func(t time.Time, d time.Duration) {
+		if d > 0 && !t.IsZero() && (until.IsZero() || t.Add(d).Before(until)) {
+			until = t.Add(d)
+		}
+	}
+	for _, in := range inputs {
+		earlier(in.ReceivedAt, in.MaxSilence)
+		earlier(in.SourceTime, in.MaxSourceAge)
+	}
+	return until
+}
+
+// Observation describes one decision or one historical evaluation.
+type Observation struct {
+	Quality     string    `json:"quality"`
+	Freshness   string    `json:"freshness"`
+	ReceivedAt  time.Time `json:"receivedAt,omitzero"`
+	SourceTime  time.Time `json:"sourceTime,omitzero"`
+	EvaluatedAt time.Time `json:"evaluatedAt,omitzero"`
+	ValidUntil  time.Time `json:"validUntil,omitzero"`
+	Inputs      []Input   `json:"inputs,omitempty"`
+}
+
+// Success records a scalar acknowledged by the repository.
+type Success struct {
+	Observation
+	Value     string    `json:"value"`
+	WrittenAt time.Time `json:"writtenAt"`
+}
+
+// Snapshot is the entire mutable part of one Entry.
+type Snapshot struct {
+	Target       Address       `json:"target"`
+	ValueType    string        `json:"valueType"`
+	PublishedAt  time.Time     `json:"publishedAt"`
+	RequireGood  bool          `json:"requireGood"`
+	MaxInputSkew time.Duration `json:"maxInputSkewNs,omitempty"`
+	Current      Observation   `json:"current"`
+	Reason       string        `json:"reason,omitempty"`
+	LastUsable   *Observation  `json:"lastUsable,omitempty"`
+	SameValue    bool          `json:"sameValue"`
+	Pending      *Observation  `json:"pending,omitempty"`
+	Active       *Observation  `json:"active,omitempty"`
+	Failed       *Observation  `json:"failed,omitempty"`
+	Written      *Success      `json:"written,omitempty"`
+}

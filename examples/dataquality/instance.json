@@ -1,0 +1,166 @@
+{
+  "submodels": [
+    {
+      "modelType": "Submodel",
+      "id": "https://example.org/quality",
+      "idShort": "DataQuality",
+      "kind": "Instance",
+      "semanticId": {
+        "type": "ExternalReference",
+        "keys": [
+          {
+            "type": "GlobalReference",
+            "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Submodel"
+          }
+        ]
+      },
+      "submodelElements": [
+        {
+          "modelType": "SubmodelElementCollection",
+          "idShort": "Meter",
+          "semanticId": {
+            "type": "ExternalReference",
+            "keys": [
+              {
+                "type": "GlobalReference",
+                "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Entry"
+              }
+            ]
+          },
+          "value": [
+            {
+              "modelType": "ReferenceElement",
+              "idShort": "Target",
+              "semanticId": {
+                "type": "ExternalReference",
+                "keys": [
+                  {
+                    "type": "GlobalReference",
+                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Target"
+                  }
+                ]
+              },
+              "value": {
+                "type": "ModelReference",
+                "keys": [
+                  {
+                    "type": "Submodel",
+                    "value": "https://example.org/data"
+                  },
+                  {
+                    "type": "Property",
+                    "value": "Reading"
+                  }
+                ]
+              }
+            },
+            {
+              "modelType": "Property",
+              "idShort": "Snapshot",
+              "semanticId": {
+                "type": "ExternalReference",
+                "keys": [
+                  {
+                    "type": "GlobalReference",
+                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Snapshot"
+                  }
+                ]
+              },
+              "valueType": "xs:string"
+            }
+          ]
+        },
+        {
+          "modelType": "SubmodelElementCollection",
+          "idShort": "Other",
+          "semanticId": {
+            "type": "ExternalReference",
+            "keys": [
+              {
+                "type": "GlobalReference",
+                "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Entry"
+              }
+            ]
+          },
+          "value": [
+            {
+              "modelType": "ReferenceElement",
+              "idShort": "Target",
+              "semanticId": {
+                "type": "ExternalReference",
+                "keys": [
+                  {
+                    "type": "GlobalReference",
+                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Target"
+                  }
+                ]
+              },
+              "value": {
+                "type": "ModelReference",
+                "keys": [
+                  {
+                    "type": "Submodel",
+                    "value": "https://example.org/meter/\u03b2?slot=1#lab"
+                  },
+                  {
+                    "type": "SubmodelElementList",
+                    "value": "Channels"
+                  },
+                  {
+                    "type": "SubmodelElementCollection",
+                    "value": "0"
+                  },
+                  {
+                    "type": "Property",
+                    "value": "Reading"
+                  }
+                ]
+              }
+            },
+            {
+              "modelType": "Property",
+              "idShort": "Snapshot",
+              "semanticId": {
+                "type": "ExternalReference",
+                "keys": [
+                  {
+                    "type": "GlobalReference",
+                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Snapshot"
+                  }
+                ]
+              },
+              "valueType": "xs:string"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modelType": "Submodel",
+      "id": "https://example.org/meter/\u03b2?slot=1#lab",
+      "kind": "Instance",
+      "idShort": "OtherMeter",
+      "submodelElements": [
+        {
+          "modelType": "SubmodelElementList",
+          "idShort": "Channels",
+          "typeValueListElement": "SubmodelElementCollection",
+          "orderRelevant": true,
+          "value": [
+            {
+              "modelType": "SubmodelElementCollection",
+              "value": [
+                {
+                  "modelType": "Property",
+                  "idShort": "Reading",
+                  "valueType": "xs:double",
+                  "value": "22"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/eclipse-basyx/basyx-datalink/internal/dataquality"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
@@ -17,6 +18,7 @@ import (
 
 // Output separates the current decision from historical results and writes.
 type Output struct {
+	Publication *PublicationStatus `json:"publication,omitempty"`
 	writer.Observation
 	Dependencies string              `json:"dependencies"`
 	Inputs       []string            `json:"inputs,omitempty"`
@@ -39,7 +41,15 @@ func (out Output) dependsOnChange(changes map[string]string) bool {
 
 func (r *Runner) initOutputs() {
 	r.status.Outputs = OutputDependencies(&r.plan)
-	r.refreshOutputs(true)
+	for _, sink := range r.plan.Sinks {
+		if sink.Entry != "" && sink.Device == nil {
+			out := r.status.Outputs[sink.ID]
+			out.Publication = &PublicationStatus{State: "pending"}
+			r.status.Outputs[sink.ID] = out
+			r.publications = append(r.publications, &publication{runner: r, sink: sink})
+		}
+	}
+	r.refreshOutputs(true, nil)
 }
 
 // OutputDependencies gives the runner and dry runs the same source sets.
@@ -184,8 +194,12 @@ func (r *Runner) invalidateCommands(u update) {
 
 // Use the latest attempt for the current decision, never to relabel an
 // earlier result. r.mu protects both the source snapshot and its watches.
-func (r *Runner) assess(samples map[string]Value, ids []string, policy plan.OutputPolicy) (writer.Observation, string) {
+func (r *Runner) assess(samples map[string]Value, ids []string, sink plan.Sink) (writer.Observation, string) {
+	policy := sink.Policy
 	o := writer.Observation{Quality: "Good", Freshness: "fresh"}
+	if sink.Entry != "" {
+		o.Evidence = &dataquality.Observation{}
+	}
 	var newest time.Time
 	missingTime, missingReceipt := false, false
 	missing, failed := false, false
@@ -209,6 +223,18 @@ func (r *Runner) assess(samples map[string]Value, ids []string, policy plan.Outp
 			o.Freshness = "unknown"
 		}
 		q := quality(m)
+		if o.Evidence != nil {
+			in := dataquality.Input{Quality: q, ReceivedAt: m.ReceivedAt}
+			if m.OPCUAMetadata != nil {
+				in.SourceTime = m.SourceTimestamp.UTC()
+				in.ServerTime = m.ServerTimestamp.UTC()
+			}
+			if w := r.watches[id]; w != nil {
+				in.MaxSilence = w.limits.MaxSilence
+				in.MaxSourceAge = w.limits.MaxSourceAge
+			}
+			o.Evidence.Inputs = append(o.Evidence.Inputs, in)
+		}
 		if q == "Bad" || q == "Uncertain" && o.Quality != "Bad" || q == "Unknown" && o.Quality == "Good" {
 			o.Quality = q
 		}
@@ -235,6 +261,12 @@ func (r *Runner) assess(samples map[string]Value, ids []string, policy plan.Outp
 	if missingReceipt {
 		o.ReceivedAt = time.Time{}
 	}
+	if e := o.Evidence; e != nil {
+		e.Quality, e.Freshness, e.ReceivedAt, e.SourceTime = o.Quality, o.Freshness, o.ReceivedAt, o.SourceTimestamp
+		if !failed && !missing {
+			e.ValidUntil = dataquality.Deadline(e.Inputs)
+		}
+	}
 	switch {
 	case o.Quality == "Bad" || o.Quality == "Uncertain":
 		return o, "rejectedQuality"
@@ -256,9 +288,13 @@ func (r *Runner) assess(samples map[string]Value, ids []string, policy plan.Outp
 
 // Publish suppression even if there is no value to evaluate or a PATCH
 // blocks the runner. A timer never calls Lua or submits a write.
-func (r *Runner) refreshOutputs(evaluating bool) {
+func (r *Runner) refreshOutputs(evaluating bool, invalid map[string]update) {
 	for _, sink := range r.plan.Sinks {
 		out := r.status.Outputs[sink.ID]
+		// Overflow invalidates only the outputs that depended on the dropped input.
+		if invalid != nil && !slices.ContainsFunc(out.Inputs, func(id string) bool { _, ok := invalid[id]; return ok }) {
+			continue
+		}
 		if out.Dependencies == "verified" {
 			if _, assigned := r.plan.Script.Inputs[sink.ID]; !assigned {
 				out.Observation = writer.Observation{Quality: "Unknown", Freshness: "unknown"}
@@ -267,7 +303,7 @@ func (r *Runner) refreshOutputs(evaluating bool) {
 				continue
 			}
 		}
-		out.Observation, out.Reason = r.assess(r.status.SourceValues, out.Inputs, sink.Policy)
+		out.Observation, out.Reason = r.assess(r.status.SourceValues, out.Inputs, sink)
 		if out.Reason == "" {
 			if !evaluating {
 				out.Reason = out.calculationReason

@@ -75,6 +75,7 @@ type Writer struct {
 	order     []key
 	live      map[key]bool
 	last      map[key]targetValue // last value observed, written or refused
+	converted map[key]written     // latest converted result before deduplication, for DataQuality only
 	written   map[key]written     // last value written, for the status
 	failures  map[key]int         // failed writes since the last success
 	held      map[key]time.Time   // no write before this time, after a failure
@@ -183,6 +184,12 @@ func (w *Writer) Write(ctx context.Context, p *plan.Plan, values map[string]any)
 	}
 	for _, it := range items {
 		k := key{p.Fingerprint, it.sink.ID}
+		if it.sink.Entry != "" {
+			if w.converted == nil {
+				w.converted = map[key]written{}
+			}
+			w.converted[k] = written{observation: it.observation, value: it.lexical}
+		}
 		prev, pending := w.pending[k]
 		// A refused value goes again after retry, in case the server's
 		// access rules or model changed meanwhile.
@@ -345,6 +352,7 @@ func (w *Writer) Forget(p *plan.Plan) {
 			delete(w.pending, k)
 			delete(w.last, k)
 			delete(w.written, k)
+			delete(w.converted, k)
 			delete(w.failures, k)
 			delete(w.held, k)
 			delete(w.failed, k)

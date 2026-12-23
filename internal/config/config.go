@@ -25,7 +25,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/eclipse-aascw/aas-core3.2-golang/verification"
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
+	"github.com/eclipse-basyx/basyx-datalink/internal/dataquality"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/secrets"
@@ -94,6 +96,7 @@ type Config struct {
 		} `yaml:"writes"`
 	} `yaml:"aas"`
 
+	DataQuality  plan.Companion                          `yaml:"dataQuality"`
 	OutputPolicy map[string]map[string]plan.OutputPolicy `yaml:"outputPolicy"`
 	Freshness    map[string]map[string]plan.Freshness    `yaml:"freshness"`
 
@@ -466,6 +469,20 @@ func (c *Config) check() error {
 	}
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	if q := c.DataQuality; q.Submodel != "" || q.AllowValueCopy || q.Entries != nil {
+		if registries || strings.TrimSpace(q.Submodel) == "" || !q.AllowValueCopy || len(q.Entries) == 0 {
+			problems = append(problems, "dataQuality needs a fixed repository, submodel, entries and allowValueCopy: true")
+		}
+		targets := map[dataquality.Address]bool{}
+		sinks := map[[2]string]bool{}
+		for name, b := range q.Entries {
+			key := [2]string{b.Mapping, b.Sink}
+			if !verification.MatchesIDShort(name) || len(name) > 128 || !mappingID(b.Mapping) || strings.TrimSpace(b.Sink) == "" || strings.TrimSpace(b.Target.Submodel) == "" || b.Target.Submodel == q.Submodel || !dataquality.CanonicalPath(b.Target.Path) || targets[b.Target] || sinks[key] {
+				problems = append(problems, "dataQuality requires unique entries with an exact mapping, sink and separate Property target")
+			}
+			targets[b.Target], sinks[key] = true, true
+		}
 	}
 	for id, sinks := range c.OutputPolicy {
 		if !mappingID(id) || len(sinks) == 0 {

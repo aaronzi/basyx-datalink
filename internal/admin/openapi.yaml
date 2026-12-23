@@ -5,7 +5,7 @@
 openapi: 3.1.0
 info:
   title: Eclipse BaSyx DataLink admin API
-  version: 0.8.0
+  version: 0.9.0
   description: >-
     DataLink's admin API: the probes, the status of the plans on this
     replica, a full discovery on request, browsing an OPC UA server or the
@@ -558,6 +558,18 @@ components:
                     type: string
                     enum: [waiting, missingInput, sourceFailure, rejectedQuality, stale, missingQuality, missingTimestamp, inputSkew, noResult, evaluationError, sequenceBlocked]
                     description: Why there is no usable result or the sequence is blocked.
+                  publication:
+                    type: object
+                    description: Optional DataQuality companion, independent of scalar delivery.
+                    required: [state]
+                    properties:
+                      state:
+                        type: string
+                        enum: [pending, available, unavailable, invalid, failed]
+                      lastSuccess:
+                        type: string
+                        format: date-time
+                        description: Completion of the last successful companion PATCH by this runner.
                   lastUsable:
                     $ref: '#/components/schemas/Observation'
                   pending:

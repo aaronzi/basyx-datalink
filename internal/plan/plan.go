@@ -30,6 +30,7 @@ import (
 
 // Options are DataLink's settings that a plan depends on.
 type Options struct {
+	Companion      Companion
 	OutputPolicy   map[string]map[string]OutputPolicy // mapping ID, then SinkId
 	Freshness      map[string]map[string]Freshness    // mapping ID, then SourceId
 	Queues         map[string]int                     // AAS delivery capacity by mapping ID
@@ -115,6 +116,7 @@ type OutputPolicy struct {
 // Sink is a resolved sink: a Property of a submodel, or an AID property
 // definition, a device sink.
 type Sink struct {
+	Entry     string // reserved DataQuality entry, empty for ordinary sinks
 	Policy    OutputPolicy
 	ID        string
 	Submodel  string // of the element, or of the AID for a device sink
@@ -131,6 +133,18 @@ type Getter func(id string) (types.ISubmodel, error)
 // of one mapping are its findings; Compile fails only if the submodel can not
 // be parsed at all.
 func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, error) {
+	if reserved := options.Companion.Submodel; reserved != "" {
+		if submodel.ID() == reserved {
+			return nil, errors.New("reserved dataQuality submodel")
+		}
+		read := get
+		get = func(id string) (types.ISubmodel, error) {
+			if id == reserved {
+				return nil, errors.New("reserved dataQuality submodel")
+			}
+			return read(id)
+		}
+	}
 	mappings, err := aimc.Parse(submodel)
 	if err != nil {
 		return nil, err
@@ -140,6 +154,12 @@ func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, err
 	for _, m := range mappings {
 		p, in := compile(submodel.ID(), m, get, options)
 		for i, sink := range p.Sinks {
+			if options.Companion.Submodel != "" {
+				options.Companion.bind(&p, &p.Sinks[i])
+				if entry := p.Sinks[i].Entry; entry != "" {
+					in = append(in, "dataQuality", entry, p.ID)
+				}
+			}
 			if policy, ok := options.OutputPolicy[p.ID][sink.ID]; ok {
 				p.Sinks[i].Policy = policy
 				in = append(in, "outputPolicy", sink.ID, policy)
@@ -374,7 +394,12 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 			*ids = append(*ids, id)
 		}
 	}
-	reads := func(id string) { add(&p.Reads, id) }
+	reads := func(id string) {
+		// Companion events cannot repair a forbidden mapping reference.
+		if id != options.Companion.Submodel {
+			add(&p.Reads, id)
+		}
+	}
 	uses := func(id string) { add(&p.Uses, id) }
 
 	for _, s := range m.Sources {
