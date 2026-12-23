@@ -693,3 +693,83 @@ func TestPendingCommandDuringLuaError(t *testing.T) {
 		})
 	}
 }
+
+func TestDeferredCommandRecovery(t *testing.T) {
+	for _, loss := range []string{"none", "expiry", "rejection", "coalesced"} {
+		t.Run(loss, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := directDevicePairs("PUT")
+				p.Sinks = p.Sinks[:1]
+				p.Script = compile(t, `function aimc_main(s) return {x=s.x+s.y} end`)
+				if loss == "expiry" {
+					p.Sources[0].Freshness.MaxSilence = time.Second
+				}
+				sender := &recordingSender{}
+				r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 1, quiet), nil, quiet)
+				defer r.Stop()
+				send := func(u ...update) { r.send(u...); synctest.Wait() }
+				good := func(id string, v float64) update { return measurement(id, v, "Good", time.Now()) }
+				send(good("x", 0), good("y", 10))
+				send(measurement("y", 20, "Bad", time.Now()))
+				send(good("x", 1))
+				switch loss {
+				case "expiry":
+					time.Sleep(time.Second)
+					synctest.Wait()
+				case "rejection":
+					send(measurement("x", 2, "Bad", time.Now()))
+				case "coalesced":
+					send(measurement("x", 2, "Bad", time.Now()), good("x", 1))
+				}
+				send(good("y", 10))
+				send(good("x", 1))
+				var want []string
+				if loss == "none" {
+					want = []string{"http://device.local/x=11"}
+				}
+				if !slices.Equal(sender.sent, want) {
+					t.Fatal(sender.sent)
+				}
+				send(good("x", 2))
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if !slices.Equal(sender.sent, append(want, "http://device.local/x=12")) {
+					t.Fatal(sender.sent)
+				}
+			})
+		})
+	}
+}
+
+func TestOrderedPendingStepAfterReplacement(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := directDevicePairs("PUT")
+		p.Sources = p.Sources[:1]
+		p.Ordered = true
+		p.Script = compile(t, `function aimc_main(s)
+			local r={}
+			if s.x then r.x=s.x end
+			if s.x>0 then r.y=s.x end
+			return r
+		end`)
+		sender := &recordingSender{}
+		r := start(t.Context(), p, &fakeSources{}, nil, writer.NewDevices(sender, 1, quiet), nil, quiet)
+		defer r.Stop()
+		send := func(x float64) Status { r.send(update{source: "x", value: x}); synctest.Wait(); return r.Status() }
+		send(0)
+		first := send(1)
+		waiting := send(2)
+		if first.Outputs["y"].Pending == nil || waiting.Outputs["y"].Pending == nil || first.Outputs["y"].Pending == waiting.Outputs["y"].Pending {
+			t.Fatal(first, waiting)
+		}
+		st := send(-1)
+		if d := st.DeviceSinks["y"]; d.Pending == nil || *d.Pending != *first.DeviceSinks["y"].Pending || st.Outputs["y"].Pending != first.Outputs["y"].Pending {
+			t.Error(d, st.Outputs["y"])
+		}
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if o := r.Status().Outputs["y"]; o.Pending != nil || o.Written != first.Outputs["y"].Pending || !slices.Equal(sender.sent, []string{"http://device.local/x=1", "http://device.local/y=1", "http://device.local/x=-1"}) {
+			t.Fatal(o, sender.sent)
+		}
+	})
+}

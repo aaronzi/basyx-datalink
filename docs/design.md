@@ -852,7 +852,9 @@ against the original deadline and failure state.
 A running ordered sequence can finish within the earlier value's
 deadline. A failure or expiry stops pending
 commands that used the input, including the rest of an ordered sequence.
-Recovery cannot revive those commands. Allow enough time for every
+Recovery cannot revive those commands. When a Lua calculation waits
+for a missing input, expiry or rejection of the triggering input also
+cancels the deferred change. Allow enough time for every
 step of a sequence, including any reset and rate-limit waits. Sends
 already in flight and AAS writes already handed to the writer may finish.
 
@@ -1958,7 +1960,9 @@ lists the reasons. Read each entry in three parts.
   for a waiting, in-flight, failed and successful delivery respectively.
   The AAS writer's active item includes its rate-limit wait. A retry
   retains its original observation. A newer pending value can supersede
-  it. A failure stays until success. Only a successful write advances
+  it. For ordered commands, the newest pending step is shown. If its
+  replacement omits that sink, an outstanding step in the running
+  sequence becomes visible again. A failure stays until success. Only a successful write advances
   `writtenAt` and the corresponding scalar in `sinkValues`. A skipped
   duplicate does not relabel an earlier write.
 

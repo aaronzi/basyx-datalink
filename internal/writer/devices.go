@@ -77,6 +77,7 @@ type sinkState struct {
 	status                  DeviceStatus
 	failing                 time.Time // since when its writes fail
 	pending                 *job      // the job of status.Pending
+	running                 *job      // outstanding step in the running ordered sequence
 }
 
 // DeviceStatus is the state of a device sink, for the admin API.
@@ -109,6 +110,7 @@ type queue struct {
 }
 
 type job struct {
+	at           time.Time
 	observations map[string]*Observation
 	fresh        func(string) bool
 	plan         *plan.Plan
@@ -217,7 +219,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 	}
 	s := w.state(p)
 	now := time.Now()
-	ordered := &job{observations: observations(ctx), fresh: fresh, plan: p, state: s, values: values, cause: cause, span: span}
+	ordered := &job{at: now, observations: observations(ctx), fresh: fresh, plan: p, state: s, values: values, cause: cause, span: span}
 	for _, sink := range p.Sinks {
 		v, ok := values[sink.ID]
 		if !ok {
@@ -270,7 +272,10 @@ func (w *Devices) enqueue(key string, j *job) {
 		if old := q.waiting; old != nil {
 			for _, sink := range old.writes {
 				if st := old.state.sinks[sink.ID]; st != nil && st.pending == old {
-					st.status.Pending, st.pending = nil, nil
+					st.status.Pending, st.pending = nil, st.running
+					if running := st.running; running != nil {
+						st.status.Pending = &Timed{running.values[sink.ID], running.at}
+					}
 				}
 			}
 		}
@@ -282,7 +287,18 @@ func (w *Devices) enqueue(key string, j *job) {
 		return
 	}
 	q.running = true
+	j.markRunning()
 	go w.run(key, q, j)
+}
+
+// A newer waiting job can hide a step in the running sequence. Keep
+// that job until the step finishes, in case the newer job is replaced.
+func (j *job) markRunning() {
+	if j.plan.Ordered {
+		for _, sink := range j.writes {
+			j.state.sinks[sink.ID].running = j
+		}
+	}
 }
 
 func (w *Devices) run(key string, q *queue, j *job) {
@@ -294,7 +310,9 @@ func (w *Devices) run(key string, q *queue, j *job) {
 		case <-q.newer:
 		default:
 		}
-		if j == nil {
+		if j != nil {
+			j.markRunning()
+		} else {
 			q.running = false
 			if w.queues[key] == q {
 				delete(w.queues, key)
@@ -475,7 +493,11 @@ func (w *Devices) dropPending(j *job, sinks []plan.Sink) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, sink := range sinks {
-		if st := j.state.sinks[sink.ID]; st != nil && st.pending == j {
+		st := j.state.sinks[sink.ID]
+		if st.running == j {
+			st.running = nil
+		}
+		if st.pending == j {
 			if j.plan.Ordered {
 				st.blocked = j.observations[sink.ID]
 			}
@@ -529,8 +551,11 @@ func (w *Devices) record(j *job, sink plan.Sink, req *endpoint.Request, value an
 			st.failing = now
 		}
 	}
-	if out.Result != endpoint.Failed && st.pending == j {
-		st.status.Pending, st.pending = nil, nil
+	if out.Result != endpoint.Failed {
+		st.running = nil
+		if st.pending == j {
+			st.status.Pending, st.pending = nil, nil
+		}
 	}
 }
 

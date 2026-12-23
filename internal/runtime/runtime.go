@@ -154,12 +154,13 @@ type Runner struct {
 	// For a plan that writes to devices: the device writer, the AAS
 	// writer's loop check, and the submodels whose AAS sources wait for a
 	// read, with the event that asked for it.
-	devices Devices
-	wrote   func(submodel, path string, value any) (planID string, ok bool)
-	dirty   map[string]string
-	reading bool
-	retry   time.Duration     // before the next read of a submodel whose read failed
-	failed  map[string]string // submodels to read again when the retry fires, with their causes
+	deferred map[string]string // causes waiting for a missing input, guarded by mu
+	devices  Devices
+	wrote    func(submodel, path string, value any) (planID string, ok bool)
+	dirty    map[string]string
+	reading  bool
+	retry    time.Duration     // before the next read of a submodel whose read failed
+	failed   map[string]string // submodels to read again when the retry fires, with their causes
 }
 
 // Status is the state of a plan, for the admin API.
@@ -513,11 +514,9 @@ func (r *Runner) run(ctx context.Context) {
 		}
 		state = r.status.State
 	}
-	reads := map[string]update{}      // since the evaluation before, for its span
-	seen := map[string]bool{}         // sources that delivered a value since the start
-	owed := false                     // a change waits for a source without a value
-	var owedBefore baseline           // while owed, the values before the change, for priming
-	owedCauses := map[string]string{} // while owed, the cause of the change by source
+	reads := map[string]update{} // since the evaluation before, for its span
+	seen := map[string]bool{}    // sources that delivered a value since the start
+	var owedBefore baseline      // before a deferred change, for priming
 	for {
 		select {
 		case <-ctx.Done():
@@ -532,10 +531,7 @@ func (r *Runner) run(ctx context.Context) {
 		causes := map[string]string{} // the cause of each changed source
 		var before baseline           // observations before this batch, for priming
 		r.mu.Lock()
-		if owed {
-			// Keep the observations from before the change until it is sent.
-			before = owedBefore
-		} else if writes && len(seen) < len(r.plan.Sources) {
+		if writes && len(seen) < len(r.plan.Sources) {
 			before = r.baseline()
 		}
 		// A second wake can arrive before the first takes all updates.
@@ -606,10 +602,22 @@ func (r *Runner) run(ctx context.Context) {
 			}
 		}
 		var check func(string) bool
+		owed := len(r.deferred) != 0
+		if owed {
+			before = owedBefore
+		}
 		unchanged := writes && len(changed) == 0 && len(first) == 0 && !owed
 		r.refreshOutputs(!unchanged)
 		if writes && (len(changed) > 0 || owed) {
 			check = r.writeCheck(values, causes)
+			// Register before unlocking. A rejection during Lua or a timer
+			// expiry must be able to cancel even a newly deferred change.
+			for id, cause := range r.deferred {
+				if _, changed := causes[id]; !changed {
+					causes[id] = cause
+				}
+			}
+			r.deferred = maps.Clone(causes)
 		}
 		for _, id := range first {
 			before.samples[id] = r.status.SourceValues[id]
@@ -619,14 +627,6 @@ func (r *Runner) run(ctx context.Context) {
 			}
 		}
 		r.mu.Unlock()
-		// owe keeps a change for the next batch.
-		owe := func() {
-			if !owed {
-				owedBefore = before
-			}
-			owed = true
-			maps.Copy(owedCauses, causes)
-		}
 		// primeFirst takes the batch's first values silently, with the values
 		// from before the batch, so that a change or a loop in the same
 		// batch does not send them.
@@ -680,18 +680,27 @@ func (r *Runner) run(ctx context.Context) {
 			case silent:
 				err = r.calculate(evalCtx, fresh, first, nil)
 			case writes:
-				all := maps.Clone(owedCauses)
-				maps.Copy(all, causes)
-				cause := strings.Join(slices.Compact(slices.Sorted(maps.Values(all))), ", ")
-				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, first, all)
+				cause := strings.Join(slices.Compact(slices.Sorted(maps.Values(causes))), ", ")
+				err = r.calculate(writer.WithFreshness(writer.WithCause(evalCtx, cause), check), fresh, first, causes)
 			default:
 				err = r.evaluate(evalCtx, fresh)
 			}
 		}
 		took, outcome, result := time.Since(start).Seconds(), resultOK, "ok"
 		var scriptErr *luasandbox.ScriptError
+		waiting := err != nil && len(fresh) < len(r.plan.Sources) && errors.As(err, &scriptErr)
+		if writes && !silent {
+			if waiting {
+				owedBefore = before
+			} else {
+				owedBefore = baseline{}
+				r.mu.Lock()
+				r.deferred = nil
+				r.mu.Unlock()
+			}
+		}
 		switch {
-		case err != nil && len(fresh) < len(r.plan.Sources) && errors.As(err, &scriptErr):
+		case waiting:
 			// Most likely a transformation that reads a source without a fresh
 			// value, as the demo's do: nothing is written until it has one.
 			r.log.Debug("waiting for sources", "error", short(err))
@@ -704,10 +713,6 @@ func (r *Runner) run(ctx context.Context) {
 				settle()
 			}
 			outcome, result = resultWaiting, "waiting"
-			// The change is written once the missing source has a value.
-			if writes && !silent {
-				owe()
-			}
 		case err != nil:
 			evalErr = short(err)
 			settle()
@@ -718,8 +723,7 @@ func (r *Runner) run(ctx context.Context) {
 				luaErrors.Add(ctx, 1)
 			}
 		default:
-			owed, owedBefore, evalErr = false, baseline{}, ""
-			clear(owedCauses)
+			evalErr = ""
 			settle()
 		}
 		if len(fresh) > 0 {

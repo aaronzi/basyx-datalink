@@ -137,6 +137,7 @@ func (r *Runner) markStale(id string, w *watch, now time.Time) error {
 	}
 	err := fmt.Errorf("%s (limit %s)", w.reason, w.limit)
 	r.stale[id] = err
+	delete(r.deferred, id)
 	if r.status.State == "running" || r.status.State == "starting" {
 		r.setState("degraded", id, err.Error())
 	}

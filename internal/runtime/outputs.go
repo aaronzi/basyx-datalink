@@ -95,6 +95,7 @@ func (r *Runner) invalidateCommands(u update) {
 		}
 		out := r.status.Outputs[sink.ID]
 		if slices.Contains(out.Inputs, u.source) {
+			delete(r.deferred, u.source)
 			out.invalidations++
 			r.status.Outputs[sink.ID] = out
 		}
