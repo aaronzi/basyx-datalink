@@ -386,3 +386,46 @@ func TestScriptError(t *testing.T) {
 		t.Fatal("a panic is a ScriptError")
 	}
 }
+
+func TestBlockDependencies(t *testing.T) {
+	const script = `--[=[ basyx-studio-blocks/2 rev=1
+{"outputs":[{"sinkId":"y","from":{"kind":"source","id":"wrong"}}]}
+]=]
+local function num(value) return tonumber(value) end
+function aimc_main(sources)
+ local v, result = {}, {}
+ do
+  local value = sources.x
+  if sources.gate then v[1] = num(value) end
+ end
+ do
+  local value = v[1]
+  if value ~= nil then result.y = value end
+ end
+ return result
+end`
+	check := func(s string) map[string][]string {
+		t.Helper()
+		compiled, err := Compile(s, Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return compiled.Inputs
+	}
+	if got := check(`function aimc_main(s) local v,r={},{} do v[8]=s.a end do v[10]=s.b end do r.x=v[0010] end return r end`); got != nil {
+		t.Fatal(got)
+	}
+	if ids := check(script)["y"]; strings.Join(ids, ",") != "gate,x" {
+		t.Fatal(ids)
+	}
+	for old, replacement := range map[string]string{
+		"sources.x": "sources[sources.key]", "return tonumber(value)": "shared=value return tonumber(value)",
+		"v[1] = num(value)": "v[1] = num(value) v[2]=1", "result.y": "result[sources.key]",
+		"local value = v[1]": "value = v[1]", "return result": "return other", "num(value) end": "(function() return sources.z end)() end",
+		"local value = sources.x": "local value = sources", "if sources.gate": "if sources.gate then return {} end if sources.gate",
+	} {
+		if got := check(strings.Replace(script, old, replacement, 1)); got != nil {
+			t.Errorf("%s: %v", replacement, got)
+		}
+	}
+}

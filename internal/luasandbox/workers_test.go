@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -36,23 +37,52 @@ func eval(t *testing.T, source string, l Limits, sources map[string]any) (map[st
 }
 
 func TestCompileForExecution(t *testing.T) {
-	for _, w := range []*Workers{workers, nil} {
-		l := limits
-		l.Workers = w
-		// The parser accepts break outside a loop, but the compiler rejects it.
-		if _, err := Compile("break", l); err == nil {
-			t.Error("accepted break outside a loop")
-		}
-		s, err := Compile(echo, l)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if w != nil && s.proto != nil {
-			t.Error("kept a prototype that only the worker needs")
-		}
-		if r, err := s.Run(t.Context(), map[string]any{"x": 1.0}); err != nil || r["x"] != 1.0 {
-			t.Errorf("workers=%t: got %v, %v", w != nil, r, err)
-		}
+	const guarded = `function aimc_main(s)
+  local v, r = {}, {}
+  if s.enabled and s.current then v[1] = s.current / 1000 end
+  if v[1] and s.voltage then r.power = v[1] * s.voltage end
+  if s.temperature then r.temp = s.temperature end
+  return r
+end`
+	const dynamic = `function aimc_main(s)
+  local r = {}
+  if s.key then r.temp = s[s.key] end
+  return r
+end`
+	values := map[string]any{"enabled": true, "current": 500.0, "voltage": 238.0, "temperature": 26.0, "key": "temperature"}
+	for name, w := range map[string]*Workers{"worker": workers, "local": nil} {
+		t.Run(name, func(t *testing.T) {
+			l := limits
+			l.Workers = w
+			// The parser accepts break outside a loop, but the compiler rejects it.
+			for _, invalid := range []string{"function (", "break", strings.Repeat(" ", maxSource+1)} {
+				if _, err := Compile(invalid, l); err == nil {
+					t.Errorf("accepted %.20q at load", invalid)
+				}
+			}
+			check := func(source string, inputs map[string][]string, want map[string]any) {
+				t.Helper()
+				s, err := Compile(source, l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if s.limits != l || !reflect.DeepEqual(s.Inputs, inputs) {
+					t.Fatalf("got limits %+v and inputs %#v, want %+v and %#v", s.limits, s.Inputs, l, inputs)
+				}
+				if w != nil && (s.proto != nil || s.source != source) {
+					t.Fatal("expected source and no prototype in the parent")
+				}
+				if w == nil && (s.proto == nil || s.source != "") {
+					t.Fatal("expected prototype and no source for local execution")
+				}
+				if got, err := s.Run(t.Context(), values); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("got %v, %v, want %v", got, err, want)
+				}
+			}
+			check(guarded, map[string][]string{"power": {"current", "enabled", "voltage"}, "temp": {"temperature"}},
+				map[string]any{"power": 119.0, "temp": 26.0})
+			check(dynamic, nil, map[string]any{"temp": 26.0})
+		})
 	}
 }
 

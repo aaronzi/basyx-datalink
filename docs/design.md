@@ -730,8 +730,9 @@ payload.
 
 The compiler produces one plan per valid mapping. A plan holds everything the
 runner needs: the device requests, the AAS sources and sinks with their
-endpoints and paths, the polling intervals, the Lua source, and the sinks'
-value types. It does not reach back into the submodels.
+endpoints and paths, the polling intervals, the Lua transformation and its
+input dependencies, and the sinks' value types. It does not reach back
+into the submodels.
 
 The fingerprint is a SHA-256 over a canonical form of the plan's inputs: the
 mapping configuration as JSON, and for each source the AID interface's
@@ -835,19 +836,100 @@ protect the value currently in use. A queued or dropped update cannot
 extend its lifetime.
 
 Before handing values to the AAS writer and before each device send or
-retry, DataLink checks the matching input for independent direct pairs.
-Lua results and ordered device sequences share the earliest deadline
-of their inputs, including those for unchanged triggers in a sequence.
-A direct ordered sequence requires a fresh value from each watched
-source. In an unordered direct pair, only a change of the watched
-source can issue its command. Repeated observations of the same value
-renew its deadline while it remains fresh. A different value supersedes
-a pending unordered command. A running ordered sequence can finish
-within the earlier value's deadline. A failure or expiry stops pending
+retry, DataLink checks the [inputs of each output](#output-observations).
+An ordered device sequence shares the earliest deadline of its inputs,
+including those for unchanged triggers in the sequence.
+A direct ordered sequence requires a usable value from each source.
+In an unordered direct pair, only a change of its own source can issue
+its command. Repeated observations of the same value
+renew its deadline while it remains fresh. A change to a relevant input
+supersedes a pending unordered command even when Lua returns no
+replacement and no freshness limit is set. Only results that pass the
+output policy can seed duplicate suppression at startup. A first
+reading seeds only the outputs that use it. If another input changes
+in the same batch, the silent calculation checks its earlier observation
+against the original deadline and failure state.
+
+A running ordered sequence can finish within the earlier value's
+deadline. A failure or expiry stops pending
 commands that used the input, including the rest of an ordered sequence.
-Recovery cannot revive those commands. Allow enough time for every
+Recovery cannot revive those commands. When a Lua calculation waits
+for a missing input, expiry or rejection of the triggering input also
+cancels the deferred change. Missing quality or time required by just
+one output cancels only its part of an unordered change. Allow enough time for every
 step of a sequence, including any reset and rate-limit waits. Sends
 already in flight and AAS writes already handed to the writer may finish.
+
+### Output observations
+
+The runner evaluates quality and freshness alongside the scalar result,
+before the writer compares values. Direct pairs use matching IDs. For
+Lua the compiler checks the executable syntax tree. It follows literal
+source reads through independent guarded blocks and numbered intermediate
+values, including the reads in conditions. An editor header has no effect.
+If the compiler cannot verify independence, every source contributes to
+each result. Split such mappings to isolate failures.
+
+An output keeps the earliest receipt. It has a source time only when all
+its inputs provide one. Optional limits in DataLink YAML apply by mapping
+ID and SinkId. They do not change the AIMC or the Lua arguments.
+
+```yaml
+outputPolicy:
+  "urn:example:aimc#2":
+    CalculatedPowerW: {requireGood: true, maxInputSkew: 500ms}
+```
+
+Each entry needs at least one enabled check. Both default to off. The
+same restart, fingerprint and positional ID rules apply as for source
+limits. Use positive durations for `maxInputSkew`. It allows equality and
+compares the newest and oldest native source times in UTC. A missing
+time blocks this check even for one input. Clock agreement is the
+operator's responsibility. Skew alone sets no age limit.
+
+| First matching condition | Quality | Action |
+| --- | --- | --- |
+| Any Bad | Bad | Suppress |
+| Any Uncertain | Uncertain | Suppress |
+| Any unknown or no inputs | Unknown | Suppress if `requireGood` |
+| All Good | Good | Allow if the remaining checks pass |
+
+Only native OPC UA severity supplies quality. A payload field called
+`quality`, an equipment fault or a successful transport supplies none.
+A failed acquisition or stale dependency blocks delivery independently
+of quality. Any stale input makes the output stale. All inputs must
+have observations and enabled, passing freshness checks to give fresh.
+Otherwise freshness is unknown. A rejection does not renew a deadline.
+A Lua script may still provide a default for an absent, unwatched input
+when neither output check is enabled. Its evidence is unknown. An
+explicit failure or expiry blocks even a Lua default. The first reading
+of an absent input is silent. If it changes or removes the default
+result, DataLink cancels a waiting unordered command for that result.
+
+The verified subset covers Studio's independent `if` and `do` blocks
+with literal source keys, numeric `v[i]` intermediates, local arithmetic,
+comparisons, conversions and text lookups. Each block writes at most
+one new key. Conditions count even when their branch does not run.
+Dynamic keys, shared state, function blocks, unsupported helpers and
+undeclared result keys fall back to all inputs. Returning an undeclared
+key is still an evaluation error. An intermediate that reads an input
+absent from every output also needs the fallback. Lua still evaluates
+that intermediate even when no output reads it. One script still runs as a unit. A Lua error or
+a result that fails conversion can still stop the entire evaluation.
+An earlier unordered command can still run if its inputs remain valid
+and independent of the change that caused the error.
+An ordered device sequence stays together even for independent results.
+It watches the union of their inputs. An unused source cannot start
+or interrupt the sequence. A sink with no assignment in verified code
+reports `noResult` and contributes no inputs. If expiry stops a sequence,
+remaining steps report `sequenceBlocked` unless they have a more specific
+reason. A silent evaluation cannot replace the last queued step.
+
+For the [Studio example](wago-pfc200.md#following-one-sample-in-basyx-studio)
+the power output needs Voltage and Current. The current conversion needs
+only Current. At its deadline both stop. Temperature and the two equipment
+outputs can continue. A new 527 mA reading restores 0.527 A and, with
+238 V, 125.426 W. Error code 5 still means Current limit.
 
 ### Polling and Push
 
@@ -1054,9 +1136,12 @@ mapping error.
 
 DataLink parses and compiles the `Transformation` Blob when it reads the
 mapping, so syntax and compiler errors appear before any source delivers
-a value. With workers, the plan keeps only the source. Each worker compiles
-it on first use and caches the function prototype by source. Without workers,
-the plan keeps the prototype for execution in the same process.
+a value. It derives [output dependencies](#output-observations) from the
+parsed code after compilation succeeds. Both execution modes keep those
+dependencies and the evaluation limits. With workers, the plan keeps the
+source and discards the function prototype. Each worker compiles the source
+on first use and caches the prototype. For local execution the plan keeps
+the prototype instead of the source.
 
 Each evaluation runs in a new `LState`, so that no global can carry state
 from one evaluation to the next. AIMC requires transformations to be
@@ -1736,8 +1821,9 @@ estimated a saving of about 70 MB after resync. The [eight-hour
 runs](../benchmarks/reliability/results/memory/README.md) estimated live
 heap from half the next GC target and compared different workloads.
 
-We measured the same workload with and without the change on Linux
-arm64. The table gives medians of three runs per build in MiB
+We ran the same workload on Linux arm64 at `7415e46` and at that revision
+with the compiler change from `35f0614`. Both builds predate the output
+dependency analysis in #107. The table gives medians of three runs per build in MiB
 ([samples in bytes](../benchmarks/reliability/results/memory/lua-prototypes.csv)).
 The live heap covers the main process. The container includes its Lua worker.
 
@@ -1757,9 +1843,9 @@ different scripts.
 
 To reproduce the measurement, use the same fixture for both builds.
 
-1. Build `7415e46` and that revision with only the change to
-   `internal/luasandbox/luasandbox.go` using Go 1.27.4 and the Dockerfile's
-   build flags. In both test builds enable
+1. Build `7415e46` twice, once unchanged and once with
+   `internal/luasandbox/luasandbox.go` from `35f0614`. Use Go 1.27.4 and
+   the Dockerfile's build flags. In both test builds enable
    `collectors.WithGoCollectorRuntimeMetrics(collectors.MetricsGC)` in
    `collectors.NewGoCollector` and add a local metrics handler that calls
    `runtime.GC()` on request. The release image has neither change.
@@ -1780,6 +1866,24 @@ To reproduce the measurement, use the same fixture for both builds.
    `/metrics`. Read `memory.peak` before stopping the container. Verify
    three successful AIMC reads, 1,000 running plans at each sample and
    1,000 correct final values.
+
+We also [measured the Go heap offline](../benchmarks/reliability/results/memory/lua-script-heap.csv)
+after #107, comparing `2eed613` with that revision plus the change to
+`luasandbox.Compile`. For 1,000 scripts configured to run in workers,
+the median heap increase fell from 70.79 to 2.64 MiB for verified blocks
+and from 70.33 to 2.01 MiB for the all-input fallback. This measures one
+set of loaded scripts. There was no execution, worker process, resync or
+container in this comparison.
+
+Each sample used a fresh Go 1.27.4 test process on macOS arm64 with
+`GOMAXPROCS=2`. We used `studioFlow` from `internal/runtime/outputs_test.go`.
+For the fallback we replaced `sources["Current"]` with
+`sources["Cur" .. "rent"]`. We checked for five verified results or a nil
+dependency map respectively. After ten warm-up compilations we ran GC
+and read `runtime.MemStats.HeapAlloc`. We compiled 1,000 separate
+`strings.Clone` copies with one shared worker pool, ran GC and read
+`HeapAlloc` again, calling `runtime.KeepAlive` on the script slice after
+the second read. Each figure is the median difference across three runs.
 
 #### Sizing
 
@@ -1932,6 +2036,37 @@ the same units as the configuration. A timeout creates no synthetic
 reading or failure. A rejected observation carries its own metadata
 in `sourceFailures`. A usable observation clears both diagnostics.
 
+Both routes also return `outputs` by SinkId. The [OpenAPI schema](../internal/admin/openapi.yaml)
+lists the reasons. Read each entry in three parts.
+
+* `inputs` and `dependencies` identify direct pairs, verified reads or
+  the conservative `all` fallback. Current `quality`, `freshness`,
+  `receivedAt` and `sourceTimestamp` describe the latest input evidence.
+  Check `reason` and the source diagnostics for a rejection or expiry.
+  A timeout alone has no evaluation time.
+* `lastUsable` keeps the evidence for the last usable calculation.
+  A new calculation has its own `evaluatedAt` and local `sequence` even
+  if the scalar repeats. A device poll with an unchanged value updates
+  input evidence without another calculation or command. If one input
+  changed while another was unavailable, an equal recovery can show
+  `waiting` until the next calculation with usable inputs.
+* `pending`, `active`, `failed` and `written` carry the observations
+  for a waiting, in-flight, failed and successful delivery respectively.
+  The AAS writer's active item includes its rate-limit wait. A retry
+  retains its original observation. A newer pending value can supersede
+  it. For ordered commands, the newest pending step is shown. If its
+  replacement omits that sink, an outstanding step in the running
+  sequence becomes visible again. A failure stays until success. Only a successful write advances
+  `writtenAt` and the corresponding scalar in `sinkValues`. A skipped
+  duplicate does not relabel an earlier write.
+
+These snapshots add no payloads or credentials. A sequence resets with
+the runner and identifies a local decision only. Independent PATCHes
+can leave a reader with parts of different samples. See the
+[mixed-sample control](freshness-camel.md#control-for-mixed-samples).
+An exact target reference and a sequence carried only by a companion
+entry cannot establish correlation across those writes.
+
 ### Browsing and one-off reads
 
 `POST /browse` takes either a model reference to an interface of a stored
@@ -2000,7 +2135,11 @@ MappingConfiguration in the AAS JSON format, compiles it as a plan, reads
 each source once, runs the transformation and gives each source's value or
 error and the lexical value each sink would be written, or why the value
 does not fit the sink's value type; nothing is written. Sources that could
-not be read are left out of the evaluation, as in a plan. The mapping
+not be read are left out of the evaluation. A failed device read
+suppresses dependent results even if Lua supplies a default. Dry runs
+use the same [dependency rules](#output-observations) as a plan. An
+ordered direct mapping needs all inputs before the dry run prepares
+any request. Dry runs have no stored mapping ID for the optional YAML checks. The mapping
 need not be stored, so Studio can try an edit before saving it, but its
 sources and sinks must point to stored submodels: the device addresses and
 the credential bindings come from stored AIDs, so a caller with the

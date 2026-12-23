@@ -130,10 +130,32 @@ invalidated by expiry. If no other source or failure holds the mapping
 back, it returns to `running`.
 
 DataLink checks inputs before handing results to the AAS writer and before
-device sends and retries. Lua results and ordered device sequences share
-the earliest deadline of their participating watched inputs. Writes already
-handed off or in flight can finish. Per-output quality and dependency
-propagation remain part of [#95][95].
+device sends and retries. Writes already handed off or in flight can
+finish. Ordered device sequences share the earliest deadline of their
+participating watched inputs.
+
+### Output policy in DataLink
+
+[DataLink #95][95] implements the quality table below and
+[per-output checks](design.md#output-observations). Each direct pair
+uses its own input. For Studio blocks DataLink checks the executable Lua,
+including guards and intermediate values. The graph in a comment carries
+no authority. Unsupported scripts use all inputs. Split mappings if
+unrelated failures would then stop an output.
+
+Both `outputPolicy` checks are optional. Set `requireGood` to block Unknown.
+Set `maxInputSkew` to bound the spread of native timestamps. Missing time
+blocks a required skew check. Neither option binds the MQTT fields of the
+example. The [synthetic regression](../internal/runtime/outputs_test.go)
+uses native metadata for rejection and retry cases. With no native status,
+all four Studio inputs remain Unknown and the five outputs still work.
+
+[Mapping diagnostics](design.md#source-observations) distinguish the
+current decision, last usable observation and evidence for each delivery
+stage. A Bad observation for 22 leaves the earlier 21.5 and its Good
+status together. If the earlier PATCH succeeds later, only that earlier
+observation is recorded as written. A later usable 21.5 updates the
+calculation even if no new PATCH is needed.
 
 ### Diagnostics
 
@@ -213,8 +235,10 @@ validator acceptance and round trips remain unverified.
 
 The [implemented limits][freshness] cover silence and native source age.
 The rules below propose common behavior across processors. They go
-further on replay detection, clock uncertainty, binding payload fields
-to a measurement and reporting quality per output. In particular,
+further on replay detection, clock uncertainty and binding payload fields
+to a measurement. DataLink still permits a Lua default for a missing
+unwatched input with no output checks. A failed or expired dependency
+blocks the result. In particular,
 DataLink marks missing or future native time stale when age checking
 is enabled. The proposal distinguishes unknown evidence from expiry
 and blocks use in both cases when that evidence is required.
@@ -332,13 +356,15 @@ features separately from failures.
   deadline and requires a restart for YAML changes. Rediscovery keeps
   the clock for an unchanged plan. How should a shared rule handle
   reordering, replay and clock uncertainty?
-* [#95][95] How can processors prove sample association and dependencies?
-  Use the [control](freshness-camel.md#implications-for-the-proposals)
-  to test pairing before deduplication and through recovery. Check input
-  skew and the proposed quality table separately.
+* Compare [#95][95] with a second implementation. How can processors
+  verify the same dependencies and agree on explicit payload bindings?
+  The [control](freshness-camel.md#implications-for-the-proposals)
+  checks ordinary forwarding only.
 * [#96][96] Can existing concepts be reused? Decide how a reader correlates
   a scalar with a separately written entry, detects partial writes and
-  computes expiry offline. A timestamped deadline could avoid per-second
+  computes expiry offline. A target reference identifies the Property.
+  A sequence on the companion alone cannot prove which write it describes.
+  A timestamped deadline could avoid per-second
   writes. A frozen fresh flag cannot.
 * Reconcile the matrix with both implementations before selecting any
   exchange format or identifiers. A request to IDTA needs a separate decision.

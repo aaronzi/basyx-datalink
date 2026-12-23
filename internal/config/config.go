@@ -94,7 +94,8 @@ type Config struct {
 		} `yaml:"writes"`
 	} `yaml:"aas"`
 
-	Freshness map[string]map[string]plan.Freshness `yaml:"freshness"`
+	OutputPolicy map[string]map[string]plan.OutputPolicy `yaml:"outputPolicy"`
+	Freshness    map[string]map[string]plan.Freshness    `yaml:"freshness"`
 
 	Polling struct {
 		Default time.Duration `yaml:"default"`
@@ -465,6 +466,16 @@ func (c *Config) check() error {
 	}
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
+	}
+	for id, sinks := range c.OutputPolicy {
+		if !mappingID(id) || len(sinks) == 0 {
+			problems = append(problems, fmt.Sprintf("outputPolicy[%q] needs a mapping ID ending in #<index> and at least one sink", id))
+		}
+		for sink, policy := range sinks {
+			if strings.TrimSpace(sink) == "" || policy.MaxInputSkew < 0 || policy == (plan.OutputPolicy{}) {
+				problems = append(problems, fmt.Sprintf("outputPolicy[%q][%q] needs a SinkId, non-negative maxInputSkew and either a positive limit or requireGood", id, sink))
+			}
+		}
 	}
 	for id, sources := range c.Freshness {
 		if !mappingID(id) || len(sources) == 0 {

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -35,6 +36,12 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/telemetrytest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
 )
+
+// TestMain lets the test binary serve as a Lua worker.
+func TestMain(m *testing.M) {
+	luasandbox.ServeWorker()
+	os.Exit(m.Run())
+}
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -159,11 +166,14 @@ func (f *fakeSinks) Failure(*plan.Plan) (string, time.Time, error) {
 	return f.failing, time.Now(), errors.New("401 Unauthorized")
 }
 
-func (f *fakeSinks) Written(_ *plan.Plan, sink string) (string, time.Time, bool) {
+func (f *fakeSinks) Delivery(_ *plan.Plan, sink string) writer.Delivery {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	v, ok := f.written[sink]
-	return fmt.Sprint(v), time.Now(), ok
+	if !ok {
+		return writer.Delivery{}
+	}
+	return writer.Delivery{Value: fmt.Sprint(v), WrittenAt: time.Now()}
 }
 
 func (f *fakeSinks) Forget(p *plan.Plan) {
@@ -205,23 +215,37 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 }
 
 func TestRunnerWithTransformation(t *testing.T) {
-	p := plan.Plan{
-		// As Studio's block editor writes it: each output when its sources have
-		// a value.
-		ID: "aimc#0", Fingerprint: "fp", Script: compile(t, `function aimc_main(s)
+	workers := luasandbox.NewWorkers(1, 0, quiet)
+	t.Cleanup(workers.Close)
+	// As Studio's block editor writes it: each output when its sources have
+	// a value.
+	script, err := luasandbox.Compile(`function aimc_main(s)
   local r = {}
   if s.polled ~= nil and s.pushed ~= nil then r.sum = s.polled + s.pushed end
   if s.pushed ~= nil then r.double = s.pushed * 2 end
   return r
-end`),
+end`, luasandbox.Limits{Workers: workers, Timeout: time.Second, CallStackSize: 64, RegistryMaxSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan.Plan{
+		ID: "aimc#0", Fingerprint: "fp", Script: script,
 		Sources: []plan.Source{{ID: "polled", Interval: 10 * time.Millisecond}, {ID: "pushed"}},
-		Sinks:   []plan.Sink{{ID: "sum"}, {ID: "double"}},
+		Sinks:   []plan.Sink{{ID: "sum"}, {ID: "double"}, {ID: "unused"}},
 	}
 	sources := &fakeSources{value: 1}
 	sinks := newSinks()
 	s := NewSupervisor(sources, sinks, quiet)
-	s.Apply(context.Background(), []plan.Plan{p})
+	s.Apply(t.Context(), []plan.Plan{p})
+	t.Cleanup(s.StopAll)
 
+	outputs := s.Status()[0].Outputs
+	if out := outputs["double"]; out.Dependencies != "verified" || !slices.Equal(out.Inputs, []string{"pushed"}) {
+		t.Fatal(out)
+	}
+	if out := outputs["unused"]; out.Dependencies != "verified" || len(out.Inputs) != 0 || out.Reason != "noResult" {
+		t.Fatal(out)
+	}
 	waitFor(t, "subscription", sources.subscribed)
 	if sinks.get("sum") != nil {
 		t.Fatal("evaluated before every source had a value")
@@ -298,6 +322,12 @@ func TestUnguardedTransformationWaits(t *testing.T) {
 	defer s.StopAll()
 	s.Apply(context.Background(), []plan.Plan{p})
 	waitFor(t, "a poll", func() bool { return sources.readCount() >= 3 })
+	waitFor(t, "the first evaluation", func() bool {
+		return !s.Status()[0].Outputs["sum"].EvaluatedAt.IsZero()
+	})
+	if o := s.Status()[0].Outputs["sum"]; o.Reason != "waiting" || o.LastUsable != nil {
+		t.Fatal(o)
+	}
 	sources.push(2.0)
 	waitFor(t, "sum 3", func() bool { return sinks.get("sum") == 3.0 })
 	if strings.Contains(log.String(), "failing") {

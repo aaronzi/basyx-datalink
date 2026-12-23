@@ -554,3 +554,26 @@ func TestFreshness(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputPolicy(t *testing.T) {
+	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://localhost:8081")
+	file := filepath.Join(t.TempDir(), "datalink.yaml")
+	load := func(s string) (*Config, error) {
+		if err := os.WriteFile(file, []byte("outputPolicy: "+s), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(file)
+	}
+	c, err := load(`{"a#0": {x: {requireGood: true, maxInputSkew: 500ms}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := c.OutputPolicy["a#0"]["x"]; !p.RequireGood || p.MaxInputSkew != 500*time.Millisecond {
+		t.Fatal(p)
+	}
+	for _, bad := range []string{`{a: {x: {requireGood: true}}}`, `{"a#0": {}}`, `{"a#0": {"": {requireGood: true}}}`, `{"a#0": {x: {requireGood: false}}}`, `{"a#0": {x: {maxInputSkew: -1s}}}`, `{"a#0": {x: {quality: true}}}`} {
+		if _, err := load(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

@@ -426,3 +426,61 @@ func turnAround(t *testing.T, ordered bool) func(env map[string]any) {
 		}
 	}
 }
+
+func TestDryRunFailedInputWithDefault(t *testing.T) {
+	tester, mappings := demo(t, &fakeSources{values: map[string]any{"voltage_l1": 230.0, "voltage_l2": 230.0}, errs: map[string]error{"voltage_l3": errors.New("offline")}})
+	blob := aasutil.Child(aasutil.Children(mappings[1]), "", "Transformation").(types.IBlob)
+	for _, tc := range []struct {
+		lua         string
+		independent any
+	}{
+		{`function aimc_main(s) return {voltage_average=(s.voltage_l1+s.voltage_l2+(s.voltage_l3 or 0))/3,voltage_imbalance=s.voltage_l1-s.voltage_l2} end`, nil},
+		{`function aimc_main(s)
+			local r={}
+			do r.voltage_average=(s.voltage_l1+s.voltage_l2+(s.voltage_l3 or 0))/3 end
+			do r.voltage_imbalance=s.voltage_l1-s.voltage_l2 end
+			return r
+		end`, "0"},
+	} {
+		blob.SetValue([]byte(tc.lua))
+		res := tester.DryRun(t.Context(), mappings[1], nil)
+		sinks := values(res.Sinks)
+		if len(res.Findings) > 0 || res.Error != "" || values(res.Sources)["voltage_l3"].Error == "" || sinks["voltage_average"].Value != nil || sinks["voltage_imbalance"].Value != tc.independent {
+			t.Fatal(res)
+		}
+	}
+}
+
+func TestDryRunIncompleteDirectSequence(t *testing.T) {
+	calls := 0
+	sources := &fakeSources{prepare: func(_ *aid.Property, _ any) *endpoint.Request { calls++; return &endpoint.Request{} }}
+	tester, mappings := demoWith(t, sources, func(env map[string]any) {
+		turnAround(t, true)(env)
+		m := env["submodels"].([]any)[1].(map[string]any)["submodelElements"].([]any)[0].(map[string]any)["value"].([]any)[3].(map[string]any)
+		parts := m["value"].([]any)[1:] // remove the transformation
+		m["value"] = parts
+		list := parts[0].(map[string]any)
+		items := list["value"].([]any)
+		var again map[string]any
+		data, _ := json.Marshal(items[0])
+		_ = json.Unmarshal(data, &again)
+		for _, e := range again["value"].([]any) {
+			if e := e.(map[string]any); e["idShort"] == "SourceId" {
+				e["value"] = "again"
+			}
+		}
+		list["value"] = append(items, again)
+	})
+	tester.Options.Writes = []plan.WriteAllow{{AID: "urn:studio:test:sm:asset-interfaces:aid", Interface: "InterfaceOPCUA",
+		Origin: "opc.tcp://pm-200.local:4840", From: []string{"urn:studio:test:sm:asset-interfaces:operational-data"}}}
+	tester.Options.Events = true
+	inputs := map[string]any{"again": 42.5}
+	res := tester.DryRun(t.Context(), mappings[3], inputs)
+	if len(res.Findings) > 0 || len(res.Sinks) != 2 || res.Sinks[1].Request != nil || calls != 0 {
+		t.Fatal(res, calls)
+	}
+	inputs["temperature"] = 40.0
+	if res := tester.DryRun(t.Context(), mappings[3], inputs); calls != 2 {
+		t.Fatal(res, calls)
+	}
+}

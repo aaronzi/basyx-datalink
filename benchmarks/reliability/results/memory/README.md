@@ -93,7 +93,8 @@ failed because the repository was offline.
 The version tested kept compiled transformations in the main process,
 about 35 kB per one-line script, for both running and rediscovered plans.
 The [later comparison](../../../../docs/design.md#lua-memory-with-1000-mappings)
-measures the effect of dropping those prototypes when workers run the scripts.
+measured the effect of dropping those prototypes before DataLink began
+tracking input dependencies for each output.
 
 ## Not covered
 

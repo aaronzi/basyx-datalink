@@ -52,8 +52,11 @@ var removed = []string{
 	"collectgarbage", "print", "_printregs", "getfenv", "setfenv", "newproxy",
 }
 
-// Script holds the source for workers or the prototype for local execution.
+// Script keeps the execution limits and dependencies in both modes.
 type Script struct {
+	// Inputs maps each assigned result to its sources. A nil map means
+	// the script could not be verified and every result needs all sources.
+	Inputs map[string][]string
 	source string
 	proto  *lua.FunctionProto
 	limits Limits
@@ -72,10 +75,13 @@ func Compile(source string, limits Limits) (*Script, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lua: %w", err)
 	}
+	s := &Script{Inputs: dependencies(chunk), limits: limits}
 	if limits.Workers != nil {
-		return &Script{source: source, limits: limits}, nil
+		s.source = source
+	} else {
+		s.proto = proto
 	}
-	return &Script{proto: proto, limits: limits}, nil
+	return s, nil
 }
 
 // Run calls aimc_main with the sources, keyed by SourceId, in a fresh state
