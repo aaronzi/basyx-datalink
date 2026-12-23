@@ -1,0 +1,428 @@
+{
+  "submodels": [
+    {
+      "modelType": "Submodel",
+      "id": "https://example.org/aid",
+      "idShort": "AssetInterfacesDescription",
+      "kind": "Instance",
+      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesDescription/1/2/Submodel"}]},
+      "submodelElements": [
+        {
+          "modelType": "SubmodelElementCollection",
+          "idShort": "InterfaceMQTT",
+          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/Interface"}]},
+          "supplementalSemanticIds": [
+            {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "http://www.w3.org/2011/mqtt"}]},
+            {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td"}]}
+          ],
+          "value": [
+            {
+              "modelType": "Property",
+              "idShort": "title",
+              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#title"}]},
+              "valueType": "xs:string",
+              "value": "Example publisher"
+            },
+            {
+              "modelType": "SubmodelElementCollection",
+              "idShort": "EndpointMetadata",
+              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/EndpointMetadata"}]},
+              "value": [
+                {
+                  "modelType": "Property",
+                  "idShort": "base",
+                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#baseURI"}]},
+                  "valueType": "xs:string",
+                  "value": "mqtt://broker.invalid:1883"
+                },
+                {
+                  "modelType": "SubmodelElementList",
+                  "idShort": "security",
+                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#hasSecurityConfiguration"}]},
+                  "orderRelevant": true,
+                  "typeValueListElement": "ReferenceElement",
+                  "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#definesSecurityScheme"}]},
+                  "value": [
+                    {
+                      "modelType": "ReferenceElement",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#definesSecurityScheme"}]},
+                      "value": {
+                        "type": "ModelReference",
+                        "keys": [
+                          {"type": "Submodel", "value": "https://example.org/aid"},
+                          {"type": "SubmodelElementCollection", "value": "InterfaceMQTT"},
+                          {"type": "SubmodelElementCollection", "value": "EndpointMetadata"},
+                          {"type": "SubmodelElementCollection", "value": "securityDefinitions"},
+                          {"type": "SubmodelElementCollection", "value": "nosec_sc"}
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "modelType": "SubmodelElementCollection",
+                  "idShort": "securityDefinitions",
+                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#definesSecurityScheme"}]},
+                  "value": [
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "nosec_sc",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/security#NoSecurityScheme"}]},
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "scheme",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/security#SecurityScheme"}]},
+                          "valueType": "xs:string",
+                          "value": "nosec"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "modelType": "SubmodelElementCollection",
+              "idShort": "InteractionMetadata",
+              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/InteractionMetadata"}]},
+              "supplementalSemanticIds": [
+                {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#InteractionAffordance"}]}
+              ],
+              "value": [
+                {
+                  "modelType": "SubmodelElementCollection",
+                  "idShort": "properties",
+                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#PropertyAffordance"}]},
+                  "value": [
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "Sample",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesDescription/1/0/PropertyDefinition"}]},
+                      "supplementalSemanticIds": [
+                        {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#name"}]}
+                      ],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "type",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/1999/02/22-rdf-syntax-ns#type"}]},
+                          "valueType": "xs:string",
+                          "value": "object"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "observable",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#isObservable"}]},
+                          "valueType": "xs:boolean",
+                          "value": "true"
+                        },
+                        {
+                          "modelType": "SubmodelElementCollection",
+                          "idShort": "forms",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/td#hasForm"}]},
+                          "value": [
+                            {
+                              "modelType": "Property",
+                              "idShort": "href",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/hypermedia#hasTarget"}]},
+                              "valueType": "xs:string",
+                              "value": "demo/sample"
+                            },
+                            {
+                              "modelType": "Property",
+                              "idShort": "contentType",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/hypermedia#forContentType"}]},
+                              "valueType": "xs:string",
+                              "value": "application/json"
+                            },
+                            {
+                              "modelType": "Property",
+                              "idShort": "mqv_controlPacket",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/mqtt#ControlPacket"}]},
+                              "valueType": "xs:string",
+                              "value": "subscribe"
+                            }
+                          ]
+                        },
+                        {
+                          "modelType": "SubmodelElementCollection",
+                          "idShort": "properties",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/json-schema#properties"}]},
+                          "value": [
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "idShort": "value",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/json-schema#propertyName"}]},
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "type",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/1999/02/22-rdf-syntax-ns#type"}]},
+                                  "valueType": "xs:string",
+                                  "value": "number"
+                                }
+                              ]
+                            },
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "idShort": "timestamp",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/json-schema#propertyName"}]},
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "type",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/1999/02/22-rdf-syntax-ns#type"}]},
+                                  "valueType": "xs:string",
+                                  "value": "string"
+                                }
+                              ]
+                            },
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "idShort": "quality",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/2019/wot/json-schema#propertyName"}]},
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "type",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://www.w3.org/1999/02/22-rdf-syntax-ns#type"}]},
+                                  "valueType": "xs:string",
+                                  "value": "string"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modelType": "Submodel",
+      "id": "https://example.org/aimc",
+      "idShort": "AssetInterfacesMappingConfiguration",
+      "kind": "Instance",
+      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/Submodel"}]},
+      "submodelElements": [
+        {
+          "modelType": "SubmodelElementList",
+          "idShort": "MappingConfigurations",
+          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/1/0/MappingConfigurations"}]},
+          "orderRelevant": false,
+          "typeValueListElement": "SubmodelElementCollection",
+          "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration"}]},
+          "value": [
+            {
+              "modelType": "SubmodelElementCollection",
+              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration"}]},
+              "value": [
+                {
+                  "modelType": "SubmodelElementList",
+                  "idShort": "Sources",
+                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sources"}]},
+                  "orderRelevant": false,
+                  "typeValueListElement": "SubmodelElementCollection",
+                  "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source"}]},
+                  "value": [
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source"}]},
+                      "value": [
+                        {
+                          "modelType": "ReferenceElement",
+                          "idShort": "Source",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source/Source"}]},
+                          "value": {
+                            "type": "ModelReference",
+                            "keys": [
+                              {"type": "Submodel", "value": "https://example.org/aid"},
+                              {"type": "SubmodelElementCollection", "value": "InterfaceMQTT"},
+                              {"type": "SubmodelElementCollection", "value": "InteractionMetadata"},
+                              {"type": "SubmodelElementCollection", "value": "properties"},
+                              {"type": "SubmodelElementCollection", "value": "Sample"},
+                              {"type": "SubmodelElementCollection", "value": "properties"},
+                              {"type": "SubmodelElementCollection", "value": "value"}
+                            ]
+                          }
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceId",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source/SourceId"}]},
+                          "valueType": "xs:string",
+                          "value": "Reading"
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source"}]},
+                      "value": [
+                        {
+                          "modelType": "ReferenceElement",
+                          "idShort": "Source",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source/Source"}]},
+                          "value": {
+                            "type": "ModelReference",
+                            "keys": [
+                              {"type": "Submodel", "value": "https://example.org/aid"},
+                              {"type": "SubmodelElementCollection", "value": "InterfaceMQTT"},
+                              {"type": "SubmodelElementCollection", "value": "InteractionMetadata"},
+                              {"type": "SubmodelElementCollection", "value": "properties"},
+                              {"type": "SubmodelElementCollection", "value": "Sample"},
+                              {"type": "SubmodelElementCollection", "value": "properties"},
+                              {"type": "SubmodelElementCollection", "value": "timestamp"}
+                            ]
+                          }
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceId",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source/SourceId"}]},
+                          "valueType": "xs:string",
+                          "value": "MeasuredAt"
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source"}]},
+                      "value": [
+                        {
+                          "modelType": "ReferenceElement",
+                          "idShort": "Source",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source/Source"}]},
+                          "value": {
+                            "type": "ModelReference",
+                            "keys": [
+                              {"type": "Submodel", "value": "https://example.org/aid"},
+                              {"type": "SubmodelElementCollection", "value": "InterfaceMQTT"},
+                              {"type": "SubmodelElementCollection", "value": "InteractionMetadata"},
+                              {"type": "SubmodelElementCollection", "value": "properties"},
+                              {"type": "SubmodelElementCollection", "value": "Sample"},
+                              {"type": "SubmodelElementCollection", "value": "properties"},
+                              {"type": "SubmodelElementCollection", "value": "quality"}
+                            ]
+                          }
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceId",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Source/SourceId"}]},
+                          "valueType": "xs:string",
+                          "value": "Quality"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "modelType": "SubmodelElementList",
+                  "idShort": "Sinks",
+                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sinks"}]},
+                  "typeValueListElement": "SubmodelElementCollection",
+                  "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink"}]},
+                  "value": [
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink"}]},
+                      "value": [
+                        {
+                          "modelType": "ReferenceElement",
+                          "idShort": "Sink",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink/Sink"}]},
+                          "value": {
+                            "type": "ModelReference",
+                            "keys": [
+                              {"type": "Submodel", "value": "https://example.org/data"},
+                              {"type": "Property", "value": "Reading"}
+                            ]
+                          }
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SinkId",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink/SinkId"}]},
+                          "valueType": "xs:string",
+                          "value": "Reading"
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink"}]},
+                      "value": [
+                        {
+                          "modelType": "ReferenceElement",
+                          "idShort": "Sink",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink/Sink"}]},
+                          "value": {
+                            "type": "ModelReference",
+                            "keys": [
+                              {"type": "Submodel", "value": "https://example.org/data"},
+                              {"type": "Property", "value": "MeasuredAt"}
+                            ]
+                          }
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SinkId",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink/SinkId"}]},
+                          "valueType": "xs:string",
+                          "value": "MeasuredAt"
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink"}]},
+                      "value": [
+                        {
+                          "modelType": "ReferenceElement",
+                          "idShort": "Sink",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink/Sink"}]},
+                          "value": {
+                            "type": "ModelReference",
+                            "keys": [
+                              {"type": "Submodel", "value": "https://example.org/data"},
+                              {"type": "Property", "value": "Quality"}
+                            ]
+                          }
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SinkId",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/idta/AssetInterfacesMappingConfiguration/2/0/MappingConfiguration/Sink/SinkId"}]},
+                          "valueType": "xs:string",
+                          "value": "Quality"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "modelType": "Submodel",
+      "id": "https://example.org/data",
+      "idShort": "Measurements",
+      "kind": "Instance",
+      "submodelElements": [
+        {"modelType": "Property", "idShort": "Reading", "valueType": "xs:double"},
+        {"modelType": "Property", "idShort": "MeasuredAt", "valueType": "xs:string"},
+        {"modelType": "Property", "idShort": "Quality", "valueType": "xs:string"}
+      ]
+    }
+  ]
+}
