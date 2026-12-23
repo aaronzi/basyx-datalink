@@ -94,6 +94,8 @@ type Config struct {
 		} `yaml:"writes"`
 	} `yaml:"aas"`
 
+	Freshness map[string]map[string]plan.Freshness `yaml:"freshness"`
+
 	Polling struct {
 		Default time.Duration `yaml:"default"`
 		Minimum time.Duration `yaml:"minimum"`
@@ -301,6 +303,12 @@ func Load(path string) (*Config, error) {
 	return c, c.check()
 }
 
+func mappingID(id string) bool {
+	at := strings.LastIndexByte(id, '#')
+	index, err := strconv.Atoi(id[at+1:])
+	return at > 0 && strings.TrimSpace(id[:at]) != "" && err == nil && index >= 0 && strconv.Itoa(index) == id[at+1:]
+}
+
 func (c *Config) check() error {
 	var problems []string
 	registries := c.AAS.AASRegistry != "" || c.AAS.SubmodelRegistry != ""
@@ -458,10 +466,18 @@ func (c *Config) check() error {
 	if v := c.AAS.Writes.MaxPerSecond; !(v > 0 && v <= 10000) { // also refuses NaN
 		problems = append(problems, "aas.writes.maxPerSecond must be above 0 and at most 10000")
 	}
+	for id, sources := range c.Freshness {
+		if !mappingID(id) || len(sources) == 0 {
+			problems = append(problems, fmt.Sprintf("freshness[%q] needs a mapping ID ending in #<index> and at least one source", id))
+		}
+		for source, limits := range sources {
+			if strings.TrimSpace(source) == "" || limits.MaxSilence < 0 || limits.MaxSourceAge < 0 || limits == (plan.Freshness{}) {
+				problems = append(problems, fmt.Sprintf("freshness[%q][%q] needs a SourceId and non-negative limits with at least one positive maxSilence or maxSourceAge", id, source))
+			}
+		}
+	}
 	for id, capacity := range c.AAS.Writes.Queues {
-		at := strings.LastIndexByte(id, '#')
-		index, err := strconv.Atoi(id[at+1:])
-		if at < 1 || err != nil || index < 0 || strconv.Itoa(index) != id[at+1:] || capacity < 1 {
+		if !mappingID(id) || capacity < 1 {
 			problems = append(problems, fmt.Sprintf("aas.writes.queues[%q] needs a mapping ID ending in #<index> and a positive capacity", id))
 		}
 	}

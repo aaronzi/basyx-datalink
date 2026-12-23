@@ -324,7 +324,7 @@ type Metadata struct {
 type Deliver func(value any, meta Metadata, err error)
 
 func (deliver Deliver) plain(value any, err error) {
-	deliver(value, Metadata{ReceivedAt: time.Now().UTC()}, err)
+	deliver(value, Metadata{ReceivedAt: time.Now()}, err)
 }
 
 // Subscribe subscribes a pushed source. deliver is called with each value
@@ -621,7 +621,7 @@ func (b *broker) resubscribe(cm *autopaho.ConnectionManager) {
 }
 
 func (b *broker) receive(pr paho.PublishReceived) (bool, error) {
-	meta := Metadata{ReceivedAt: time.Now().UTC()}
+	meta := Metadata{ReceivedAt: time.Now()}
 	b.mu.Lock()
 	var handlers []*handler
 	// Shared topics may already deliver while the other SUBACKs are

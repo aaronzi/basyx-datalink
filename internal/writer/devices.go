@@ -105,12 +105,21 @@ type queue struct {
 }
 
 type job struct {
-	plan   *plan.Plan
-	state  *devicePlan
-	writes []plan.Sink
-	values map[string]any
-	cause  string
-	span   trace.SpanContext
+	deadlines map[string]time.Time
+	plan      *plan.Plan
+	state     *devicePlan
+	writes    []plan.Sink
+	values    map[string]any
+	cause     string
+	span      trace.SpanContext
+}
+
+type deadlineKey struct{}
+
+// WithDeadlines bounds queued device commands by the freshness of their inputs.
+// Deadlines are by SinkId and apply up to the start of each send.
+func WithDeadlines(ctx context.Context, deadlines map[string]time.Time) context.Context {
+	return context.WithValue(ctx, deadlineKey{}, deadlines)
 }
 
 type causeKey struct{}
@@ -183,6 +192,7 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 // all of them. With ctx done, as for a stopping plan, it queues nothing.
 func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any) error {
 	cause := CauseOf(ctx)
+	deadlines, _ := ctx.Value(deadlineKey{}).(map[string]time.Time)
 	span := trace.SpanContextFromContext(ctx)
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -191,7 +201,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 	}
 	s := w.state(p)
 	now := time.Now()
-	ordered := &job{plan: p, state: s, values: values, cause: cause, span: span}
+	ordered := &job{deadlines: deadlines, plan: p, state: s, values: values, cause: cause, span: span}
 	for _, sink := range p.Sinks {
 		v, ok := values[sink.ID]
 		if !ok {
@@ -209,7 +219,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 		}
 		j := ordered
 		if !p.Ordered {
-			j = &job{plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
+			j = &job{deadlines: deadlines, plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
 			w.enqueue(p.Fingerprint+"\x00"+sink.ID, j)
 		} else {
 			ordered.writes = append(ordered.writes, sink)
@@ -308,8 +318,18 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			return true
 		}
 	}
+	pending := j.state.ctx
+	deadline := j.deadlines[sink.ID]
+	if !deadline.IsZero() {
+		var cancel context.CancelFunc
+		pending, cancel = context.WithDeadline(pending, deadline)
+		defer cancel()
+	}
 	for attempt := 1; ; attempt++ {
-		ctx, cancel := context.WithTimeout(j.state.ctx, 15*time.Second)
+		if pending.Err() != nil {
+			return false
+		}
+		ctx, cancel := context.WithTimeout(pending, 15*time.Second)
 		req, err := w.send.Prepare(ctx, d, value)
 		var out endpoint.Outcome
 		switch {
@@ -325,7 +345,7 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			if !j.plan.Ordered {
 				newer = q.newer
 			}
-			if !w.wait(j.state.ctx, plan.DeviceOrigin(d)+modbusUnit(d), newer) {
+			if !w.wait(pending, plan.DeviceOrigin(d)+modbusUnit(d), newer) || !deadline.IsZero() && !time.Now().Before(deadline) {
 				cancel()
 				return false
 			}
@@ -356,7 +376,7 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			default:
 			}
 			return false
-		case <-j.state.ctx.Done():
+		case <-pending.Done():
 			return false
 		}
 	}

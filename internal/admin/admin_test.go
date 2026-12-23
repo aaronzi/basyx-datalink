@@ -30,6 +30,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aid"
 	"github.com/eclipse-basyx/basyx-datalink/internal/dryrun"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
+	"github.com/eclipse-basyx/basyx-datalink/internal/mqtttest"
 	"github.com/eclipse-basyx/basyx-datalink/internal/netguard"
 	"github.com/eclipse-basyx/basyx-datalink/internal/opcuasim"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
@@ -623,5 +624,63 @@ func TestBrowseInterface(t *testing.T) {
 		if w.Code != c.status || b.server != nil || (tester.ref != nil) != c.resolved {
 			t.Errorf("%s: %d %s, want %d, browsed %+v, resolved %v", c.name, w.Code, w.Body, c.status, b.server, tester.ref != nil)
 		}
+	}
+}
+
+// Pause one publisher without disconnecting the broker. The other topic
+// continues to deliver on the same connection.
+func TestMappingMQTTFreshness(t *testing.T) {
+	b := mqtttest.New(t, "")
+	pool := endpoint.NewPool(netguard.New([]netguard.Entry{{Prefix: netip.MustParsePrefix("127.0.0.0/8")}}), nil, nil, discard)
+	defer pool.Close()
+	p := plan.Plan{ID: "p"}
+	for _, topic := range []string{"power", "current"} {
+		p.Sources = append(p.Sources, plan.Source{ID: topic, Freshness: plan.Freshness{MaxSilence: 5 * time.Second}, Device: &aid.Property{Binding: aid.BindingMQTT, Base: "mqtt://" + b.Addr, Href: topic, Type: "number"}})
+	}
+	r := runtime.Start(t.Context(), p, pool, nil, discard)
+	defer r.Stop()
+	h := API{Plans: func() []runtime.Status { return []runtime.Status{r.Status()} }, Auth: Token(token), Log: discard}.Handler()
+	wait := func(state string) runtime.Status {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); ; {
+			w := get(h, "/mappings/"+base64.RawURLEncoding.EncodeToString([]byte(p.ID)), token)
+			var st runtime.Status
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &st) != nil {
+				t.Fatal(w.Code, w.Body)
+			}
+			if st.State == state && len(st.SourceValues) == 2 {
+				return st
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiting for %s: %s", state, w.Body)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	for range 2 {
+		select {
+		case <-b.Subscribed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing subscription")
+		}
+	}
+	b.Publish("power", "42")
+	b.Publish("current", "0")
+	first := wait("running")
+	ticker := time.NewTicker(1100 * time.Millisecond)
+	defer ticker.Stop()
+	for i := 1; i <= 5; i++ {
+		<-ticker.C
+		b.Publish("current", fmt.Sprint(i))
+	}
+	st := wait("degraded")
+	f := st.SourceFreshness["power"]
+	age, err := time.ParseDuration(f.Age)
+	if st.Source != "power" || len(st.SourceFreshness) != 1 || f.Reason != "silence" || f.Limit != "5s" || err != nil || age < 5*time.Second || st.SourceValues["power"] != first.SourceValues["power"] || st.SourceValues["current"].Value == 0.0 {
+		t.Fatal(st)
+	}
+	b.Publish("power", "42")
+	if st := wait("running"); st.SourceFreshness != nil || !st.SourceValues["power"].At.After(first.SourceValues["power"].At) || b.Connects() != 1 {
+		t.Fatal(st, b.Connects())
 	}
 }

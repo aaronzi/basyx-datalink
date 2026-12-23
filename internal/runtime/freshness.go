@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+//
+// SPDX-License-Identifier: MIT
+
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"go.opentelemetry.io/otel/metric"
+
+	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
+)
+
+var (
+	staleSources, _ = meter.Int64UpDownCounter("datalink.sources.stale", metric.WithDescription("Sources past a configured freshness limit"))
+	transitions, _  = meter.Int64Counter("datalink.freshness.transitions", metric.WithDescription("Sources becoming stale or recovering"))
+	becameStale     = result("stale")
+	recovered       = result("recovered")
+)
+
+// SourceFreshness describes the first limit reached, independently of read failures.
+type SourceFreshness struct {
+	Reason string    `json:"reason"`
+	Limit  string    `json:"limit"`
+	Age    string    `json:"age,omitempty"`
+	Since  time.Time `json:"since"`
+}
+
+type watch struct {
+	limits   plan.Freshness
+	deadline time.Time
+	reason   string
+	limit    time.Duration
+	since    time.Time // nonzero while expired
+}
+
+func (w *watch) status(now time.Time) SourceFreshness {
+	f := SourceFreshness{Reason: w.reason, Limit: w.limit.String(), Since: w.since.UTC()}
+	if !w.deadline.IsZero() {
+		f.Age = now.Sub(w.deadline.Add(-w.limit)).String()
+	}
+	return f
+}
+
+// All watch and timer operations hold r.mu. One timer per opted-in runner
+// can expire inputs even while the runner waits for an ordered PATCH.
+func (r *Runner) watchSources() {
+	for _, src := range r.plan.Sources {
+		if src.Freshness == (plan.Freshness{}) {
+			continue
+		}
+		if r.watches == nil {
+			r.watches = make(map[string]*watch)
+		}
+		w := &watch{limits: src.Freshness}
+		r.watches[src.ID] = w
+		if limit := src.Freshness.MaxSilence; limit > 0 {
+			w.reason, w.limit, w.deadline = "silence", limit, r.status.Since.Add(limit)
+		}
+	}
+	r.schedule()
+}
+
+func (r *Runner) stopWatching() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	for _, w := range r.watches {
+		if !w.since.IsZero() {
+			staleSources.Add(context.Background(), -1)
+		}
+	}
+}
+
+// Moving the earliest deadline later needs no reset. Its old wakeup
+// rechecks the current deadlines, so it cannot expire a newer reading.
+func (r *Runner) arm(at time.Time) {
+	if at.IsZero() || !r.next.IsZero() && !at.Before(r.next) {
+		return
+	}
+	r.next = at
+	if r.timer == nil {
+		r.timer = time.AfterFunc(time.Until(at), func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.ctx.Err() == nil {
+				r.expire(time.Now())
+			}
+		})
+	} else {
+		r.timer.Reset(time.Until(at))
+	}
+}
+
+func (r *Runner) schedule() {
+	var next time.Time
+	for _, w := range r.watches {
+		if w.since.IsZero() && !w.deadline.IsZero() && (next.IsZero() || w.deadline.Before(next)) {
+			next = w.deadline
+		}
+	}
+	r.arm(next)
+}
+
+func (r *Runner) expire(now time.Time) {
+	if r.next.IsZero() || now.Before(r.next) {
+		return
+	}
+	r.next = time.Time{}
+	for id, w := range r.watches {
+		if w.since.IsZero() && !w.deadline.IsZero() && !now.Before(w.deadline) {
+			_ = r.markStale(id, w, now)
+		}
+	}
+	r.schedule()
+}
+
+func (r *Runner) markStale(id string, w *watch, now time.Time) error {
+	if w.since.IsZero() {
+		w.since = now
+		staleSources.Add(r.ctx, 1)
+		transitions.Add(r.ctx, 1, becameStale)
+	}
+	err := fmt.Errorf("%s (limit %s)", w.reason, w.limit)
+	r.stale[id] = err
+	if r.status.State == "running" || r.status.State == "starting" {
+		r.setState("degraded", id, err.Error())
+	}
+	return err
+}
+
+// observe checks the sample before change detection, including its wait
+// in the queue. Source time is compared once, then elapsed time is local.
+func (r *Runner) observe(u update, now time.Time) error {
+	w := r.watches[u.source]
+	if w == nil || u.err != nil || u.value == nil {
+		return u.err
+	}
+	received := u.at
+	if !u.meta.ReceivedAt.IsZero() {
+		received = u.at.Add(min(0, u.meta.ReceivedAt.Sub(u.at)))
+	}
+	w.deadline = time.Time{}
+	if limit := w.limits.MaxSourceAge; limit > 0 {
+		w.reason, w.limit = "sourceAge", limit
+		if u.meta.OPCUAMetadata == nil || u.meta.SourceTimestamp.IsZero() {
+			w.reason = "missingTimestamp"
+			return r.markStale(u.source, w, now)
+		}
+		age := received.Sub(u.meta.SourceTimestamp.UTC())
+		if age < 0 {
+			w.reason = "futureTimestamp"
+			return r.markStale(u.source, w, now)
+		}
+		w.deadline = received.Add(limit - age)
+	}
+	if limit := w.limits.MaxSilence; limit > 0 {
+		if at := received.Add(limit); w.deadline.IsZero() || at.Before(w.deadline) {
+			w.reason, w.limit, w.deadline = "silence", limit, at
+		}
+	}
+	if !now.Before(w.deadline) {
+		return r.markStale(u.source, w, now)
+	}
+	if !w.since.IsZero() {
+		w.since = time.Time{}
+		staleSources.Add(r.ctx, -1)
+		transitions.Add(r.ctx, 1, recovered)
+	}
+	r.arm(w.deadline)
+	return nil
+}
+
+// Direct pairs expire independently. Lua can combine any inputs, so its
+// results share the earliest deadline of the values it received.
+func (r *Runner) writeDeadlines(values, writes map[string]any) map[string]time.Time {
+	deadlines := make(map[string]time.Time)
+	var first time.Time
+	for id, w := range r.watches {
+		if _, ok := values[id]; !ok {
+			continue
+		}
+		if r.plan.Script == nil {
+			deadlines[id] = w.deadline
+		} else if first.IsZero() || w.deadline.Before(first) {
+			first = w.deadline
+		}
+	}
+	if !first.IsZero() {
+		for id := range writes {
+			deadlines[id] = first
+		}
+	}
+	return deadlines
+}

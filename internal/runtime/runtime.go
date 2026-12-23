@@ -88,6 +88,9 @@ var (
 func InitMetrics(ctx context.Context) {
 	replaced.Add(ctx, 0)
 	overflows.Add(ctx, 0)
+	staleSources.Add(ctx, 0)
+	transitions.Add(ctx, 0, becameStale)
+	transitions.Add(ctx, 0, recovered)
 }
 
 var tracer = otel.Tracer("github.com/eclipse-basyx/basyx-datalink/internal/runtime")
@@ -136,11 +139,15 @@ type Runner struct {
 
 	// Sources deliver into latest without blocking, so a slow plan does not
 	// hold up an MQTT connection that other plans share.
-	mu     sync.Mutex
-	queue  []queuedUpdate // includes the update being evaluated, until its writes finish
-	latest map[string]update
-	wake   chan struct{}
-	status Status
+	mu      sync.Mutex
+	queue   []queuedUpdate // includes the update being evaluated, until its writes finish
+	latest  map[string]update
+	wake    chan struct{}
+	status  Status
+	stale   map[string]error
+	watches map[string]*watch
+	timer   *time.Timer
+	next    time.Time
 
 	endpoints map[string]source // by SourceId
 
@@ -171,9 +178,10 @@ type Status struct {
 	Sinks    int      `json:"sinks"`
 	// The last value of each source, by SourceId, and the last value
 	// written to each sink, by SinkId.
-	SourceValues   map[string]Value         `json:"sourceValues,omitempty"`
-	SourceFailures map[string]SourceFailure `json:"sourceFailures,omitempty"`
-	SinkValues     map[string]Value         `json:"sinkValues,omitempty"`
+	SourceValues    map[string]Value           `json:"sourceValues,omitempty"`
+	SourceFailures  map[string]SourceFailure   `json:"sourceFailures,omitempty"`
+	SourceFreshness map[string]SourceFreshness `json:"sourceFreshness,omitempty"`
+	SinkValues      map[string]Value           `json:"sinkValues,omitempty"`
 	// DeviceSinks is the state of each device sink, by SinkId.
 	DeviceSinks map[string]writer.DeviceStatus `json:"deviceSinks,omitempty"`
 }
@@ -202,6 +210,17 @@ func (r *Runner) Status() Status {
 	}
 	st.SourceValues = maps.Clone(st.SourceValues)
 	st.SourceFailures = maps.Clone(st.SourceFailures)
+	if r.watches != nil {
+		now := time.Now()
+		for id, w := range r.watches {
+			if !w.since.IsZero() {
+				if st.SourceFreshness == nil {
+					st.SourceFreshness = map[string]SourceFreshness{}
+				}
+				st.SourceFreshness[id] = w.status(now)
+			}
+		}
+	}
 	r.mu.Unlock()
 	// Outside the lock, which the sources need to deliver. JSON has no NaN
 	// or infinity, which a device can send as a float without a type in the
@@ -232,6 +251,7 @@ func start(parent context.Context, p plan.Plan, sources Sources, sinks Sinks, de
 		cancel:    cancel,
 		done:      make(chan struct{}),
 		latest:    map[string]update{},
+		stale:     map[string]error{},
 		wake:      make(chan struct{}, 1),
 		status:    Status{ID: p.ID, State: "starting", Since: time.Now(), Sources: len(p.Sources), Sinks: len(p.Sinks), SourceValues: map[string]Value{}},
 		endpoints: map[string]source{},
@@ -316,7 +336,12 @@ func (r *Runner) readAAS(ctx context.Context) {
 			if err != nil {
 				failed[src.Submodel] = cause
 			}
-			got = append(got, update{source: src.ID, value: v, err: err, cause: cause})
+			u := update{source: src.ID, value: v, err: err, cause: cause}
+			if src.Freshness != (plan.Freshness{}) {
+				// Later reads in the same event batch can delay delivery.
+				u.meta.ReceivedAt = time.Now()
+			}
+			got = append(got, u)
 		}
 		r.send(got...)
 		// A failed read is tried again, from 1s doubling up to 30s, so
@@ -407,6 +432,12 @@ func (r *Runner) run(ctx context.Context) {
 	defer close(r.done)
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	r.mu.Lock()
+	r.watchSources()
+	r.mu.Unlock()
+	if r.watches != nil {
+		defer r.stopWatching()
+	}
 	writes := r.plan.Writes()
 	for _, src := range r.plan.Sources {
 		switch {
@@ -420,42 +451,29 @@ func (r *Runner) run(ctx context.Context) {
 
 	r.log.Info("plan started", "sources", len(r.plan.Sources), "sinks", len(r.plan.Sinks))
 	values := map[string]any{}
-	stale := map[string]error{}
+	stale := r.stale
 	state := ""
 	evalErr := ""                  // the last evaluation's error, until one succeeds
 	looping := map[string]string{} // sources whose last value came from DataLink's own write, with the error
-	setState := func(s string, args ...any) {
-		if s != state {
-			state = s
-			r.log.Info("plan "+s, args...)
-		}
-		// The error and source may change in the same state.
-		r.mu.Lock()
-		if r.status.State != s {
-			r.status.State, r.status.Since = s, time.Now()
-		}
-		r.status.Error, r.status.Source = "", ""
-		for i := 0; i+1 < len(args); i += 2 {
-			switch args[i] {
-			case "error":
-				r.status.Error, _ = args[i+1].(string)
-			case "source":
-				r.status.Source, _ = args[i+1].(string)
-			}
-		}
-		r.mu.Unlock()
-	}
 	// settle sets the state from what holds, in this order: an evaluation
 	// error, a loop, a stale source.
 	settle := func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 		switch {
 		case evalErr != "":
-			setState("failing", "error", evalErr)
+			r.setState("failing", "", evalErr)
 		case len(looping) > 0:
-			setState("failing", "error", looping[slices.Min(slices.Collect(maps.Keys(looping)))])
-		case !degraded(stale, setState):
-			setState("running")
+			r.setState("failing", "", looping[slices.Min(slices.Collect(maps.Keys(looping)))])
+		case len(r.stale) > 0:
+			for id, err := range r.stale {
+				r.setState("degraded", id, short(err))
+				break
+			}
+		default:
+			r.setState("running", "", "")
 		}
+		state = r.status.State
 	}
 	reads := map[string]update{}      // since the evaluation before, for its span
 	seen := map[string]bool{}         // sources that delivered a value since the start
@@ -501,6 +519,9 @@ func (r *Runner) run(ctx context.Context) {
 					continue
 				}
 			}
+			if r.watches != nil {
+				u.err = r.observe(u, time.Now())
+			}
 			// A read without a value counts as seen: the value that comes
 			// next is a change.
 			if writes && u.err == nil {
@@ -522,10 +543,17 @@ func (r *Runner) run(ctx context.Context) {
 				}
 				seen[u.source] = true
 			}
-			apply(u, values, stale, &r.status)
+			r.applyUpdate(u, values)
 			reads[u.source] = u
 		}
 		clear(r.latest)
+		if r.watches != nil {
+			r.expire(time.Now())
+			stale = nil
+			if len(r.stale) > 0 {
+				stale = maps.Clone(r.stale)
+			}
+		}
 		r.mu.Unlock()
 		// owe keeps a change for the next batch.
 		owe := func() {
@@ -658,7 +686,7 @@ func (r *Runner) run(ctx context.Context) {
 			r.mu.Lock()
 			invalid := r.queue[0].invalidate
 			for _, u := range invalid {
-				apply(u, values, stale, &r.status)
+				r.applyUpdate(u, values)
 			}
 			r.queue[0] = queuedUpdate{}
 			if len(r.queue) == 1 {
@@ -707,19 +735,40 @@ func short(err error) string {
 	return s
 }
 
-// degraded reports the first stale source, if there is one.
-func degraded(stale map[string]error, setState func(string, ...any)) bool {
-	for id, err := range stale {
-		setState("degraded", "source", id, "error", short(err))
-		return true
+// setState runs under r.mu, including when a deadline fires during an evaluation.
+func (r *Runner) setState(state, source, message string) {
+	if r.status.State != state {
+		r.status.State, r.status.Since = state, time.Now()
+		switch state {
+		case "degraded":
+			r.log.Info("plan degraded", "source", source, "error", message)
+		case "failing":
+			r.log.Info("plan failing", "error", message)
+		default:
+			r.log.Info("plan " + state)
+		}
 	}
-	return false
+	r.status.Source, r.status.Error = source, message
+}
+
+func (r *Runner) applyUpdate(u update, values map[string]any) {
+	if u.err == nil && u.value == nil {
+		// An empty Property clears the value but cannot recover an expired source.
+		if w := r.watches[u.source]; w != nil && !w.since.IsZero() {
+			delete(values, u.source)
+			delete(r.status.SourceValues, u.source)
+			return
+		}
+	}
+	apply(u, values, r.stale, &r.status)
 }
 
 // apply folds the update into the values, the stale sources and the
 // status's last values. A failing source keeps its last value, which the
 // degraded state marks stale.
 func apply(u update, values map[string]any, stale map[string]error, status *Status) {
+	// Keep the monotonic receipt clock through freshness checks. UTC strips it.
+	u.meta.ReceivedAt = u.meta.ReceivedAt.UTC()
 	if u.err != nil {
 		stale[u.source] = u.err
 		if status.SourceFailures == nil {
@@ -836,6 +885,9 @@ func (r *Runner) evaluate(ctx context.Context, values map[string]any) error {
 		return &transformError{err}
 	}
 	if r.plan.Writes() {
+		if r.watches != nil {
+			ctx = writer.WithDeadlines(ctx, r.writeDeadlines(values, writes))
+		}
 		return r.sinks.Write(ctx, &r.plan, writes)
 	}
 	// The writer refuses only values that do not fit their sink, which

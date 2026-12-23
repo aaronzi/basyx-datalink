@@ -512,7 +512,7 @@ func TestOrderedDelivery(t *testing.T) {
 		}
 		// The rejected fourth update and the two-second retry must not
 		// change either timestamp of the last admitted reading.
-		if v := r.Status().SourceValues["x"]; v.Value != 3.0 || v.At != admitted || v.ReceivedAt != admitted.Add(-3*time.Second) {
+		if v := r.Status().SourceValues["x"]; v.Value != 3.0 || v.At != admitted || v.ReceivedAt != admitted.Add(-3*time.Second).UTC() {
 			t.Fatalf("drained ordered queue: %+v", v)
 		}
 		src.push(7.0)
@@ -586,7 +586,7 @@ func TestOverflowInvalidatesSource(t *testing.T) {
 		r := Start(t.Context(), p, &fakeSources{}, sinks, quiet)
 		r.send(update{source: "a", value: 1.0})
 		synctest.Wait()
-		failed := endpoint.Metadata{ReceivedAt: time.Now(), OPCUAMetadata: &endpoint.OPCUAMetadata{
+		failed := endpoint.Metadata{ReceivedAt: time.Now().UTC(), OPCUAMetadata: &endpoint.OPCUAMetadata{
 			StatusCode: 0x80000000, Severity: "Bad",
 		}}
 		r.send(update{source: "a", meta: failed, err: errors.New("offline")})
@@ -611,7 +611,7 @@ func TestReplacedBeforeEvaluation(t *testing.T) {
 		r := Start(t.Context(), p, sources, sinks, quiet)
 		synctest.Wait()
 		// One lock holds the runner until all three deliveries are in.
-		latest := endpoint.Metadata{ReceivedAt: time.Now().Add(-time.Minute), OPCUAMetadata: &endpoint.OPCUAMetadata{
+		latest := endpoint.Metadata{ReceivedAt: time.Now().Add(-time.Minute).UTC(), OPCUAMetadata: &endpoint.OPCUAMetadata{
 			SourceTimestamp: time.Now().Add(-time.Hour), Severity: "Good",
 		}}
 		r.send(update{source: "x", value: 1.0}, update{source: "x", value: 2.0}, update{source: "x", value: 3.0, meta: latest})

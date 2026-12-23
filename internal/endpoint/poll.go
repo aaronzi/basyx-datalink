@@ -93,7 +93,7 @@ func (p *Pool) runPoll(ctx context.Context, g *pollGroup) {
 		if ctx.Err() != nil {
 			return
 		}
-		got := &polled{raw: raw, err: err, meta: Metadata{ReceivedAt: time.Now().UTC()}}
+		got := &polled{raw: raw, err: err, meta: Metadata{ReceivedAt: time.Now()}}
 		if dv, ok := raw.(*ua.DataValue); ok {
 			got.meta.OPCUAMetadata = opcuaMetadata(dv)
 		}

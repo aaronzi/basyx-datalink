@@ -172,6 +172,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	defer supervisor.StopAll()
 
 	options := plan.Options{
+		Freshness:      cfg.Freshness,
 		Queues:         cfg.AAS.Writes.Queues,
 		DefaultPolling: cfg.Polling.Default,
 		MinimumPolling: cfg.Polling.Minimum,

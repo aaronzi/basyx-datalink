@@ -708,3 +708,37 @@ func TestInterfaceOf(t *testing.T) {
 		t.Errorf("not an AID: %v", err)
 	}
 }
+
+func TestFreshness(t *testing.T) {
+	sm, get := demo(t, nil)
+	before := compile(t, nil)
+	o := options
+	limits := plan.Freshness{MaxSilence: 5 * time.Second}
+	o.Freshness = map[string]map[string]plan.Freshness{
+		before[0].ID: {"power_total": limits}, before[1].ID: {"absent": limits},
+	}
+	after, err := plan.Compile(sm, get, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range before {
+		if (after[i].Fingerprint != p.Fingerprint) != (i == 0) {
+			t.Fatalf("unexpected restart for %s", p.ID)
+		}
+		for j, src := range p.Sources {
+			want := src
+			if i == 0 && j == 0 {
+				want.Freshness = limits
+			}
+			got := after[i].Sources[j]
+			if got.Freshness != want.Freshness || got.Interval != src.Interval || got.Sampling != src.Sampling {
+				t.Fatalf("%s source %+v", p.ID, got)
+			}
+		}
+	}
+	o.Freshness[before[0].ID] = map[string]plan.Freshness{"energy_total": limits}
+	moved, err := plan.Compile(sm, get, o)
+	if err != nil || moved[0].Fingerprint == after[0].Fingerprint {
+		t.Fatalf("moving the limit should restart the mapping: %v", err)
+	}
+}
