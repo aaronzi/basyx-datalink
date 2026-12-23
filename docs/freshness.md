@@ -280,9 +280,12 @@ suppressed output even when its last scalar stays unchanged.
 ## Validation matrix for a second processor
 
 We verified forwarding in two of the twelve rows using
-[AAS-Camel-DMP at 67d26f8](freshness-camel.md). In a separate control
-the recorder briefly saw 22 with Good even though the publisher
-sent 22 with Bad. Compare every write as well as the final values.
+[AAS-Camel-DMP at 67d26f8](freshness-camel.md). In a separate
+[mixed-sample control](freshness-camel.md#control-for-mixed-samples),
+DataLink sent three PATCHes and AAS-Camel-DMP sent nine after the same
+message. Both ended at 22 with Bad. Applying the writes one by one
+could temporarily pair 22 with Good on either path. This tests ordinary
+forwarding only. Compare every write as well as the final values.
 
 The other ten rows describe proposed outcomes. We found no matching
 policies in this AAS-Camel-DMP revision. These rows remain unverified, with no
@@ -330,7 +333,9 @@ features separately from failures.
   the clock for an unchanged plan. How should a shared rule handle
   reordering, replay and clock uncertainty?
 * [#95][95] How can processors prove sample association and dependencies?
-  Compare the quality table, input skew and pending writes during recovery.
+  Use the [control](freshness-camel.md#implications-for-the-proposals)
+  to test pairing before deduplication and through recovery. Check input
+  skew and the proposed quality table separately.
 * [#96][96] Can existing concepts be reused? Decide how a reader correlates
   a scalar with a separately written entry, detects partial writes and
   computes expiry offline. A timestamped deadline could avoid per-second
