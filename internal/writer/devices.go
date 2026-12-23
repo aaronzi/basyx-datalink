@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -70,6 +71,7 @@ type devicePlan struct {
 
 type sinkState struct {
 	last    string // the value last written, or taken at the plan's start
+	silent  string // a later silent result, until the output changes
 	written *Timed // the value last written, and when
 	status  DeviceStatus
 	failing time.Time // since when its writes fail
@@ -105,12 +107,21 @@ type queue struct {
 }
 
 type job struct {
+	fresh  func(string) bool
 	plan   *plan.Plan
 	state  *devicePlan
 	writes []plan.Sink
 	values map[string]any
 	cause  string
 	span   trace.SpanContext
+}
+
+type freshnessKey struct{}
+
+// WithFreshness checks the inputs of a queued device command by SinkId
+// before each attempt and after waiting for a rate-limit slot.
+func WithFreshness(ctx context.Context, fresh func(string) bool) context.Context {
+	return context.WithValue(ctx, freshnessKey{}, fresh)
 }
 
 type causeKey struct{}
@@ -170,9 +181,23 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.state(p)
+	watched := !p.Ordered && slices.ContainsFunc(p.Sources, func(src plan.Source) bool {
+		return src.Freshness != (plan.Freshness{})
+	})
 	for id, v := range values {
 		if st := s.sinks[id]; st != nil {
-			st.last = Canonical(v)
+			if watched && st.status.Last != nil {
+				// A first reading can produce other Lua outputs too. An expired
+				// command may be among them. Keep the last actual write intact.
+				st.silent = Canonical(v)
+				// A command already queued still needs delivery, even if a
+				// fresh input change replaces it with the same result.
+				if pending := st.status.Pending; pending != nil && Canonical(pending.Value) == st.silent {
+					st.silent = ""
+				}
+			} else {
+				st.last = Canonical(v)
+			}
 		}
 	}
 }
@@ -183,6 +208,7 @@ func (w *Devices) Prime(p *plan.Plan, values map[string]any) {
 // all of them. With ctx done, as for a stopping plan, it queues nothing.
 func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any) error {
 	cause := CauseOf(ctx)
+	fresh, _ := ctx.Value(freshnessKey{}).(func(string) bool)
 	span := trace.SpanContextFromContext(ctx)
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -191,7 +217,7 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 	}
 	s := w.state(p)
 	now := time.Now()
-	ordered := &job{plan: p, state: s, values: values, cause: cause, span: span}
+	ordered := &job{fresh: fresh, plan: p, state: s, values: values, cause: cause, span: span}
 	for _, sink := range p.Sinks {
 		v, ok := values[sink.ID]
 		if !ok {
@@ -199,17 +225,26 @@ func (w *Devices) Write(ctx context.Context, p *plan.Plan, values map[string]any
 		}
 		st := s.sinks[sink.ID]
 		st.status.Last = &Timed{v, now}
+		if st.silent != "" {
+			if st.silent == Canonical(v) {
+				continue
+			}
+			st.silent = ""
+		}
 		// The value to compare with is the one on its way, if there is one.
 		last := st.last
 		if st.status.Pending != nil {
 			last = Canonical(st.status.Pending.Value)
 		}
 		if !p.Ordered && last == Canonical(v) {
-			continue
+			// An invalidated job cannot deliver this value anymore.
+			if st.pending == nil || st.pending.fresh == nil || st.pending.fresh(sink.ID) {
+				continue
+			}
 		}
 		j := ordered
 		if !p.Ordered {
-			j = &job{plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
+			j = &job{fresh: fresh, plan: p, state: s, writes: []plan.Sink{sink}, values: values, cause: cause, span: span}
 			w.enqueue(p.Fingerprint+"\x00"+sink.ID, j)
 		} else {
 			ordered.writes = append(ordered.writes, sink)
@@ -309,6 +344,9 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 		}
 	}
 	for attempt := 1; ; attempt++ {
+		if j.fresh != nil && !j.fresh(sink.ID) {
+			return false
+		}
 		ctx, cancel := context.WithTimeout(j.state.ctx, 15*time.Second)
 		req, err := w.send.Prepare(ctx, d, value)
 		var out endpoint.Outcome
@@ -325,7 +363,7 @@ func (w *Devices) write(q *queue, j *job, sink plan.Sink) bool {
 			if !j.plan.Ordered {
 				newer = q.newer
 			}
-			if !w.wait(j.state.ctx, plan.DeviceOrigin(d)+modbusUnit(d), newer) {
+			if !w.wait(j, sink, newer) {
 				cancel()
 				return false
 			}
@@ -384,15 +422,21 @@ func modbusUnit(d *aid.Property) string {
 }
 
 // wait waits for the endpoint's next slot of the rate limit. It tells
-// false if ctx ends or newer signals first.
-func (w *Devices) wait(ctx context.Context, endpointKey string, newer chan struct{}) bool {
+// false if the plan stops, a newer value arrives or the command expires.
+func (w *Devices) wait(j *job, sink plan.Sink, newer chan struct{}) bool {
+	ctx := j.state.ctx
+	endpointKey := plan.DeviceOrigin(sink.Device) + modbusUnit(sink.Device)
 	// A slot is taken only when the write goes out, so that a wait that
 	// a newer value ends leaves the slot to it.
 	for {
 		w.mu.Lock()
 		now, next := time.Now(), w.next[endpointKey]
 		if !next.After(now) {
-			w.next[endpointKey] = now.Add(w.interval)
+			if j.fresh != nil && !j.fresh(sink.ID) {
+				w.mu.Unlock()
+				return false
+			}
+			w.next[endpointKey] = time.Now().Add(w.interval)
 			w.mu.Unlock()
 			return true
 		}

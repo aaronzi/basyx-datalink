@@ -334,7 +334,7 @@ func (s *opcuaSession) refresh() {
 		s.stale.Store(true) // the watchdog tries again
 		return
 	}
-	received := time.Now().UTC()
+	received := time.Now()
 	for i, key := range keys {
 		s.deliver(key, results[i], received)
 	}
@@ -583,7 +583,7 @@ func (p *Pool) subscribeOPCUA(ctx context.Context, d *aid.Property, sampling tim
 				deliver.plain(nil, err)
 				return
 			}
-			h.opcua(dv, time.Now().UTC())
+			h.opcua(dv, time.Now())
 		}()
 	}
 	return func() {
@@ -677,7 +677,7 @@ func (s *opcuaSession) receive(_ *monitor.Subscription, msg *monitor.DataChangeM
 	if msg.Error != nil || msg.NodeID == nil {
 		return // a notification for no item DataLink knows
 	}
-	s.deliver(msg.NodeID.String(), msg.DataValue, time.Now().UTC())
+	s.deliver(msg.NodeID.String(), msg.DataValue, time.Now())
 }
 
 // deliver gives a node's value to the plans that subscribe to it.

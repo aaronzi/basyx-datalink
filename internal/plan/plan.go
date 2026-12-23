@@ -30,7 +30,8 @@ import (
 
 // Options are DataLink's settings that a plan depends on.
 type Options struct {
-	Queues         map[string]int // AAS delivery capacity by mapping ID
+	Freshness      map[string]map[string]Freshness // mapping ID, then SourceId
+	Queues         map[string]int                  // AAS delivery capacity by mapping ID
 	CAN            []aid.CANRoute
 	BACnet         map[string]string // device instance to UDP peer
 	DefaultPolling time.Duration
@@ -86,15 +87,22 @@ func (p *Plan) Writes() bool {
 	return len(p.Sinks) > 0 && p.Sinks[0].Device != nil
 }
 
+// Freshness limits how long a runner may use an observation. Zero disables a limit.
+type Freshness struct {
+	MaxSilence   time.Duration `yaml:"maxSilence"`
+	MaxSourceAge time.Duration `yaml:"maxSourceAge"`
+}
+
 // Source is a resolved source.
 type Source struct {
-	ID       string
-	Device   *aid.Property // nil for an AAS source
-	Submodel string        // the submodel and path of an AAS source
-	Path     string
-	Interval time.Duration // 0 for a pushed source
-	Sampling time.Duration // how often the server samples a pushed OPC UA source
-	Node     string        // the element, or the device address, for the loop check
+	Freshness Freshness
+	ID        string
+	Device    *aid.Property // nil for an AAS source
+	Submodel  string        // the submodel and path of an AAS source
+	Path      string
+	Interval  time.Duration // 0 for a pushed source
+	Sampling  time.Duration // how often the server samples a pushed OPC UA source
+	Node      string        // the element, or the device address, for the loop check
 }
 
 // Sink is a resolved sink: a Property of a submodel, or an AID property
@@ -375,6 +383,10 @@ func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, 
 			inputs = append(inputs, d.Binding, jsonable(d.Endpoint), jsonable(d.Definition))
 		default:
 			uses(target.SubmodelID)
+		}
+		if limits, ok := options.Freshness[p.ID][src.ID]; ok {
+			src.Freshness = limits
+			inputs = append(inputs, src.ID, limits)
 		}
 		p.Sources = append(p.Sources, src)
 	}

@@ -523,3 +523,34 @@ func TestDeviceWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestFreshness(t *testing.T) {
+	t.Setenv("DATALINK_AAS_SUBMODELREPOSITORY", "http://localhost:8081")
+	path := filepath.Join(t.TempDir(), "datalink.yaml")
+	load := func(s string) (*Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("freshness: "+s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	c, err := load(`{"urn:aimc#0": {x: {maxSilence: 5s}, y: {maxSourceAge: 1m}, z: {maxSourceAge: 2s, maxSilence: 500ms}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := c.Freshness["urn:aimc#0"]
+	if sources["x"].MaxSilence != 5*time.Second || sources["x"].MaxSourceAge != 0 || sources["y"].MaxSourceAge != time.Minute || sources["y"].MaxSilence != 0 || sources["z"].MaxSilence != 500*time.Millisecond || sources["z"].MaxSourceAge != 2*time.Second {
+		t.Fatal(sources)
+	}
+	for _, bad := range []string{
+		`{"a": {x: {maxSilence: 1s}}}`, `{"a#01": {x: {maxSilence: 1s}}}`,
+		`{"a#0": {}}`, `{"a#0": {"": {maxSilence: 1s}}}`, `{"a#0": {x: {}}}`,
+		`{"a#0": {x: {maxSilence: 0s}}}`, `{"a#0": {x: {maxSilence: -1s, maxSourceAge: 1s}}}`,
+		`{"a#0": {x: {maxSourceAge: -1s}}}`, `{"a#0": {x: {maxSourceAge: 123}}}`,
+		`{"a#0": {x: {maxAge: 5s}}}`, `{"a#0": {x: {maxSilence: 1s}, x: {maxSilence: 2s}}}`,
+	} {
+		if _, err := load(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

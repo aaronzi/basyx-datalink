@@ -48,8 +48,8 @@ Goals:
   Whatever BaSyx Studio's asset interfaces app writes, DataLink runs, and
   nothing about a mapping is configured anywhere else. DataLink's own
   configuration covers only where the AAS servers are, how to reach them,
-  which networks it may connect to and where the device credentials come
-  from.
+  which networks it may connect to, where the device credentials come
+  from and operational limits on delivery and source freshness.
 * One mapping fails alone. An unreachable endpoint, a Lua error or an
   invalid reference stops only the mapping it belongs to, and the admin API
   and the metrics show it.
@@ -777,6 +777,77 @@ not build up a queue.
 Without a transformation, each source's value goes to the sink with the same
 ID. With one, the runner calls `aimc_main` (see
 [Transformations](#transformations)).
+
+### Source freshness
+
+A connection can stay up after one publisher stops. To limit how long
+a runner may use a reading, set either or both limits in DataLink YAML.
+
+```yaml
+freshness:
+  "urn:studio:test:sm:asset-interfaces:aimc#0":
+    power_total: {maxSilence: 5s}
+  "urn:example:aimc#2":
+    pressure: {maxSourceAge: 30s}
+    temperature: {maxSilence: 10s, maxSourceAge: 1m}
+```
+
+Use the exact mapping ID and SourceId. As with delivery queues, review
+positional IDs after reordering mappings. Unmatched entries have no effect.
+Limits are independent durations. Zero or omission disables a limit.
+Each entry needs at least one positive duration. There is no global limit
+or fallback to an AIMC polling interval. The first deadline reached wins.
+Changing the file requires a restart. Rediscovery (including `POST /reload`)
+keeps the existing clock for an unchanged plan. A changed effective policy
+changes the fingerprint and starts a new runner.
+
+* `maxSilence` starts at runner startup and restarts on a successful
+  observation of this source, even if the value repeats. Elapsed time uses
+  the local monotonic clock. Broker traffic, keepalives and other topics
+  do not count. A retained message can count as activity even if its
+  measurement is old.
+* `maxSourceAge` waits for the first reading. It requires a device
+  `sourceTimestamp` on every value. Missing and future times fail closed.
+  Synchronize both clocks. Clock error counts against the limit, with no
+  grace for a fast device. The runner compares UTC times at receipt and
+  counts elapsed time locally after that. Neither receipt nor server time
+  substitutes for source time. Plain MQTT and AAS values lack this field.
+  Use silence alone for periodic publishers without device timestamps.
+
+For change-only signals (including many monitored OPC UA nodes and BACnet
+COV), a quiet value can be healthy and its source time can be the last
+change. Leave both limits off for these signals. To monitor liveness,
+map a separate, periodically changing device heartbeat and set its
+silence limit above the slowest expected publication interval plus jitter.
+Monitor that mapping for degradation. A heartbeat verifies only its own
+path and never refreshes another source. If a value needs periodic
+verification, use a readable, non-observable AID property with ordinary
+bounded polling and a silence limit. Reads preserve device timestamps.
+DataLink adds no reads or changes to subscription triggers.
+
+An expired source makes the mapping `degraded` unless a failure takes
+precedence. Expiry alone triggers no evaluation. The runner retains the
+last usable value for inspection and omits the input from calculations
+until a new value meets both configured limits. Independent pairs can
+still update. Queued samples age from their original receipt and are
+checked as they reach the head. While delivery is blocked the limits
+protect the value currently in use. A queued or dropped update cannot
+extend its lifetime.
+
+Before handing values to the AAS writer and before each device send or
+retry, DataLink checks the matching input for independent direct pairs.
+Lua results and ordered device sequences share the earliest deadline
+of their inputs, including those for unchanged triggers in a sequence.
+A direct ordered sequence requires a fresh value from each watched
+source. In an unordered direct pair, only a change of the watched
+source can issue its command. Repeated observations of the same value
+renew its deadline while it remains fresh. A different value supersedes
+a pending unordered command. A running ordered sequence can finish
+within the earlier value's deadline. A failure or expiry stops pending
+commands that used the input, including the rest of an ordered sequence.
+Recovery cannot revive those commands. Allow enough time for every
+step of a sequence, including any reset and rate-limit waits. Sends
+already in flight and AAS writes already handed to the writer may finish.
 
 ### Polling and Push
 
@@ -1788,6 +1859,14 @@ before the first usable value. The runner omits the failing source from
 evaluation until the next successful observation clears the failure.
 A connection error alone has no native measurement status.
 
+Both routes include `sourceFreshness` only for sources outside their
+[configured limits](#source-freshness). Each SourceId gives the `reason`
+(`silence`, `sourceAge`, `missingTimestamp` or `futureTimestamp`), effective
+`limit`, current `age` when measurable, and `since` in UTC. Durations use
+the same units as the configuration. A timeout creates no synthetic
+reading or failure. A rejected observation carries its own metadata
+in `sourceFailures`. A usable observation clears both diagnostics.
+
 ### Browsing and one-off reads
 
 `POST /browse` takes either a model reference to an interface of a stored
@@ -1904,6 +1983,10 @@ Studio's ADR 0055 keeps live device access out of Studio.
   * `datalink_writes_total{result}`, writes to the AAS: `ok`, `refused` by
     the server, or `failed` and retried. The AAS client picks the server,
     so writes are not by endpoint;
+  * `datalink_sources_stale` counts sources outside their configured
+    freshness limits on this replica. `datalink_freshness_transitions_total{result}`
+    counts entries into that state (`stale`) and recoveries (`recovered`).
+    Stopping a runner removes its sources without counting a recovery.
   * `datalink_source_replaced_total` counts source updates (values or
     errors) overwritten before evaluation, including repeated samples.
   * `datalink_sink_replaced_total` counts changed AAS values that replace

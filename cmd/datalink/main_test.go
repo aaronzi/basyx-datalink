@@ -554,6 +554,7 @@ func TestServeMetrics(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	for _, want := range []string{`datalink_plans{state="running"} 2`, `datalink_plans{state="failing"} 1`, `datalink_plans{state="degraded"} 0`,
+		`datalink_sources_stale 0`, `datalink_freshness_transitions_total{result="stale"} 0`, `datalink_freshness_transitions_total{result="recovered"} 0`,
 		`datalink_connections{protocol="mqtt"} 1`, "go_goroutines ", "datalink_writes_pending 1000", "datalink_writes_oldest_seconds ", "datalink_sink_replaced_total ", "datalink_sink_unchanged_total "} {
 		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), want) {
 			t.Errorf("%s: no %s in\n%s", resp.Status, want, body)

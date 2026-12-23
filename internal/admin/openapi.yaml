@@ -490,6 +490,31 @@ components:
             plan is then degraded. A value with a float that JSON can not
             carry, alone or in a list, comes as text, such as "NaN", "+Inf"
             or "[1 NaN]".
+        sourceFreshness:
+          type: object
+          description: >-
+            Sources outside their configured limits, by SourceId. Omitted
+            when none are stale. A timeout preserves the last usable value
+            and any read failure.
+          additionalProperties:
+            type: object
+            required: [reason, limit, since]
+            properties:
+              reason:
+                type: string
+                enum: [silence, sourceAge, missingTimestamp, futureTimestamp]
+              limit:
+                type: string
+                description: Effective duration, for example 5s or 1m30s.
+              age:
+                type: string
+                description: >-
+                  Current elapsed silence or measurement age as a duration.
+                  Omitted for a missing or future timestamp.
+              since:
+                type: string
+                format: date-time
+                description: Start of this continuous period of staleness.
         sourceFailures:
           type: object
           description: >-
