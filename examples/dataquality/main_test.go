@@ -559,3 +559,55 @@ func TestCompanionSize(t *testing.T) {
 		t.Fatal("refused healthy sibling")
 	}
 }
+
+func TestReaderChecksPolicyRejections(t *testing.T) {
+	subs := models(t, "instance.json")
+	entries, _ := dq.Entries(subs[companion], companion)
+	e := entries["Other"]
+	s, ok := e.Decode()
+	if !ok {
+		t.Fatal("missing example")
+	}
+	check := func(s dq.Snapshot, reason, want string) {
+		t.Helper()
+		s.Reason = reason
+		e.Snapshot = element(t, s)
+		if got := dq.Read(e, subs[other.Submodel], other, s.Written.ValidUntil, 0); got.State != want || got.ScalarIdentity != "unknown" {
+			t.Fatal(reason, got, want)
+		}
+	}
+	for _, reason := range []string{"missingQuality", "missingTimestamp", "inputSkew", "missingInput", "sourceFailure", "invalid"} {
+		check(s, reason, "unknown")
+	}
+	// A new rejection leaves the previous Good reading's deadline intact.
+	t0 := s.PublishedAt
+	good := s.Current
+	good.Quality, good.SourceTime = "Good", t0
+	in := good.Inputs[0]
+	in.Quality, in.SourceTime = "Good", t0
+	good.Inputs = []dq.Input{in, in}
+	s.LastUsable = &good
+	s.Written.Observation = good
+	s.Current.Inputs = append(s.Current.Inputs, s.Current.Inputs[0])
+	s.RequireGood = true
+	check(s, "missingQuality", "stale")
+	s.Current = good
+	check(s, "missingQuality", "unknown")
+	s.MaxInputSkew = time.Second
+	check(s, "missingTimestamp", "unknown")
+	check(s, "inputSkew", "unknown")
+	s.Current.Inputs = slices.Clone(good.Inputs)
+	s.Current.SourceTime = time.Time{}
+	s.Current.Inputs[0].SourceTime = time.Time{}
+	check(s, "missingTimestamp", "stale")
+	check(s, "inputSkew", "unknown")
+	for _, delta := range []time.Duration{time.Second, time.Second + 1} {
+		s.Current.SourceTime = t0.Add(-delta)
+		s.Current.Inputs[0].SourceTime = s.Current.SourceTime
+		want := "unknown"
+		if delta > time.Second {
+			want = "stale"
+		}
+		check(s, "inputSkew", want)
+	}
+}

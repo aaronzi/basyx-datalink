@@ -70,16 +70,15 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 // Check the whole record before trusting even an explicit expiry. A rejected
 // attempt may have incomplete inputs, but cannot change the accepted history.
 func (s Snapshot) validHistory() bool {
-	switch s.Reason {
-	case "", "waiting", "missingInput", "sourceFailure", "rejectedQuality", "stale", "missingQuality", "missingTimestamp", "inputSkew", "noResult", "evaluationError", "sequenceBlocked":
-	default:
-		return false
-	}
 	last := s.LastUsable
-	if last == nil || s.Reason == "" && !reflect.DeepEqual(s.Current, *last) || s.Reason != "" && !s.validObservation(s.Current, false) {
+	if last == nil {
 		return false
 	}
-	if s.Reason == "stale" && s.Current.Freshness != "stale" || (s.Reason == "rejectedQuality") != (s.Current.Quality == "Bad" || s.Current.Quality == "Uncertain") {
+	if s.Reason == "" {
+		if !reflect.DeepEqual(s.Current, *last) {
+			return false
+		}
+	} else if !s.validObservation(s.Current, false) {
 		return false
 	}
 	for _, o := range []*Observation{last, &s.Written.Observation, s.Pending, s.Active, s.Failed} {
@@ -175,12 +174,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		return false
 	}
 	if !accepted {
-		if o.Freshness != "stale" {
-			return true
-		}
-		// A timer decision has a deadline. Failed inputs can omit it
-		// when their timestamps are unusable or the last watch expired.
-		return (s.Reason == "stale" || s.Reason == "rejectedQuality") && !o.ValidUntil.After(s.PublishedAt)
+		return s.validSuppression(o, oldest, newest)
 	}
 	if o.Freshness != freshness || o.EvaluatedAt.IsZero() || !o.ValidUntil.IsZero() && !o.EvaluatedAt.Before(o.ValidUntil) {
 		return false
@@ -189,4 +183,33 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		return false
 	}
 	return quality == "Good" || quality == "Unknown" && !s.RequireGood
+}
+
+// Check policy decisions in precedence order. A failure or missing input
+// can suppress evaluation before the quality and skew requirements apply.
+func (s Snapshot) validSuppression(o Observation, oldest, newest time.Time) bool {
+	if o.Freshness == "stale" && o.ValidUntil.After(s.PublishedAt) {
+		return false
+	}
+	switch {
+	case o.Quality == "Bad" || o.Quality == "Uncertain":
+		return s.Reason == "rejectedQuality"
+	case o.Freshness == "stale":
+		return s.Reason == "stale"
+	case s.Reason == "sourceFailure":
+		return o.ValidUntil.IsZero()
+	case s.Reason == "missingInput":
+		return o.ReceivedAt.IsZero() && o.ValidUntil.IsZero()
+	case s.RequireGood && o.Quality == "Unknown":
+		return s.Reason == "missingQuality"
+	case s.MaxInputSkew > 0 && oldest.IsZero():
+		return s.Reason == "missingTimestamp"
+	case s.MaxInputSkew > 0 && newest.Sub(oldest) > s.MaxInputSkew:
+		return s.Reason == "inputSkew"
+	}
+	switch s.Reason {
+	case "waiting", "noResult", "evaluationError", "sequenceBlocked":
+		return true
+	}
+	return false
 }

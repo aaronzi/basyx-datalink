@@ -190,6 +190,14 @@ of expiry. The reason vocabulary is `waiting` (no completed decision yet),
 `missingTimestamp`, `inputSkew`, `noResult`, `evaluationError` and
 `sequenceBlocked`. A brief wait during reevaluation alone proves no expiry.
 
+Check suppression reasons in order. Bad or Uncertain takes precedence,
+then stale input, then source failure or missing input (no new deadline).
+Require `missingQuality` only for Unknown under RequireGood. With a
+positive skew limit, incomplete source times give `missingTimestamp`.
+Only a measured spread strictly above that limit gives `inputSkew`.
+Use calculation and waiting reasons only after these checks. A contradiction
+gives unknown even after the earlier reading's deadline.
+
 ## Reading safely
 
 Use [Part 2 SSP-001][api] `GetSubmodelById` for the companion and the
