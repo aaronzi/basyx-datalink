@@ -16,6 +16,19 @@ type Input struct {
 	MaxSourceAge time.Duration `json:"maxSourceAgeNs,omitempty"`
 }
 
+// FreshAtReceipt checks coverage and the input's own clocks. A later
+// decision must also check expiry against the absolute deadline.
+func (in Input) FreshAtReceipt() bool {
+	if in.ReceivedAt.IsZero() {
+		return false
+	}
+	if in.MaxSourceAge == 0 {
+		return in.MaxSilence > 0
+	}
+	age := in.ReceivedAt.Sub(in.SourceTime)
+	return !in.SourceTime.IsZero() && age >= 0 && age < in.MaxSourceAge
+}
+
 // Deadline is independent of evaluation, publication and retry times.
 func Deadline(inputs []Input) time.Time {
 	var until time.Time

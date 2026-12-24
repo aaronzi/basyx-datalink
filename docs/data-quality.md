@@ -189,6 +189,11 @@ of expiry. The reason vocabulary is `waiting` (no completed decision yet),
 `missingTimestamp`, `inputSkew`, `noResult`, `evaluationError` and
 `sequenceBlocked`. A brief wait during reevaluation alone proves no expiry.
 
+Check every `fresh` claim against the attempt's own inputs, including
+failed reads and quality rejections. Each input must have a receipt, an
+enabled limit and a passing source-age check when required. An attempt
+without this evidence cannot inherit freshness from the last success.
+
 Check suppression reasons in order. Bad or Uncertain takes precedence,
 then stale input, then source failure or missing input (no new deadline).
 For `missingInput`, require `unknown` freshness and no aggregate receipt.

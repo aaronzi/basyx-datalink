@@ -1309,7 +1309,9 @@ publication destination. The initial implementation uses a fixed
 repository because a descriptor could move between validation and publication.
 
 The runner captures each contributing input's limits and clocks with
-the decision. The earliest applicable absolute deadline travels with
+the decision. A failed or rejected attempt needs its own clocks to
+claim freshness. It cannot inherit the last sample's freshness.
+The earliest applicable absolute deadline travels with
 the result through retries. The AAS writer records the converted result
 before duplicate suppression. Its locked delivery snapshot distinguishes
 that result from the last successful PATCH. An equal new observation

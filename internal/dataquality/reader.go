@@ -128,8 +128,9 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		if in.MaxSilence < 0 || in.MaxSourceAge < 0 || in.ReceivedAt.After(s.PublishedAt) || !o.EvaluatedAt.IsZero() && in.ReceivedAt.After(o.EvaluatedAt) {
 			return false
 		}
-		if in.MaxSilence == 0 && in.MaxSourceAge == 0 || in.ReceivedAt.IsZero() {
+		if !in.FreshAtReceipt() {
 			freshness = "unknown"
+			ageFailed = ageFailed || in.MaxSourceAge > 0
 		}
 		switch in.Quality {
 		case "Good":
@@ -151,9 +152,6 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		} else if received.IsZero() || in.ReceivedAt.Before(received) {
 			received = in.ReceivedAt
 		}
-		if in.MaxSourceAge > 0 && (in.SourceTime.IsZero() || in.SourceTime.After(in.ReceivedAt) || in.ReceivedAt.Sub(in.SourceTime) >= in.MaxSourceAge) {
-			ageFailed = true
-		}
 		if in.SourceTime.IsZero() {
 			missingSource = true
 			continue
@@ -172,6 +170,9 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		received = time.Time{}
 	}
 	if !received.Equal(o.ReceivedAt) || !oldest.Equal(o.SourceTime) || quality != o.Quality {
+		return false
+	}
+	if o.Freshness == "fresh" && freshness != "fresh" {
 		return false
 	}
 	// Rejection and acquisition failure can precede a complete input set.

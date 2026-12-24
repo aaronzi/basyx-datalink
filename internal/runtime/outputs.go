@@ -233,6 +233,10 @@ func (r *Runner) assess(samples map[string]Value, ids []string, sink plan.Sink) 
 				in.MaxSilence = w.limits.MaxSilence
 				in.MaxSourceAge = w.limits.MaxSourceAge
 			}
+			// A failure can leave the previous successful sample's watch active.
+			if o.Freshness == "fresh" && !in.FreshAtReceipt() {
+				o.Freshness = "unknown"
+			}
 			o.Evidence.Inputs = append(o.Evidence.Inputs, in)
 		}
 		if q == "Bad" || q == "Uncertain" && o.Quality != "Bad" || q == "Unknown" && o.Quality == "Good" {
