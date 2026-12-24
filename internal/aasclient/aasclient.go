@@ -104,6 +104,11 @@ func (r Repository) Patch(ctx context.Context, id, path string, element types.IS
 	return submodelrepository.PatchSubmodelElementByPathValueOnly(ctx, r.Server, id, path, element)
 }
 
+// Replace writes a complete element at the given path in a fixed repository.
+func (r Repository) Replace(ctx context.Context, id, path string, element types.ISubmodelElement) error {
+	return submodelrepository.PutSubmodelElementByPath(ctx, r.Server, id, path, element)
+}
+
 // Registries are an AAS registry, a submodel registry or both. A submodel is
 // reached at the endpoint of its descriptor, which List remembers and Get
 // looks up in the submodel registry if List did not see it.

@@ -2,125 +2,781 @@
   "submodels": [
     {
       "modelType": "Submodel",
-      "id": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Template",
-      "idShort": "DataQuality",
+      "id": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Template",
       "kind": "Template",
-      "semanticId": {
-        "type": "ExternalReference",
-        "keys": [
-          {
-            "type": "GlobalReference",
-            "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Submodel"
-          }
-        ]
-      },
+      "idShort": "DataQuality",
+      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Submodel"}]},
       "submodelElements": [
         {
           "modelType": "SubmodelElementCollection",
           "idShort": "Entry__000__",
-          "semanticId": {
-            "type": "ExternalReference",
-            "keys": [
-              {
-                "type": "GlobalReference",
-                "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Entry"
-              }
-            ]
-          },
-          "qualifiers": [
-            {
-              "kind": "TemplateQualifier",
-              "type": "SMT/Cardinality",
-              "valueType": "xs:string",
-              "value": "OneToMany",
-              "semanticId": {
-                "type": "ExternalReference",
-                "keys": [
-                  {
-                    "type": "GlobalReference",
-                    "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"
-                  }
-                ]
-              }
-            }
-          ],
-          "description": [
-            {
-              "language": "en",
-              "text": "Evidence for one target Property."
-            }
-          ],
+          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Entry"}]},
+          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "OneToMany", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
           "value": [
             {
               "modelType": "ReferenceElement",
               "idShort": "Target",
-              "semanticId": {
-                "type": "ExternalReference",
-                "keys": [
-                  {
-                    "type": "GlobalReference",
-                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Target"
-                  }
-                ]
-              },
-              "qualifiers": [
-                {
-                  "kind": "TemplateQualifier",
-                  "type": "SMT/Cardinality",
-                  "valueType": "xs:string",
-                  "value": "One",
-                  "semanticId": {
-                    "type": "ExternalReference",
-                    "keys": [
-                      {
-                        "type": "GlobalReference",
-                        "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"
-                      }
-                    ]
-                  }
-                }
-              ],
-              "description": [
-                {
-                  "language": "en",
-                  "text": "Exact model reference to the operational Property."
-                }
-              ]
+              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Target"}]},
+              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}]
             },
             {
-              "modelType": "Property",
+              "modelType": "SubmodelElementCollection",
               "idShort": "Snapshot",
-              "semanticId": {
-                "type": "ExternalReference",
-                "keys": [
-                  {
-                    "type": "GlobalReference",
-                    "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/Snapshot"
-                  }
-                ]
-              },
-              "valueType": "xs:string",
-              "qualifiers": [
+              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Snapshot"}]},
+              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+              "value": [
                 {
-                  "kind": "TemplateQualifier",
-                  "type": "SMT/Cardinality",
-                  "valueType": "xs:string",
-                  "value": "One",
-                  "semanticId": {
-                    "type": "ExternalReference",
-                    "keys": [
-                      {
-                        "type": "GlobalReference",
-                        "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"
-                      }
-                    ]
-                  }
-                }
-              ],
-              "description": [
-                {
-                  "language": "en",
-                  "text": "One DataQuality 1.0 JSON snapshot. No value before first publication."
+                  "modelType": "SubmodelElementCollection",
+                  "idShort": "Record",
+                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Record"}]},
+                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                  "value": [
+                    {
+                      "modelType": "Property",
+                      "idShort": "TargetSubmodel",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/TargetSubmodel"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "valueType": "xs:string"
+                    },
+                    {
+                      "modelType": "Property",
+                      "idShort": "TargetPath",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/TargetPath"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "valueType": "xs:string"
+                    },
+                    {
+                      "modelType": "Property",
+                      "idShort": "ValueType",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ValueType"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "valueType": "xs:string"
+                    },
+                    {
+                      "modelType": "Property",
+                      "idShort": "PublishedAt",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/PublishedAt"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "valueType": "xs:dateTime"
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "Policy",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Policy"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "RequireGood",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/RequireGood"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:boolean"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "MaxInputSkewNs",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxInputSkewNs"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:long"
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "Property",
+                      "idShort": "SameValue",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SameValue"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "valueType": "xs:boolean"
+                    },
+                    {
+                      "modelType": "Property",
+                      "idShort": "Reason",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Reason"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "valueType": "xs:string"
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "Current",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Current"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "Quality",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "Freshness",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Freshness"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ReceivedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceTime",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "EvaluatedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/EvaluatedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ValidUntil",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ValidUntil"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "SubmodelElementList",
+                          "idShort": "Inputs",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Inputs"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "typeValueListElement": "SubmodelElementCollection",
+                          "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                          "orderRelevant": true,
+                          "value": [
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "OneToMany", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "Quality",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:string"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ReceivedAt",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "SourceTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ServerTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ServerTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSilenceNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSilenceNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSourceAgeNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSourceAgeNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "LastUsable",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/LastUsable"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "Quality",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "Freshness",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Freshness"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ReceivedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceTime",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "EvaluatedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/EvaluatedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ValidUntil",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ValidUntil"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "SubmodelElementList",
+                          "idShort": "Inputs",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Inputs"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "typeValueListElement": "SubmodelElementCollection",
+                          "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                          "orderRelevant": true,
+                          "value": [
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "OneToMany", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "Quality",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:string"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ReceivedAt",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "SourceTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ServerTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ServerTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSilenceNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSilenceNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSourceAgeNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSourceAgeNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "Pending",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Pending"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "Quality",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "Freshness",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Freshness"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ReceivedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceTime",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "EvaluatedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/EvaluatedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ValidUntil",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ValidUntil"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "SubmodelElementList",
+                          "idShort": "Inputs",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Inputs"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "typeValueListElement": "SubmodelElementCollection",
+                          "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                          "orderRelevant": true,
+                          "value": [
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "OneToMany", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "Quality",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:string"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ReceivedAt",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "SourceTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ServerTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ServerTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSilenceNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSilenceNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSourceAgeNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSourceAgeNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "Active",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Active"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "Quality",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "Freshness",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Freshness"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ReceivedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceTime",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "EvaluatedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/EvaluatedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ValidUntil",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ValidUntil"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "SubmodelElementList",
+                          "idShort": "Inputs",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Inputs"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "typeValueListElement": "SubmodelElementCollection",
+                          "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                          "orderRelevant": true,
+                          "value": [
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "OneToMany", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "Quality",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:string"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ReceivedAt",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "SourceTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ServerTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ServerTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSilenceNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSilenceNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSourceAgeNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSourceAgeNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "Failed",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Failed"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "Quality",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "Freshness",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Freshness"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ReceivedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceTime",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "EvaluatedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/EvaluatedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ValidUntil",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ValidUntil"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "SubmodelElementList",
+                          "idShort": "Inputs",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Inputs"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "typeValueListElement": "SubmodelElementCollection",
+                          "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                          "orderRelevant": true,
+                          "value": [
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "OneToMany", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "Quality",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:string"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ReceivedAt",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "SourceTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ServerTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ServerTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSilenceNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSilenceNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSourceAgeNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSourceAgeNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "SubmodelElementCollection",
+                      "idShort": "Written",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Written"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "value": [
+                        {
+                          "modelType": "Property",
+                          "idShort": "Quality",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "Freshness",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Freshness"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:string"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ReceivedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "SourceTime",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "EvaluatedAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/EvaluatedAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "ValidUntil",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ValidUntil"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "SubmodelElementList",
+                          "idShort": "Inputs",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Inputs"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "typeValueListElement": "SubmodelElementCollection",
+                          "semanticIdListElement": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                          "orderRelevant": true,
+                          "value": [
+                            {
+                              "modelType": "SubmodelElementCollection",
+                              "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Input"}]},
+                              "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "OneToMany", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                              "value": [
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "Quality",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Quality"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:string"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ReceivedAt",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ReceivedAt"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "SourceTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/SourceTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "ServerTime",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/ServerTime"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:dateTime"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSilenceNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSilenceNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                },
+                                {
+                                  "modelType": "Property",
+                                  "idShort": "MaxSourceAgeNs",
+                                  "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/MaxSourceAgeNs"}]},
+                                  "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "ZeroToOne", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                                  "valueType": "xs:long"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "WrittenAt",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/WrittenAt"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:dateTime"
+                        },
+                        {
+                          "modelType": "Property",
+                          "idShort": "Value",
+                          "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/Value"}]},
+                          "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                          "valueType": "xs:double"
+                        }
+                      ]
+                    },
+                    {
+                      "modelType": "Property",
+                      "idShort": "PropertyCount",
+                      "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/PropertyCount"}]},
+                      "qualifiers": [{"kind": "TemplateQualifier", "type": "SMT/Cardinality", "valueType": "xs:string", "value": "One", "semanticId": {"type": "ExternalReference", "keys": [{"type": "GlobalReference", "value": "https://admin-shell.io/SubmodelTemplates/Cardinality/1/0"}]}}],
+                      "valueType": "xs:int"
+                    }
+                  ]
                 }
               ]
             }

@@ -35,13 +35,14 @@ var address = dq.Address{Submodel: "https://example.org/data", Path: "Reading"}
 type qualityRepo struct {
 	onTarget func()
 	aasclient.Submodels
-	mu                     sync.Mutex
-	sm, target             types.ISubmodel
-	scalar, snapshot       types.IProperty
-	gets, patches, scalars int
-	fail, refuse, missing  bool
-	pause, block           chan struct{}
-	history                []string
+	mu                    sync.Mutex
+	sm, target            types.ISubmodel
+	scalar                types.IProperty
+	snapshot              types.ISubmodelElementCollection
+	gets, puts, scalars   int
+	fail, refuse, missing bool
+	pause, block          chan struct{}
+	history               []types.ISubmodelElementCollection
 }
 
 func fixtureSubmodel(t *testing.T, path string, index int) types.ISubmodel {
@@ -64,7 +65,7 @@ func fixture(t *testing.T) *qualityRepo {
 	t.Helper()
 	sm := fixtureSubmodel(t, "../../examples/dataquality/instance.json", 0)
 	target := fixtureSubmodel(t, "../../docs/freshness-example.json", 2)
-	return &qualityRepo{sm: sm, target: target, scalar: target.SubmodelElements()[0].(types.IProperty), snapshot: aasutil.Children(sm.SubmodelElements()[0])[1].(types.IProperty)}
+	return &qualityRepo{sm: sm, target: target, scalar: target.SubmodelElements()[0].(types.IProperty), snapshot: aasutil.Children(sm.SubmodelElements()[0])[1].(types.ISubmodelElementCollection)}
 }
 
 func (q *qualityRepo) Get(_ context.Context, id string, _ bool) (types.ISubmodel, error) {
@@ -92,50 +93,68 @@ func (q *qualityRepo) Get(_ context.Context, id string, _ bool) (types.ISubmodel
 	}
 }
 
+func (q *qualityRepo) Replace(ctx context.Context, id, path string, e types.ISubmodelElement) error {
+	v := e.(types.ISubmodelElementCollection)
+	if id != qualityID || !strings.HasSuffix(path, ".Snapshot") {
+		panic("unexpected PUT")
+	}
+	q.mu.Lock()
+	q.puts++
+	q.mu.Unlock()
+	if q.block != nil {
+		select {
+		case <-q.block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.refuse {
+		return errors.New("private reason")
+	}
+	entry := aasutil.Child(q.sm.SubmodelElements(), "", strings.TrimSuffix(path, ".Snapshot"))
+	aasutil.Child(aasutil.Children(entry), "", "Snapshot").(types.ISubmodelElementCollection).SetValue(v.Value())
+	q.history = append(q.history, v)
+	return nil
+}
+
 func (q *qualityRepo) Patch(ctx context.Context, id, path string, e types.ISubmodelElement) error {
 	v := *e.(types.IProperty).Value()
-	switch {
-	case id == qualityID && strings.HasSuffix(path, ".Snapshot"):
-		q.mu.Lock()
-		q.patches++
-		q.mu.Unlock()
-		if q.block != nil {
-			select {
-			case <-q.block:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		if q.refuse {
-			return errors.New("private reason")
-		}
-		entry := aasutil.Child(q.sm.SubmodelElements(), "", strings.TrimSuffix(path, ".Snapshot"))
-		aasutil.Child(aasutil.Children(entry), "", "Snapshot").(types.IProperty).SetValue(&v)
-		q.history = append(q.history, v)
-	case id == address.Submodel:
-		q.mu.Lock()
-		q.scalars++
-		pause := q.pause
-		q.mu.Unlock()
-		if pause != nil {
-			select {
-			case <-pause:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		if q.fail {
-			return errors.New("private scalar failure")
-		}
-		aasutil.Child(q.target.SubmodelElements(), "", path).(types.IProperty).SetValue(&v)
-	default:
+	if id != address.Submodel {
 		panic("unexpected PATCH")
 	}
+	q.mu.Lock()
+	q.scalars++
+	pause := q.pause
+	q.mu.Unlock()
+	if pause != nil {
+		select {
+		case <-pause:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.fail {
+		return errors.New("private scalar failure")
+	}
+	aasutil.Child(q.target.SubmodelElements(), "", path).(types.IProperty).SetValue(&v)
 	return nil
+}
+
+func snapshotText(t *testing.T, e types.ISubmodelElementCollection) string {
+	t.Helper()
+	obj, err := jsonization.ToJsonable(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func (q *qualityRepo) read(t *testing.T, when time.Time, want string) dq.Result {
@@ -184,8 +203,8 @@ func TestOfflineAndRecovery(t *testing.T) {
 		}
 		q.read(t, start.Add(5*time.Second-time.Nanosecond), "usableSnapshot")
 		q.read(t, start.Add(5*time.Second), "stale")
-		if q.patches != 1 || q.gets != 2 {
-			t.Fatal(q.patches, q.gets)
+		if q.puts != 1 || q.gets != 2 {
+			t.Fatal(q.puts, q.gets)
 		}
 		for _, status := range []string{"Bad", "Uncertain"} {
 			send(22, status)
@@ -205,7 +224,7 @@ func TestOfflineAndRecovery(t *testing.T) {
 		if q.read(t, time.Now(), "stale").Snapshot.Reason != "stale" {
 			t.Fatal("missing stale transition")
 		}
-		t.Logf("steady, rejections, expiry and recovery: %d GET, %d companion PATCH, %d scalar PATCH", q.gets, q.patches, q.scalars)
+		t.Logf("steady, rejections, expiry and recovery: %d GET, %d companion PUT, %d scalar PATCH", q.gets, q.puts, q.scalars)
 	})
 }
 
@@ -254,7 +273,7 @@ func TestInterleavings(t *testing.T) {
 			// Interleave reads from all prefixes, including A after B and the old A.
 			entries, _ := dq.Entries(q.sm, qualityID)
 			for _, raw := range q.history {
-				if strings.Contains(raw, "private") {
+				if strings.Contains(snapshotText(t, raw), "private") {
 					t.Fatal("unsanitized message")
 				}
 				for _, scalar := range []string{"21.5", "22"} {
@@ -344,7 +363,7 @@ func TestPublicationChecksTargetAndOwner(t *testing.T) {
 		if state, _ := pub.publish(t.Context(), q, qualityID, func(string) bool { return false }); state != "unavailable" {
 			t.Fatal(state)
 		}
-		if q.patches != 0 {
+		if q.puts != 0 {
 			t.Fatal("unexpected publication")
 		}
 	})
@@ -361,7 +380,7 @@ func TestPublicationWithheldValue(t *testing.T) {
 		q.scalar.SetValue(nil)
 		q.mu.Unlock()
 		advance(100 * time.Millisecond)
-		if q.patches != 0 || s.Status()[0].Outputs["Reading"].Publication.State != "unavailable" {
+		if q.puts != 0 || s.Status()[0].Outputs["Reading"].Publication.State != "unavailable" {
 			t.Fatal("copied a withheld scalar")
 		}
 	})
@@ -385,7 +404,7 @@ func TestPublicationRetirement(t *testing.T) {
 		synctest.Wait()
 		close(q.block)
 		advance(500 * time.Millisecond)
-		if len(q.history) != 1 || strings.Contains(q.history[0], "21.5") {
+		if len(q.history) != 1 || strings.Contains(snapshotText(t, q.history[0]), "21.5") {
 			t.Fatal(q.history)
 		}
 		q.read(t, time.Now(), "unknown")
@@ -407,31 +426,31 @@ func TestPublicationBudget(t *testing.T) {
 				q.read(t, time.Now(), "usableSnapshot")
 			}
 		}
-		if q.patches != 4 || q.scalars != 1 || q.gets != 8 {
-			t.Fatal(q.gets, q.patches, q.scalars)
+		if q.puts != 4 || q.scalars != 1 || q.gets != 8 {
+			t.Fatal(q.gets, q.puts, q.scalars)
 		}
-		t.Logf("100 equal observations in 10 s: %d GET, %d companion PATCH, %d scalar PATCH", q.gets, q.patches, q.scalars)
-		prev := q.patches
+		t.Logf("100 equal observations in 10 s: %d GET, %d companion PUT, %d scalar PATCH", q.gets, q.puts, q.scalars)
+		prev := q.puts
 		for i := range 1000 {
 			r.send(measurement("Reading", float64(i), "Good", time.Now().UTC()))
 		}
 		advance(time.Second)
-		if q.patches-prev > 2 || *q.scalar.Value() != "999" {
-			t.Fatal(q.patches)
+		if q.puts-prev > 2 || *q.scalar.Value() != "999" {
+			t.Fatal(q.puts)
 		}
-		t.Logf("burst of 1000: %d companion PATCH", q.patches-prev)
+		t.Logf("burst of 1000: %d companion PUT", q.puts-prev)
 		q.mu.Lock()
-		prev = q.patches
+		prev = q.puts
 		q.refuse = true
 		q.mu.Unlock()
 		for i := range 100 {
 			r.send(measurement("Reading", float64(i), "Good", time.Now().UTC()))
 			advance(100 * time.Millisecond)
 		}
-		if q.patches-prev != 4 || *q.scalar.Value() != "99" {
-			t.Fatal(q.patches)
+		if q.puts-prev != 4 || *q.scalar.Value() != "99" {
+			t.Fatal(q.puts)
 		}
-		t.Logf("10 s refusal: %d companion attempts", q.patches-prev)
+		t.Logf("10 s refusal: %d companion attempts", q.puts-prev)
 	})
 }
 
@@ -660,13 +679,13 @@ func TestWaitingDuringPublication(t *testing.T) {
 		r.send(measurement("Reading", 21.5, "Good", time.Now().UTC()))
 		advance(150 * time.Millisecond)
 		q.mu.Lock()
-		n := q.patches
+		n := q.puts
 		q.mu.Unlock()
 		if n != 0 {
 			t.Fatal("published transient wait")
 		}
 		advance(200 * time.Millisecond)
-		if q.patches != 1 || q.read(t, time.Now(), "unknown").Snapshot.Reason != "waiting" {
+		if q.puts != 1 || q.read(t, time.Now(), "unknown").Snapshot.Reason != "waiting" {
 			t.Fatal("persistent wait missing")
 		}
 	})
@@ -706,7 +725,7 @@ func TestPublicationCannotTriggerDevice(t *testing.T) {
 		src, sink := first("Source"), first("Sink")
 		sink.SetValue(src.Value())
 		sink.Value().SetKeys(sink.Value().Keys()[:5]) // write the complete Sample
-		keys := []types.IKey{types.NewKey(types.KeyTypesSubmodel, qualityID), types.NewKey(types.KeyTypesSubmodelElementCollection, "Meter"), types.NewKey(types.KeyTypesProperty, "Snapshot")}
+		keys := []types.IKey{types.NewKey(types.KeyTypesSubmodel, qualityID), types.NewKey(types.KeyTypesSubmodelElementCollection, "Meter"), types.NewKey(types.KeyTypesSubmodelElementCollection, "Snapshot")}
 		s, r := runQuality(t, q, 0)
 		defer s.StopAll()
 		devices := &fakeDevices{fakeSinks: newSinks()}
@@ -731,6 +750,37 @@ func TestPublicationCannotTriggerDevice(t *testing.T) {
 			if primed, _, writes := devices.counts(); primed != 0 || writes != 0 || q.read(t, time.Now(), "usableSnapshot").Snapshot.Written.Value != strconv.Itoa(n) {
 				t.Fatal(primed, writes)
 			}
+		}
+	})
+}
+
+func TestPublicationNormalizesNumericReadback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := fixture(t)
+		s, r := runQuality(t, q, 0)
+		defer s.StopAll()
+		r.send(measurement("Reading", 1e6, "Good", time.Now().UTC()))
+		advance(6 * time.Second)
+		q.mu.Lock()
+		record := q.snapshot.Value()[0]
+		written := aasutil.Child(aasutil.Children(record), "", "Written")
+		value := aasutil.Child(aasutil.Children(written), "", "Value").(types.IProperty)
+		if *value.Value() != "1e+06" {
+			t.Fatal(*value.Value())
+		}
+		value.SetValue(new("1000000"))
+		prior := q.puts
+		q.mu.Unlock()
+		advance(61 * time.Second)
+		if q.puts != prior {
+			t.Fatal("rewrote unchanged observation", q.puts, prior)
+		}
+		q.mu.Lock()
+		value.SetValue(new("1000000.00000000001"))
+		q.mu.Unlock()
+		advance(31 * time.Second)
+		if q.puts != prior+1 {
+			t.Fatal("lost numeric precision", q.puts)
 		}
 	})
 }

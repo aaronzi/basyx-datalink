@@ -133,17 +133,8 @@ type Getter func(id string) (types.ISubmodel, error)
 // of one mapping are its findings; Compile fails only if the submodel can not
 // be parsed at all.
 func Compile(submodel types.ISubmodel, get Getter, options Options) ([]Plan, error) {
-	if reserved := options.Companion.Submodel; reserved != "" {
-		if submodel.ID() == reserved {
-			return nil, errors.New("reserved dataQuality submodel")
-		}
-		read := get
-		get = func(id string) (types.ISubmodel, error) {
-			if id == reserved {
-				return nil, errors.New("reserved dataQuality submodel")
-			}
-			return read(id)
-		}
+	if submodel.ID() == options.Companion.Submodel && options.Companion.Submodel != "" {
+		return nil, errors.New("reserved dataQuality submodel")
 	}
 	mappings, err := aimc.Parse(submodel)
 	if err != nil {
@@ -384,6 +375,15 @@ func checkCycles(plans []Plan) {
 }
 
 func compile(aimcID string, m aimc.Mapping, get Getter, options Options) (Plan, []any) {
+	if reserved := options.Companion.Submodel; reserved != "" {
+		read := get
+		get = func(id string) (types.ISubmodel, error) {
+			if id == reserved {
+				return nil, errors.New("reserved dataQuality submodel")
+			}
+			return read(id)
+		}
+	}
 	p := Plan{ID: fmt.Sprintf("%s#%d", aimcID, m.Index), Findings: m.Findings, Reads: []string{aimcID}}
 	inputs := []any{jsonable(m.Element)}
 	fail := func(format string, args ...any) {

@@ -12,7 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,7 +76,7 @@ func TestTemplateAndInstance(t *testing.T) {
 	subs := models(t, "../../docs/freshness-example.json", "instance.json")
 	sm := subs[companion]
 	entries, ok := dq.Entries(sm, companion)
-	if !ok || len(entries) != 2 {
+	if !ok || len(entries) != 2 || len(entries["Meter"].Snapshot.Value()) != 0 {
 		t.Fatal("invalid companion")
 	}
 	for name, addr := range map[string]dq.Address{"Meter": meter, "Other": other} {
@@ -79,6 +84,13 @@ func TestTemplateAndInstance(t *testing.T) {
 		if !ok || aasutil.IDShort(p) != "Reading" || p.ValueType() != types.DataTypeDefXSDDouble {
 			t.Fatal(name)
 		}
+	}
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	if r := dq.Read(entries["Other"], subs[other.Submodel], other, at, 0); r.State != "usableSnapshot" {
+		t.Fatal(r)
+	}
+	if r := dq.Read(entries["Other"], subs[other.Submodel], other, at.Add(5*time.Second), 0); r.State != "stale" {
+		t.Fatal(r)
 	}
 	cfg, err := config.Load("datalink.yaml")
 	if err != nil {
@@ -172,17 +184,19 @@ func TestAmbiguousTarget(t *testing.T) {
 	}
 }
 
-// Part 2 v3.2.1 SSP-001, GetSubmodelById and PatchSubmodelElementByPath-ValueOnly.
+// Part 2 v3.2.1 SSP-001, GetSubmodelById and PutSubmodelElementByPath.
 func TestReader(t *testing.T) {
 	subs := models(t, "instance.json")
 	now := time.Now().UTC()
 	o := dq.Observation{Quality: "Unknown", Freshness: "fresh", ReceivedAt: now, EvaluatedAt: now, ValidUntil: now.Add(time.Minute), Inputs: []dq.Input{{Quality: "Unknown", ReceivedAt: now, MaxSilence: time.Minute}}}
 	snap := dq.Snapshot{Target: other, ValueType: "xs:double", Current: o, LastUsable: &o, SameValue: true, Written: &dq.Success{Observation: o, Value: "22", WrittenAt: now}, PublishedAt: now}
-	data, _ := json.Marshal(snap)
+	var mu sync.Mutex
 	mux := http.NewServeMux()
 	path := func(id string) string { return "/submodels/" + base64.RawURLEncoding.EncodeToString([]byte(id)) }
 	for id, sm := range subs {
 		mux.HandleFunc("GET "+path(id), func(w http.ResponseWriter, _ *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
 			obj, err := jsonization.ToJsonable(sm)
 			if err != nil {
 				t.Error(err)
@@ -193,22 +207,32 @@ func TestReader(t *testing.T) {
 			}
 		})
 	}
-	mux.HandleFunc("PATCH "+path(companion)+"/submodel-elements/Other.Snapshot/$value", func(w http.ResponseWriter, r *http.Request) {
-		var payload string
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload != string(data) {
-			t.Error("expected a single JSON string")
+	var puts atomic.Int32
+	mux.HandleFunc("PUT "+path(companion)+"/submodel-elements/Other.Snapshot", func(w http.ResponseWriter, r *http.Request) {
+		puts.Add(1)
+		if r.Header.Get("If-Match") != "*" || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("expected conditional deep PUT")
 		}
-		aasutil.Children(subs[companion].SubmodelElements()[1])[1].(types.IProperty).SetValue(&payload)
+		var body any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		v, err := jsonization.SubmodelElementCollectionFromJsonable(body)
+		if err != nil || aasutil.IDShort(v) != "Snapshot" {
+			t.Error("expected a Snapshot collection", err)
+			return
+		}
+		mu.Lock()
+		aasutil.Children(subs[companion].SubmodelElements()[1])[1] = v
+		mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	repo := aasclient.Repository{Server: client.Server{HTTPClient: server.Client(), BaseURL: server.URL}}
-	p := types.NewProperty(types.DataTypeDefXSDString)
-	p.SetValue(new(string(data)))
-	p.SetIDShort(new("Snapshot"))
-	if err := repo.Patch(t.Context(), companion, "Other.Snapshot", p); err != nil {
-		t.Fatal(err)
+	repo := aasclient.Repository{Server: client.Server{HTTPClient: dq.Client(server.Client()), BaseURL: server.URL}}
+	if err := repo.Replace(t.Context(), companion, "Other.Snapshot", element(t, snap)); err != nil || puts.Load() != 1 {
+		t.Fatal(err, puts.Load())
 	}
 	for _, tc := range []struct {
 		name string
@@ -244,6 +268,26 @@ func TestConfiguration(t *testing.T) {
 	}
 }
 
+func element(t *testing.T, s dq.Snapshot) types.ISubmodelElementCollection {
+	t.Helper()
+	el, ok := s.Element()
+	if !ok {
+		t.Fatal("encoding failed")
+	}
+	return el
+}
+
+func field(e types.ISubmodelElement, path ...string) types.IProperty {
+	for _, part := range path {
+		if part == "" {
+			e = aasutil.Children(e)[0]
+		} else {
+			e = aasutil.Child(aasutil.Children(e), "", part)
+		}
+	}
+	return e.(types.IProperty)
+}
+
 func TestReaderRejectsPartialEvidence(t *testing.T) {
 	subs := models(t, "instance.json")
 	entries, _ := dq.Entries(subs[companion], companion)
@@ -251,27 +295,54 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	o := dq.Observation{Quality: "Unknown", Freshness: "fresh", ReceivedAt: now, EvaluatedAt: now, ValidUntil: now.Add(time.Minute), Inputs: []dq.Input{{Quality: "Unknown", ReceivedAt: now, MaxSilence: time.Minute}}}
 	snap := dq.Snapshot{Target: other, ValueType: "xs:double", Current: o, LastUsable: &o, SameValue: true, Written: &dq.Success{Observation: o, Value: "22", WrittenAt: now}, PublishedAt: now}
-	data, _ := json.Marshal(snap)
-	raw := string(data)
-	check := func(raw string, at time.Time, bound time.Duration, want string) {
+	raw := element(t, snap)
+	check := func(raw types.ISubmodelElementCollection, at time.Time, bound time.Duration, want string) {
 		t.Helper()
 		e.Snapshot = raw
 		if result := dq.Read(e, subs[other.Submodel], other, at, bound); result.State != want || result.ScalarIdentity != "unknown" {
 			t.Fatal(result.State, want)
 		}
 	}
-	for _, bad := range []string{
-		strings.ReplaceAll(strings.ReplaceAll(raw, "T12:", "T13:"), "Z", "+01:00"),
-		raw[:len(raw)-1], strings.Replace(raw, `"requireGood":false,`, "", 1),
-		strings.Replace(raw, `"sameValue":true`, `"sameValue":false,"sameValue":true`, 1),
-		strings.ReplaceAll(raw, "12:01:00Z", "12:01:01Z"), strings.ReplaceAll(raw, "Unknown", "Bad"),
-		strings.Replace(raw, "xs:double", "xs:float", 1), strings.Replace(raw, "Reading", "reading", 1),
-		strings.Replace(raw, `"requireGood":false`, `"requireGood":true`, 1),
-		strings.ReplaceAll(raw, `"maxSilenceNs"`, `"maxSourceAgeNs"`),
-		strings.ReplaceAll(raw, `"maxSilenceNs":60000000000`, `"maxSilenceNs":0`),
+	for i, mutate := range []func(types.ISubmodelElementCollection){
+		func(c types.ISubmodelElementCollection) {
+			field(c, "PublishedAt").SetValue(new("2026-01-01T13:00:00+01:00"))
+		},
+		func(c types.ISubmodelElementCollection) { c.SetValue(c.Value()[1:]) },
+		func(c types.ISubmodelElementCollection) { c.SetValue(append(c.Value(), field(c, "SameValue"))) },
+		func(c types.ISubmodelElementCollection) { field(c, "SameValue").SetValue(nil) },
+		func(c types.ISubmodelElementCollection) { field(c, "SameValue").SetSemanticID(nil) },
+		func(c types.ISubmodelElementCollection) {
+			field(c, "SameValue").SetValueType(types.DataTypeDefXSDString)
+		},
+		func(c types.ISubmodelElementCollection) {
+			field(c, "Current", "ValidUntil").SetValue(new("2026-01-01T12:01:01Z"))
+		},
+		func(c types.ISubmodelElementCollection) { field(c, "Current", "Quality").SetValue(new("Bad")) },
+		func(c types.ISubmodelElementCollection) {
+			field(c, "Written", "Value").SetValueType(types.DataTypeDefXSDFloat)
+		},
+		func(c types.ISubmodelElementCollection) { field(c, "TargetPath").SetValue(new("Channels[0].reading")) },
+		func(c types.ISubmodelElementCollection) { field(c, "Policy", "RequireGood").SetValue(new("true")) },
+		func(c types.ISubmodelElementCollection) {
+			field(c, "Current", "Inputs", "", "MaxSilenceNs").SetValue(new("0"))
+		},
+		func(c types.ISubmodelElementCollection) {
+			field(c, "Current", "Inputs", "", "MaxSilenceNs").SetIDShort(new("MaxSourceAgeNs"))
+		},
+		func(c types.ISubmodelElementCollection) { field(c, "PropertyCount").SetValue(new("10")) },
 	} {
-		check(bad, now, 0, "unknown")
+		t.Log("mutation", i)
+		v := element(t, snap)
+		mutate(v.Value()[0].(types.ISubmodelElementCollection))
+		check(v, now, 0, "unknown")
 	}
+	// Removing only the optional failure would otherwise look like success.
+	filtered := snap
+	filtered.Failed = &o
+	v := element(t, filtered)
+	record := v.Value()[0].(types.ISubmodelElementCollection)
+	record.SetValue(slices.DeleteFunc(record.Value(), func(el types.ISubmodelElement) bool { return aasutil.IDShort(el) == "Failed" }))
+	check(v, now, 0, "unknown")
 	// A rejection must not mask expiry. Neither an explicit stale flag nor
 	// a past deadline can make a contradictory record trustworthy.
 	rejected := snap
@@ -280,12 +351,12 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	rejected.Current.Inputs = []dq.Input{{Quality: "Bad", ReceivedAt: now, MaxSilence: time.Minute}}
 	checkHistory := func(s dq.Snapshot, at time.Time, want string) {
 		t.Helper()
-		b, err := json.Marshal(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		check(string(b), at, 0, want)
+		check(element(t, s), at, 0, want)
 	}
+	conflict := snap
+	conflict.PublishedAt = now.Add(time.Second)
+	conflict.Current.EvaluatedAt = conflict.PublishedAt
+	checkHistory(conflict, o.ValidUntil, "unknown")
 	checkHistory(rejected, now, "unknown")
 	checkHistory(rejected, o.ValidUntil, "stale")
 	rejected.Current = dq.Observation{Quality: "unrecognized", Freshness: "stale"}
@@ -370,5 +441,121 @@ func TestBoundedReads(t *testing.T) {
 		if path == "/redirect" && resp.StatusCode != 307 || path == "/large" && err == nil {
 			t.Fatal(path, resp.StatusCode, err)
 		}
+	}
+}
+
+// Compare every optional member too. SDK verification alone cannot tell
+// whether a valid AAS element conforms to this template.
+func TestNativeTemplate(t *testing.T) {
+	template := models(t, "template.json")[dq.Namespace+"Template"]
+	prototype := aasutil.Children(template.SubmodelElements()[0])[1]
+	now := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
+	in := dq.Input{Quality: "Good", ReceivedAt: now, SourceTime: now, ServerTime: now, MaxSilence: time.Minute, MaxSourceAge: time.Minute}
+	o := dq.Observation{Quality: "Good", Freshness: "fresh", ReceivedAt: now, SourceTime: now, EvaluatedAt: now, ValidUntil: now.Add(time.Minute), Inputs: []dq.Input{in}}
+	snap := dq.Snapshot{Target: other, ValueType: "xs:double", Current: o, LastUsable: &o, SameValue: true, Written: &dq.Success{Observation: o, Value: "22", WrittenAt: now}, PublishedAt: now,
+		Failed: &o, Active: &o, Pending: &o, Reason: "waiting", RequireGood: true, MaxInputSkew: time.Second}
+	var compare func(string, types.ISubmodelElement, types.ISubmodelElement)
+	compare = func(parent string, proto, actual types.ISubmodelElement) {
+		t.Helper()
+		name := aasutil.IDShort(actual)
+		if actual.ModelType() != proto.ModelType() || name != aasutil.IDShort(proto) || aasutil.SemanticID(actual) != aasutil.SemanticID(proto) || len(proto.Qualifiers()) != 1 {
+			t.Fatalf("template mismatch at %q", name)
+		}
+		cardinality := "One"
+		switch name {
+		case "":
+			cardinality = "OneToMany"
+		case "Record", "ReceivedAt", "SourceTime", "ServerTime", "ValidUntil", "MaxSourceAgeNs", "MaxSilenceNs", "Inputs", "MaxInputSkewNs", "Reason", "LastUsable", "Active", "Pending", "Failed", "Written":
+			cardinality = "ZeroToOne"
+		case "EvaluatedAt":
+			if parent == "Current" {
+				cardinality = "ZeroToOne"
+			}
+		}
+		q := proto.Qualifiers()[0]
+		if q.KindOrDefault() != types.QualifierKindTemplateQualifier || q.Type() != "SMT/Cardinality" || q.Value() == nil || *q.Value() != cardinality {
+			t.Fatal(name, cardinality)
+		}
+		if name == "Inputs" {
+			list := proto.(types.ISubmodelElementList)
+			if !list.OrderRelevantOrDefault() || list.TypeValueListElement() != types.AASSubmodelElementsSubmodelElementCollection || !reflect.DeepEqual(list.SemanticIDListElement(), actual.(types.ISubmodelElementList).SemanticIDListElement()) {
+				t.Fatal("wrong input list")
+			}
+		}
+		if actual.ModelType() == types.ModelTypeProperty && proto.(types.IProperty).ValueType() != actual.(types.IProperty).ValueType() {
+			t.Fatal("wrong type", name)
+		}
+		want, got := aasutil.Children(proto), aasutil.Children(actual)
+		if len(want) != len(got) {
+			t.Fatalf("%s has %d children, want %d", name, len(got), len(want))
+		}
+		for _, child := range got {
+			match := want[0]
+			if name != "Inputs" {
+				match = aasutil.Child(want, "", aasutil.IDShort(child))
+			}
+			if match == nil {
+				t.Fatal("missing", aasutil.IDShort(child))
+			}
+			compare(name, match, child)
+		}
+	}
+	encoded := element(t, snap)
+	compare("Entry", prototype, encoded)
+	entry := dq.Entry{Snapshot: encoded}
+	if got, ok := entry.Decode(); !ok || !reflect.DeepEqual(got, snap) {
+		t.Fatal("lossy native record")
+	}
+	snap.Current.Inputs = make([]dq.Input, 65)
+	if _, ok := snap.Element(); ok {
+		t.Fatal("unbounded contributors")
+	}
+	snap.Current = o
+	snap.Written.Value = strings.Repeat("1", 65537)
+	if _, ok := snap.Element(); ok {
+		t.Fatal("unbounded copied value")
+	}
+}
+
+func TestReplaceRequiresExistingSlot(t *testing.T) {
+	for _, code := range []int{201, 403, 412} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "PUT" || r.Header.Get("If-Match") != "*" {
+					t.Error("missing precondition")
+				}
+				w.WriteHeader(code)
+			}))
+			defer h.Close()
+			repo := aasclient.Repository{Server: client.Server{HTTPClient: dq.Client(h.Client()), BaseURL: h.URL}}
+			slot := aasutil.Children(models(t, "instance.json")[companion].SubmodelElements()[0])[1]
+			if err := repo.Replace(t.Context(), companion, "Meter.Snapshot", slot); err == nil {
+				t.Fatal("reported success", code)
+			}
+		})
+	}
+}
+
+func TestCompanionSize(t *testing.T) {
+	sm := models(t, "instance.json")[companion]
+	entries, ok := dq.Entries(sm, companion)
+	if !ok {
+		t.Fatal("invalid companion")
+	}
+	sample, ok := entries["Other"].Decode()
+	if !ok {
+		t.Fatal("missing record")
+	}
+	sample.ValueType = "xs:string"
+	sample.Written.Value = strings.Repeat("x", 65536)
+	large := element(t, sample)
+	padding := types.NewExtension("padding")
+	padding.SetValue(new(strings.Repeat("x", (4<<20)-(100<<10))))
+	sm.SetExtensions([]types.IExtension{padding})
+	if entries["Meter"].FitsReplacement(sm, large) {
+		t.Fatal("oversized growth")
+	}
+	if !entries["Other"].FitsReplacement(sm, entries["Other"].Snapshot) {
+		t.Fatal("refused healthy sibling")
 	}
 }

@@ -1304,7 +1304,7 @@ may read or write the companion. This includes sources of device commands.
 The operator must authorize copying the scalar and restrict access to
 the copy as tightly as to the original. Model authors cannot choose a
 publication destination. The initial implementation uses a fixed
-repository because a descriptor could move between validation and PATCH.
+repository because a descriptor could move between validation and publication.
 
 The runner captures each contributing input's limits and clocks with
 the decision. The earliest applicable absolute deadline travels with
@@ -1316,13 +1316,18 @@ or rejected value never becomes a published reading by itself.
 
 One independent worker samples the latest state of opted-in outputs.
 It checks ownership, validates the pre-provisioned reference and types,
-and replaces one string Property per changed entry. The document carries
-the target, typed reading, decision and delivery evidence together.
-No reader can infer the identity of a separately read scalar from that
-document. Compute expiry locally even if the worker has stopped.
+and replaces only the Snapshot collection using one deep PUT with
+`If-Match: *`. The operator owns the immutable Target reference and must
+deny creation or retargeting. The publisher owns the entire Snapshot
+subtree. Native Properties expose the copied value in its target type,
+clocks, limits and decision evidence. Ordered lists retain per-input
+history. A property count detects incomplete projections. Require a store
+that returns the complete old or new snapshot and removes omitted children.
+Readers check expiry locally. No reader can infer the identity of a
+separately read scalar from a snapshot, even after an equal renewal.
 
 The worker makes at most ten attempts per second per replica, outside
-the scalar budget. Each takes at most two GETs and one PATCH. Backoff
+the scalar budget. Each takes at most two GETs and one PUT. Backoff
 and periodic checks for replacement or deletion are per entry. Slow
 repositories and bursts can delay renewals or hide intermediate states.
 There is no event log. Cancelling a runner drops its work and a single

@@ -5,19 +5,13 @@
 package dataquality
 
 import (
-	"encoding/json"
 	"reflect"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/stringification"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
 	"github.com/eclipse-aascw/aas-core3.2-golang/verification"
 )
-
-// MaxBytes bounds one UTF-8 snapshot before JSON string escaping.
-const MaxBytes = 65536
 
 // Result never assigns metadata to a separately read scalar.
 type Result struct {
@@ -31,11 +25,11 @@ type Result struct {
 func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertainty time.Duration) Result {
 	result := Result{State: "unknown", ScalarIdentity: "unknown"}
 	p, ok := e.Resolve(target, addr)
-	if !ok || p.Value() == nil || len(e.Snapshot) > MaxBytes {
+	if !ok || p.Value() == nil {
 		return result
 	}
-	var s Snapshot
-	if !decode(e.Snapshot, &s) || s.Target != addr || s.ValueType != stringification.MustDataTypeDefXSDToString(p.ValueType()) || s.PublishedAt.IsZero() || s.PublishedAt.Location() != time.UTC || s.MaxInputSkew < 0 {
+	s, ok := e.Decode()
+	if !ok || s.Target != addr || s.ValueType != stringification.MustDataTypeDefXSDToString(p.ValueType()) || s.PublishedAt.IsZero() || s.PublishedAt.Location() != time.UTC || s.MaxInputSkew < 0 {
 		return result
 	}
 	if s.Written == nil || !s.validHistory() {
@@ -64,7 +58,7 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 			return result
 		}
 	}
-	if s.Reason != "" || s.Pending != nil || s.Active != nil || s.Failed != nil || !s.SameValue || !reflect.DeepEqual(s.Current, *s.LastUsable) {
+	if s.Reason != "" || s.Pending != nil || s.Active != nil || s.Failed != nil || !s.SameValue {
 		return result
 	}
 	if s.Current.Freshness == "fresh" && clockKnown && now.Add(uncertainty).Before(s.Current.ValidUntil) {
@@ -82,7 +76,7 @@ func (s Snapshot) validHistory() bool {
 		return false
 	}
 	last := s.LastUsable
-	if last == nil || !s.validObservation(s.Current, s.Reason == "") {
+	if last == nil || s.Reason == "" && !reflect.DeepEqual(s.Current, *last) || s.Reason != "" && !s.validObservation(s.Current, false) {
 		return false
 	}
 	if s.Reason == "stale" && s.Current.Freshness != "stale" || (s.Reason == "rejectedQuality") != (s.Current.Quality == "Bad" || s.Current.Quality == "Uncertain") {
@@ -195,37 +189,4 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		return false
 	}
 	return quality == "Good" || quality == "Unknown" && !s.RequireGood
-}
-
-// Reject partial records, including missing false flags, unexpected members,
-// aliases and nulls. The profile uses canonical UTC time strings.
-func decode(raw string, s *Snapshot) bool {
-	if !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), s) != nil {
-		return false
-	}
-	encoded, err := json.Marshal(s)
-	if err != nil {
-		return false
-	}
-	// Unmarshalling into a map collapses repeated keys. Count the tokens
-	// too, so no duplicate can disappear in the comparison.
-	shape := func(text string) (any, int) {
-		d := json.NewDecoder(strings.NewReader(text))
-		d.UseNumber()
-		var v any
-		if d.Decode(&v) != nil {
-			return nil, 0
-		}
-		d = json.NewDecoder(strings.NewReader(text))
-		n := 0
-		for {
-			if _, err := d.Token(); err != nil {
-				return v, n
-			}
-			n++
-		}
-	}
-	got, n := shape(raw)
-	want, m := shape(string(encoded))
-	return n == m && reflect.DeepEqual(got, want)
 }

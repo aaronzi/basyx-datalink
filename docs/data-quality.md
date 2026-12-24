@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
 SPDX-License-Identifier: MIT
 -->
 
-# DataQuality 1.0, a provisional BaSyx Submodel Template
+# DataQuality 2.0, a provisional BaSyx Submodel Template
 
 A stored 21.5 can outlive its publisher. Read the [companion instance][instance]
 and the operational Property through the AAS API. The companion holds a
@@ -76,7 +76,7 @@ operational submodels need no additions or edits.
 
 The Eclipse BaSyx DataLink project maintains the proposed identifiers in
 its GitHub namespace. Append the suffix below to
-`https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/`.
+`https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/`.
 Each semantic ID is an ExternalReference with one GlobalReference key.
 `Template` identifies the template object. Assign each instance a distinct
 global ID. Use a new version for incompatible changes. The identifiers
@@ -87,13 +87,14 @@ are names, with no lookup or dereferencing requirement.
 | Submodel | Submodel, kind Instance | 0..* per asset | One access domain for output observations |
 | Entry | SubmodelElementCollection | 1..* | One stable, locally unique idShort per target |
 | Target | ReferenceElement | 1 | Fixed ModelReference to a Property |
-| Snapshot | Property, xs:string | 1 | One JSON document, value absent before first publication |
+| Snapshot | SubmodelElementCollection | 1 | Complete publisher-owned subtree. Initially empty |
+| Record | SubmodelElementCollection | 0..1 in Snapshot | Decision and delivery history as of publication |
 
 `Target` and `Snapshot` are fixed idShorts. `Entry__000__` is a template
 placeholder. Use a stable idShort such as `Meter`. Match the submodel ID,
 entry and target together. Reject duplicate targets, changed bindings
 and unrecognized structures. Descriptions, display names and proprietary
-Extensions cannot override these rules. Version 1.0 is closed to extra
+Extensions cannot override these rules. Version 2.0 is closed to extra
 children and snapshot members. Keep vendor diagnostics outside this model.
 
 Follow [Part 1 Reference and Key][ref], especially AASd-123, 125 and 128.
@@ -111,51 +112,66 @@ identifier can be indistinguishable from the original asset.
 
 ### Snapshot vocabulary
 
-The semantic definition of `Snapshot` includes the following members.
-This is one portable record encoded as UTF-8 JSON in an AAS string.
-Generic clients can read the Property. They need this profile to interpret
-the record and cannot query its members as individual AAS elements.
-Required fields occur once. Optional fields occur zero or one time.
-Omit missing optional fields. No nulls, duplicate names or inferred times.
-Times are UTC RFC 3339 strings with `Z` and up to nine fractional digits,
-without trailing fractional zeros. Durations are positive integer
-nanoseconds. Parse them as integers without rounding. Absence disables
-that limit. A producer must preserve all limits on which its decision relies.
+Version 2.0 replaces the earlier 1.0 draft's string Property with native
+[Part 1 elements][elements]. Reprovision the companion and update readers
+together. Never reinterpret an old entry. A generic browser can inspect
+`Meter.Snapshot.Record.Current.ValidUntil` and discover its semantic ID.
+A consumer still needs the decision rules below. The example CLI prints
+a JSON summary for convenience. No Property contains a serialized record.
 
-| Member | Type | Meaning |
+In the following tables each name is both a fixed idShort and a suffix
+in the namespace above. Use SubmodelElementCollections for groups and
+Properties for scalars. Each child occurs once unless marked optional
+(0..1). Omit absent children and never infer their values. All Properties
+have values. Times use `xs:dateTime` in UTC with `Z` and up to nine
+fractional digits without trailing fractional zeros. Flags use
+`xs:boolean` with `true` or `false`. Limits use positive `xs:long`
+nanoseconds in canonical decimal form. Parse without rounding. Absence
+disables a limit. Pass on every limit that affects a decision.
+
+| Record child | Type | Meaning |
 | --- | --- | --- |
-| target | object | Required strings `submodel` and `path` repeat the exact target ID and idShort path so retargeting can be detected |
-| valueType | string | Target DataTypeDefXsd name such as `xs:double` |
-| publishedAt | time | Producer's start of this publication attempt, before acknowledgement |
-| requireGood, maxInputSkewNs | boolean, optional duration | Require native Good on every input, and optional maximum spread of source times, equality allowed |
-| current | observation | Evidence for the current decision, including rejected inputs |
-| reason | optional string | Suppression reason below. Absence means no suppression |
-| lastUsable | optional observation | Latest accepted evaluation, even before delivery or after a skipped duplicate |
-| pending, active, failed | optional observations | Waiting, selected or in flight, and most recent unsuccessful delivery since success. A retry can occupy two roles |
-| written | optional success | Last acknowledged scalar write, with its own observation and two additional required fields, `writtenAt` (time of acknowledgement) and `value` (string) |
-| sameValue | boolean | Producer confirms the converted value of `lastUsable` equals `written.value` exactly. False if either is missing or conversion is unconfirmed |
+| TargetSubmodel, TargetPath | xs:string | Exact target identifier and idShort path, repeated to detect a moved binding |
+| ValueType | xs:string | Target DataTypeDefXsd name such as `xs:double` |
+| PublishedAt | time | Start of this publication attempt, before acknowledgement |
+| PropertyCount | xs:int | Number of other descendant Properties of Record, including list items' Properties |
+| Policy | group | Required flag `RequireGood` and optional limit `MaxInputSkewNs` for the spread of source times, equality allowed |
+| Current | observation group | Current decision, including rejected inputs |
+| Reason | optional xs:string | Suppression reason below. Absence means no suppression |
+| LastUsable | optional observation group | Latest accepted evaluation, even before delivery or after a skipped duplicate |
+| Pending, Active, Failed | optional observation groups | Waiting, selected or in flight, and most recent unsuccessful delivery since success. A retry can occupy two roles |
+| Written | optional observation group | Last acknowledged scalar write. Also requires `WrittenAt` (acknowledgement time) and `Value` (Property with the target datatype) |
+| SameValue | flag | Converted value of LastUsable equals Written.Value exactly. False if either is missing or conversion is unconfirmed |
 
-`written.value` uses the XSD lexical form the producer passed to its
-scalar client, in the unit of the target concept. Preserve strings and
-decimal digits. The server may normalize numbers or round floats. The
-example reader conservatively reports any lexical mismatch. Failed and
-pending values are never copied. When `sameValue` is true the record
-also represents the latest evaluation's typed value without repeating
-the string. Keep both sets of times. No sequence spans producer restarts.
+The machine-readable template shows the `xs:double` specialization used
+in the example. For a different target, specialize only the datatype of
+`Written.Value` to the exact target type when provisioning the template.
+The profile requires this match. The generic schema cannot express a
+datatype that depends on a referenced Property. Read the unit and quantity
+from the referenced concept. Keep the lexical form passed to the scalar
+client, including string content and decimal digits. A repository may
+normalize a number. The example reports any lexical mismatch. Failed and
+pending values are never copied. When `SameValue` is true the record
+also represents the latest evaluation's value. Keep both sets of times.
+No sequence spans producer restarts.
 
-| Observation member | Type | Meaning |
+| Observation child | Type | Meaning |
 | --- | --- | --- |
-| quality | string | First applicable of Bad, Uncertain, Unknown (missing assessment or no inputs), Good |
-| freshness | string | `stale` if any input expired, `fresh` if all have observations and passing enabled limits, `unknown` otherwise |
-| receivedAt, sourceTime | optional times | Oldest original receipt and oldest native source time, each omitted if incomplete |
-| evaluatedAt | optional time | Evaluation time. Required for a result. Timer or input decisions may have none |
-| inputs | optional ordered array | One item per dependency in stable producer order, omitted for none. Include all possible contributors if independence is unproven |
-| validUntil | optional time | Earliest applicable deadline. Absent when none is known. A rejected attempt gives no renewal |
+| Quality | xs:string | First applicable of Bad, Uncertain, Unknown (missing assessment or no inputs), Good |
+| Freshness | xs:string | `stale` if an input expired or failed its required age check, `fresh` if every input has an observation and passing enabled limits, `unknown` otherwise |
+| ReceivedAt, SourceTime | optional times | Oldest original receipt and oldest native source time, each omitted if incomplete |
+| EvaluatedAt | time, optional in Current | Required for a result. Timer or input decisions may have none |
+| Inputs | optional SubmodelElementList | One collection per dependency in stable producer order, omitted for none. Include all possible contributors if independence is unproven |
+| ValidUntil | optional time | Earliest applicable deadline. Absent when none is known. A rejected attempt gives no renewal |
 
-Each input carries `quality` and optional `receivedAt`, `sourceTime`,
-`serverTime` (the upstream server's own timestamp), `maxSilenceNs` and
-`maxSourceAgeNs`. Input identity is its position within this result's
-policy. The record carries no input values or device addresses.
+`Inputs` is ordered. Set typeValueListElement to SubmodelElementCollection
+and semanticIdListElement to the `Input` concept. Each list item has
+that semantic ID and no idShort. Identify it by position within the policy.
+Each item has one `Quality` and optional times `ReceivedAt`, `SourceTime`
+and `ServerTime` (the upstream server's own timestamp), and optional
+limits `MaxSilenceNs` and `MaxSourceAgeNs`. The record carries no input
+values or device addresses.
+
 Compute each silence deadline from that input's original receipt and
 each age deadline from its own source time. Take the minimum across all
 enabled limits. Adding the smallest limit to the oldest time can give
@@ -193,7 +209,7 @@ unknown on contradictions even if the record says stale.
    A same-value renewal uses the new evaluation's deadline. Exclude a
    missing or unbounded clock from positive decisions.
 3. For use, require a complete, unblocked current decision equal to
-   `lastUsable`, `sameValue`, an acknowledged write, no outstanding
+   `LastUsable`, `SameValue`, an acknowledged write, no outstanding
    delivery or failure, and valid inputs, policy and computed deadline.
    Each evaluation must precede its own expiry. The written evaluation
    cannot be newer than the last usable evaluation. A write may finish
@@ -225,33 +241,54 @@ for cached displays and offline packages. Connectivity is a separate signal.
 
 ### What the repository guarantees
 
-[SSP-001][api] specifies a core-level `PatchSubmodelElementByPath-ValueOnly`
-at `PATCH /submodels/{id}/submodel-elements/{entry}.Snapshot/$value`.
-The application/json body is one JSON string under [PropertyValue][schema],
-with success 204. No multi-field patch convention is needed.
-[RFC 5789 §2][rfc] requires atomic application within one PATCH.
-Require a repository that returns a complete old or new Property value.
-Discard truncated documents. A valid but torn record from a nonconforming
-store or an unauthorized writer may be undetectable.
+Use [SSP-001 PutSubmodelElementByPath][put] at
+`PUT /submodels/{id}/submodel-elements/{entry}.Snapshot`. Send the
+entire collection in the standard application/json representation.
+The only permitted level is deep, also the default. PUT can create
+(201) or replace (204). This profile requires replacement. Send
+[`If-Match: *`][rfc] to require an existing element and accept only 204.
+A 201 means a server has already created an element against this policy.
+Require enforcement by the repository and restrict permissions accordingly.
+The wildcard checks existence only. It cannot detect recreation, bind
+the scalar or prevent concurrent writers.
 
-The operation defines no shared revision token or conditional link to
-the scalar. [BaSyx Go 1.1.6's handler][handler] uses a [database transaction][tx]
-for a value update. Its [history profile][history] is optional and off by
-default. Neither history nor the 204 response establishes cross-submodel
-identity. These are source observations. The tests below use fixtures
-and make no claim about concurrent visibility in a deployed repository.
+Require single-request replacement with old-or-new visibility for the
+whole snapshot, including removal of omitted children. Read it in one
+response. Never assemble it from successive child requests. Check the
+PropertyCount to detect filtered fields. A count cannot detect every
+torn record, substituted field or unauthorized writer. The API defines
+no cross-submodel commit or shared revision token. Validate the store
+before deployment, including authorization and any read replicas.
+
+[BaSyx Go 1.1.6][go] handles [PUT in a transaction][tx] and
+[reconciles child elements][reconcile]. Its [value-only PATCH decoder][patcher]
+updates supplied fields, so omission can retain an earlier timestamp.
+The [history profile][history] is optional. Neither history nor a response
+code establishes the identity of a separately read scalar.
+
+On a disposable loopback Submodel Repository 1.1.6 with strict verification
+and PostgreSQL 18.3, a synthetic replacement removed a timestamp and
+shortened a list. A malformed update returned 400 and preserved the
+previous value. A conditional PUT at an absent path returned 412. During
+40 alternating replacements, 151 overlapping GETs observed only complete
+old or new combinations of value, quality, list length and timestamp.
+These observations cover that run with one database and no access filters.
+They give no general guarantee for other stores or deployments.
 
 ## DataLink deployment
 
 Use the [YAML example][yaml] with a fixed Submodel Repository. Omit
 `dataQuality` for zero extra requests. Provision the [instance][instance]
 alongside the [unchanged control](freshness-example.json). Only `Meter`
-has a configured writer. `Other` demonstrates a distinct nested target.
+has a configured writer. `Other` shows a complete reading of 22 in
+a different submodel. At 12:00:05Z on 1 January 2026 it expires.
 Do not load the template object as a destination.
 
 1. Restrict writes to immutable bindings and trusted mappings. Grant
    DataLink read access to both models, update access to the exact scalar
-   and `Meter.Snapshot`, and no right to change `Target`. Reserve the entire
+   and replacement rights on the entire `Meter.Snapshot` subtree. Deny
+   creation, deletion of the slot and changes to `Target`. Keep all
+   operator-owned annotations outside the replaced subtree. Reserve the entire
    companion from device, AAS and other writers. Restrict readers of every
    copy, including projections, history, exports and events, to those
    entitled to read the corresponding values and evidence. Use separate
@@ -273,19 +310,19 @@ Do not load the template object as a destination.
    in source diagnostics.
 
 The publisher uses the existing AAS identity and lease owner. It refuses
-redirects and registry configuration. Before each PATCH it reads the
+redirects and registry configuration. Before each PUT it reads the
 companion and target submodels and checks the address and type. Protect
 the structure against concurrent changes between those requests.
 Stop publication before moving an entry or changing permissions. Revoke
 or remove old snapshots when retiring a mapping. A restarted runner
 does not inherit a prior success. An initial scalar GET in lease mode
-that suppresses a PATCH leaves `written` absent until an actual success.
+that suppresses a PATCH leaves `Written` absent until an actual success.
 
 The runner uses [verified dependencies](design.md#output-observations) in
 local and worker mode. Its sequence stays local. `writer.Delivery` pairs
 the successful value and acknowledgement under one lock. A separate
 record of the latest converted result before deduplication lets the
-publisher check `sameValue` by observation identity and lexical value.
+publisher check `SameValue` by observation identity and lexical value.
 This also covers the interval after a calculation and before enqueue.
 No rejected observation, delayed retry or unrelated calculation renews
 the earlier write. No timer submits a device command.
@@ -295,17 +332,25 @@ the earlier write. No timer submits a device command.
 One serial worker samples the latest state per configured output in
 round-robin order. Allow 100 ms between attempts plus request time.
 Each attempt has a two-second total timeout, up to two model GETs and
-one PATCH. Budget at most ten attempts/s per replica in addition to
+one PUT. Budget at most ten attempts/s per replica in addition to
 scalar writes, excluding transport or authentication retries. Limit
-each snapshot to 65,536 UTF-8 bytes before outer encoding. Use small
-submodels. Every check reads whole models. Publication and the example reader
-limit each decoded HTTP response to 4 MiB before parsing.
+each observation to 64 contributors, the copied lexical value to 65,536
+UTF-8 bytes and the encoded Snapshot to 256 KiB. These implementation
+limits apply together. A large history can reach the byte limit first.
+Every check reads whole models. Size the companion for all entries at
+their maximum size. Both clients limit decoded responses to 4 MiB.
+Before growing a snapshot, the publisher checks the projected compact
+companion size with 64 KiB of headroom. Formatting, concurrent writers
+and server normalization can still change the response size. Keep the
+models small. Native fields cost more bytes than a packed string.
 
 Repeated equal readings with unchanged quality can wait until halfway
 from publication to the old deadline. With no deadline they can wait
 for the 30 s recheck. An idle check repairs a cleared or replaced
 snapshot without refreshing its inputs. An unchanged document needs
-no PATCH. A `waiting` decision gets 200 ms to settle. Changes, failures,
+no PUT. Idle checks treat exactly equal decimal representations of
+float, double and decimal values as unchanged, including `1e+06` returned
+as `1000000`. The reader still checks lexical equality. A `waiting` decision gets 200 ms to settle. Changes, failures,
 expiry and recovery take the next available turn. A transient transition
 can be coalesced away. A slow repository, many entries or short deadlines
 can cause temporary expiry. Size the cycle below half the shortest
@@ -320,10 +365,10 @@ divergence. Readers cannot infer that the latest generation is visible.
 
 Both [mapping routes](../internal/admin/openapi.yaml) add
 `outputs[SinkId].publication` for bound outputs. `pending` covers startup
-and a request in progress, `available` the last successful check or PATCH,
+and a request in progress, `available` the last successful check or PUT,
 `unavailable` a read failure, `invalid` a model or encoding problem and
-`failed` a refused or failed PATCH. `lastSuccess` is the UTC acknowledgement
-time of the last successful companion PATCH by this runner. Recovery
+`failed` a refused or failed PUT. `lastSuccess` is the UTC acknowledgement
+time of the last successful companion PUT by this runner. Recovery
 clears the failure state. No raw response goes into this diagnostic.
 
 ## Reproduce the checks
@@ -351,7 +396,9 @@ PY
 ```
 
 `TestReader` runs a complete HTTP example against a disposable repository.
-For a provisioned test service with the example IDs, use
+The hosted integration job runs `TestDataQualityReplacement` against
+BaSyx Go. It replaces the example through the SDK and reads back both
+the two-input and one-input forms. For a provisioned test service use
 
 ```sh
 go run ./examples/dataquality -repository "$REPOSITORY" -entry Meter -target https://example.org/data -path Reading -uncertainty 10ms
@@ -360,11 +407,11 @@ go run ./examples/dataquality -repository "$REPOSITORY" -entry Meter -target htt
 Choose a defensible uncertainty. Omitting it disables positive decisions.
 A receipt at 12:00:00Z with five seconds of silence expires at 12:00:05Z
 with zero clock error. A new equal receipt at 12:00:04Z can extend the
-snapshot to 12:00:09Z. It never changes `writtenAt`.
+snapshot to 12:00:09Z. It never changes `WrittenAt`.
 
 | [#96][issue] criterion | Evidence |
 | --- | --- |
-| 1. Reuse, semantics and validation | Catalogue review above, `TestTemplateAndInstance`, SDK verification and schema checks |
+| 1. Reuse, semantics and validation | Catalogue review above, `TestNativeTemplate`, `TestTemplateAndInstance`, SDK verification and schema checks |
 | 2. Exact targets and attempt evidence | `TestExactTarget`, `TestOutputDelivery`, `TestStudioPublication` with different source-age and silence clocks |
 | 3. Correlation and offline expiry | `TestInterleavings`, `TestReaderRejectsPartialEvidence`, `TestOfflineAndRecovery` and the [mixed-sample control](freshness-camel.md#control-for-mixed-samples) |
 | 4. Bounded transitions and isolation | `TestPublicationBudget`, `TestPublicationBacklog`, `TestPublicationCannotTriggerDevice` and compiler reservations |
@@ -372,8 +419,8 @@ snapshot to 12:00:09Z. It never changes `writtenAt`.
 | 6. Consumer and mapping compatibility | `TestReader`, `TestTemplateAndInstance`, `TestStudioOutputs` and `TestStudioPublication` |
 
 At a five-second silence limit, 100 equal observations in ten simulated
-seconds produced eight GETs, four companion PATCHes and one scalar PATCH.
-A burst of 1,000 coalesced to one companion PATCH in a run. Ten seconds of
+seconds produced eight GETs, four companion PUTs and one scalar PATCH.
+A burst of 1,000 coalesced to one companion PUT in a run. Ten seconds of
 refusal produced four attempts. The Studio calculation gave 238 V × 0.527 A
 = 125.426 W. Expiring Current suppressed both dependent outputs while
 temperature continued. These tests establish client behavior only.
@@ -395,16 +442,18 @@ temperature continued. These tests establish client behavior only.
 [part2]: https://github.com/admin-shell-io/aas-specs-api/releases/tag/v3.2.1
 [api0]: https://github.com/admin-shell-io/aas-specs-api/blob/v3.2.0/SubmodelRepositoryServiceSpecification/V3.2_SSP-001.yaml
 [api]: https://github.com/admin-shell-io/aas-specs-api/blob/v3.2.1/SubmodelRepositoryServiceSpecification/V3.2_SSP-001.yaml
-[schema]: https://github.com/admin-shell-io/aas-specs-api/blob/v3.2.1/Part2-API-Schemas/openapi.yaml
 [core]: https://industrialdigitaltwin.io/aas-specifications/IDTA-01001/v3.2/spec-metamodel/core.html
 [common]: https://industrialdigitaltwin.io/aas-specifications/IDTA-01001/v3.2/spec-metamodel/common.html
 [rules]: https://industrialdigitaltwin.io/aas-specifications/IDTA-01001/v3.2/spec-metamodel/constraints.html
 [ref]: https://industrialdigitaltwin.io/aas-specifications/IDTA-01001/v3.2/spec-metamodel/referencing.html
 [guide]: https://industrialdigitaltwin.io/aas-guides-antora/HowTo_SMT/1.1/index.html
-[rfc]: https://www.rfc-editor.org/rfc/rfc5789#section-2
+[rfc]: https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1
+[elements]: https://industrialdigitaltwin.io/aas-specifications/IDTA-01001/v3.2/spec-metamodel/submodel-elements.html
+[put]: https://github.com/admin-shell-io/aas-specs-api/blob/v3.2.1/SubmodelRepositoryServiceSpecification/V3.2_SSP-001.yaml#L907-L943
 [go]: https://github.com/eclipse-basyx/basyx-go-components/tree/v1.1.6
-[handler]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/submodelrepository/api/api_submodel_repository_api_service.go#L2021-L2046
-[tx]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/submodelrepository/persistence/submodel_element_write_database.go#L972-L1015
+[reconcile]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/submodelrepository/persistence/submodel_element_reconciliation.go#L43-L107
+[patcher]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/common/model/model_value_only_decoder.go#L147-L206
+[tx]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/submodelrepository/persistence/submodel_element_write_database.go#L500-L566
 [history]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/docu/user/aas_api_v3_2.md#history-configuration
 [aid]: https://raw.githubusercontent.com/admin-shell-io/submodel-templates/e629f8ecfa05253b0e3b3e9aa1e2307404855bdd/published/Asset%20Interfaces%20Description/1/2/IDTA%2002017_Submodel_Asset%20Interfaces%20Description.pdf
 [aimc]: https://raw.githubusercontent.com/admin-shell-io/submodel-templates/e629f8ecfa05253b0e3b3e9aa1e2307404855bdd/published/Asset%20Interfaces%20Mapping%20Configuration/2/0/1/IDTA%2002027_Submodel%20Asset%20Interfaces%20Mapping%20Configuration.pdf

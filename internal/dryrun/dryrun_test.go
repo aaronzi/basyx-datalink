@@ -484,3 +484,13 @@ func TestDryRunIncompleteDirectSequence(t *testing.T) {
 		t.Fatal(res, calls)
 	}
 }
+
+func TestReservedCompanionStopsDryRun(t *testing.T) {
+	sources := &fakeSources{}
+	tester, mappings := demo(t, sources)
+	tester.Options.Companion.Submodel = "urn:studio:test:sm:asset-interfaces:operational-data"
+	result := tester.DryRun(t.Context(), mappings[1], nil)
+	if !strings.Contains(strings.Join(result.Findings, " "), "reserved dataQuality submodel") || len(sources.read) != 0 {
+		t.Fatal(result.Findings, sources.read)
+	}
+}

@@ -363,7 +363,7 @@ features separately from failures.
 * [#96][96] Try the [provisional template](data-quality.md) with another
   producer. It uses one typed snapshot with absolute deadlines. A separate
   scalar's observation identity remains unknown. Review the cost of copying
-  the value, permissions, clock bounds and JSON representation before adoption.
+  the value, permissions, clock bounds and native collection replacement before adoption.
 * Reconcile the matrix with both implementations before selecting any
   exchange format or identifiers. A request to IDTA needs a separate decision.
 

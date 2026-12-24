@@ -569,7 +569,7 @@ components:
                       lastSuccess:
                         type: string
                         format: date-time
-                        description: Completion of the last successful companion PATCH by this runner.
+                        description: Completion of the last successful companion PUT by this runner.
                   lastUsable:
                     $ref: '#/components/schemas/Observation'
                   pending:

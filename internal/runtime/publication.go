@@ -6,16 +6,14 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/eclipse-aascw/aas-core3.2-golang/stringification"
 	"github.com/eclipse-aascw/aas-core3.2-golang/types"
-	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	dq "github.com/eclipse-basyx/basyx-datalink/internal/dataquality"
 	"github.com/eclipse-basyx/basyx-datalink/internal/plan"
 	"github.com/eclipse-basyx/basyx-datalink/internal/writer"
@@ -32,7 +30,6 @@ type publication struct {
 	runner                *Runner
 	sink                  plan.Sink
 	last                  dq.Snapshot
-	stored                string
 	retry, check, waiting time.Time
 	backoff               time.Duration
 }
@@ -87,6 +84,29 @@ func (p *publication) snapshot() dq.Snapshot {
 	return snap
 }
 
+// A native numeric Property can come back as 1000000 after PUT of 1e+06.
+// Accept exact numeric equivalence only for idle checks. Never change the
+// lexical value or evidence used by the writer or consumer.
+func storedSnapshot(stored, last dq.Snapshot) bool {
+	if a, b := stored.Written, last.Written; a != nil && b != nil && a.Value != b.Value {
+		switch last.ValueType {
+		case "xs:double", "xs:float", "xs:decimal":
+			if len(a.Value) > 400 || len(b.Value) > 400 {
+				return false
+			}
+			x, ok := new(big.Rat).SetString(a.Value)
+			y, valid := new(big.Rat).SetString(b.Value)
+			if !ok || !valid || x.Cmp(y) != 0 {
+				return false
+			}
+			copyOfA := *a
+			copyOfA.Value = b.Value
+			stored.Written = &copyOfA
+		}
+	}
+	return reflect.DeepEqual(stored, last)
+}
+
 // Re-evaluating the same inputs alone does not warrant a publication.
 func unchanged(a, b dq.Snapshot) bool {
 	a.PublishedAt, b.PublishedAt = time.Time{}, time.Time{}
@@ -137,9 +157,14 @@ func (p *publication) due(now time.Time) bool {
 	return true
 }
 
+type publicationRepository interface {
+	Get(context.Context, string, bool) (types.ISubmodel, error)
+	Replace(context.Context, string, string, types.ISubmodelElement) error
+}
+
 // Publish samples the current runners in round-robin order. No I/O holds
 // the supervisor or runner mutex. Apply cancels a retired runner's requests.
-func (s *Supervisor) Publish(ctx context.Context, repo aasclient.Submodels, id string, owns func(string) bool) {
+func (s *Supervisor) Publish(ctx context.Context, repo publicationRepository, id string, owns func(string) bool) {
 	var next int
 	for {
 		select {
@@ -161,7 +186,7 @@ func (s *Supervisor) Publish(ctx context.Context, repo aasclient.Submodels, id s
 	}
 }
 
-func (p *publication) send(repo aasclient.Submodels, id string, owns func(string) bool) {
+func (p *publication) send(repo publicationRepository, id string, owns func(string) bool) {
 	ctx, cancel := context.WithTimeout(p.runner.ctx, 2*time.Second)
 	defer cancel()
 	p.status("pending", false)
@@ -184,7 +209,7 @@ func (p *publication) send(repo aasclient.Submodels, id string, owns func(string
 	p.status(state, written)
 }
 
-func (p *publication) publish(ctx context.Context, repo aasclient.Submodels, id string, owns func(string) bool) (string, bool) {
+func (p *publication) publish(ctx context.Context, repo publicationRepository, id string, owns func(string) bool) (string, bool) {
 	sm, err := repo.Get(ctx, id, false)
 	if err != nil {
 		return "unavailable", false
@@ -210,27 +235,27 @@ func (p *publication) publish(ctx context.Context, repo aasclient.Submodels, id 
 	if snap.Written != nil && prop.Value() == nil {
 		return "unavailable", false
 	}
-	if p.stored != "" && p.stored == e.Snapshot && unchanged(p.last, snap) {
-		return "available", false
-	}
-	if snap.Written != nil && (len(snap.Written.Value) > dq.MaxBytes || !utf8.ValidString(snap.Written.Value)) {
-		return "invalid", false
+	if len(e.Snapshot.Value()) != 0 {
+		stored, valid := e.Decode()
+		if !valid || stored.Target != snap.Target || stored.ValueType != snap.ValueType {
+			return "invalid", false
+		}
+		if storedSnapshot(stored, p.last) && unchanged(p.last, snap) {
+			return "available", false
+		}
 	}
 	snap.PublishedAt = time.Now().UTC()
-	data, err := json.Marshal(snap)
-	if err != nil || len(data) > dq.MaxBytes {
+	value, ok := snap.Element()
+	if !ok || !e.FitsReplacement(sm, value) {
 		return "invalid", false
 	}
-	value := types.NewProperty(types.DataTypeDefXSDString)
-	value.SetIDShort(new("Snapshot"))
-	value.SetValue(new(string(data)))
 	if ctx.Err() != nil || !owns(p.runner.plan.ID) {
 		return "unavailable", false
 	}
-	if err := repo.Patch(ctx, id, p.sink.Entry+".Snapshot", value); err != nil {
+	if err := repo.Replace(ctx, id, p.sink.Entry+".Snapshot", value); err != nil {
 		return "failed", false
 	}
-	p.last, p.stored = snap, string(data)
+	p.last = snap
 	return "available", true
 }
 

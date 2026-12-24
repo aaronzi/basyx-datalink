@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Package dataquality defines the provisional DataQuality 1.0 exchange format.
+// Package dataquality defines the provisional DataQuality 2.0 exchange format.
 package dataquality
 
 import (
@@ -16,7 +16,7 @@ import (
 )
 
 // Namespace separates this proposal from identifiers assigned by IDTA.
-const Namespace = "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/"
+const Namespace = "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/"
 
 // Address names a Property by its globally identified submodel and exact path.
 type Address struct {
@@ -27,15 +27,18 @@ type Address struct {
 // Entry pairs a static model reference with one mutable snapshot.
 type Entry struct {
 	Target   aasutil.Target
-	Snapshot string
+	Snapshot types.ISubmodelElementCollection
 }
 
 func semantic(e types.IHasSemantics, name string) bool {
-	ref := e.SemanticID()
+	return isConcept(e.SemanticID(), name)
+}
+
+func isConcept(ref types.IReference, name string) bool {
 	return ref != nil && ref.Type() == types.ReferenceTypesExternalReference && len(ref.Keys()) == 1 && ref.Keys()[0].Type() == types.KeyTypesGlobalReference && ref.Keys()[0].Value() == Namespace+name
 }
 
-// Entries checks the closed 1.0 profile, including unique Property addresses.
+// Entries checks the closed 2.0 profile, including unique Property addresses.
 // AASd-128 uses a position after a list, even if the child has an idShort.
 func Entries(sm types.ISubmodel, id string) (map[string]Entry, bool) {
 	if sm == nil || sm.ID() != id || sm.KindOrDefault() != types.ModellingKindInstance || !semantic(sm, "Submodel") || len(sm.SubmodelElements()) == 0 || verification.Verify(sm, func(*verification.VerificationError) bool { return true }) {
@@ -62,15 +65,11 @@ func Entries(sm types.ISubmodel, id string) (map[string]Entry, bool) {
 			return nil, false
 		}
 		seen[addr] = true
-		p, ok := aasutil.Child(children, "", "Snapshot").(types.IProperty)
-		if !ok || p.ModelType() != types.ModelTypeProperty || p.ValueType() != types.DataTypeDefXSDString || !semantic(p, "Snapshot") || p.ValueID() != nil {
+		p, ok := aasutil.Child(children, "", "Snapshot").(types.ISubmodelElementCollection)
+		if !ok || p.ModelType() != types.ModelTypeSubmodelElementCollection || !semantic(p, "Snapshot") {
 			return nil, false
 		}
-		entry := Entry{Target: target}
-		if p.Value() != nil {
-			entry.Snapshot = *p.Value()
-		}
-		entries[name] = entry
+		entries[name] = Entry{Target: target, Snapshot: p}
 	}
 	return entries, true
 }
