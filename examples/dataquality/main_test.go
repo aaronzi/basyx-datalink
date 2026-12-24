@@ -611,3 +611,57 @@ func TestReaderChecksPolicyRejections(t *testing.T) {
 		check(s, "inputSkew", want)
 	}
 }
+
+func TestReaderChecksSourceAgeBeforeExpiry(t *testing.T) {
+	subs := models(t, "instance.json")
+	entries, _ := dq.Entries(subs[companion], companion)
+	e := entries["Other"]
+	s, ok := e.Decode()
+	if !ok {
+		t.Fatal("missing example")
+	}
+	now := s.PublishedAt
+	good := s.Current
+	in := good.Inputs[0]
+	in.SourceTime, in.MaxSourceAge = now, 10*time.Second
+	good.SourceTime, good.Inputs = now, []dq.Input{in, in}
+	s.LastUsable = &good
+	s.Written.Observation = good
+	check := func(reason, want string) {
+		t.Helper()
+		s.Reason = reason
+		e.Snapshot = element(t, s)
+		got := dq.Read(e, subs[other.Submodel], other, good.ValidUntil, 0)
+		if got.State != want || (got.Snapshot == nil) != (want == "unknown") {
+			t.Fatalf("%s with source time %s: got %s, want %s", reason, s.Current.Inputs[1].SourceTime, got.State, want)
+		}
+	}
+	for _, source := range []time.Time{{}, now.Add(time.Nanosecond), now.Add(-in.MaxSourceAge)} {
+		s.Current = good
+		s.Current.Inputs = slices.Clone(good.Inputs)
+		s.Current.Inputs[1].SourceTime = source
+		if source.Before(now) {
+			s.Current.SourceTime = source
+		}
+		s.Current.ValidUntil = dq.Deadline(s.Current.Inputs)
+		for _, reason := range []string{"waiting", "noResult", "evaluationError", "sequenceBlocked"} {
+			check(reason, "unknown")
+		}
+		// An age rejection can precede the silence deadline. Only the
+		// earlier success supplies the deadline for the stored reading.
+		s.Current.Freshness = "stale"
+		check("stale", "stale")
+		s.Current.Freshness = "unknown"
+		s.Current.ValidUntil = time.Time{}
+		check("sourceFailure", "stale")
+		s.Current.Inputs[1].Quality, s.Current.Quality = "Bad", "Bad"
+		check("rejectedQuality", "stale")
+	}
+	s.Current = good
+	check("waiting", "stale")
+	s.Current.ValidUntil = time.Time{}
+	check("waiting", "unknown")
+	s.Current = good
+	s.Current.EvaluatedAt, s.PublishedAt = good.ValidUntil, good.ValidUntil
+	check("evaluationError", "unknown")
+}

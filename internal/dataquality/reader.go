@@ -111,7 +111,8 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 	default:
 		return false
 	}
-	if (accepted || !o.ValidUntil.IsZero()) && !o.ValidUntil.Equal(Deadline(o.Inputs)) {
+	deadline := Deadline(o.Inputs)
+	if !o.ValidUntil.IsZero() && !o.ValidUntil.Equal(deadline) {
 		return false
 	}
 	quality, freshness := "Good", "fresh"
@@ -119,7 +120,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		quality, freshness = "Unknown", "unknown"
 	}
 	var received, oldest, newest time.Time
-	var missingSource, missingReceipt bool
+	var missingSource, missingReceipt, ageFailed bool
 	for _, in := range o.Inputs {
 		if in.SourceTime.Location() != time.UTC || in.ReceivedAt.Location() != time.UTC || in.ServerTime.Location() != time.UTC {
 			return false
@@ -150,8 +151,8 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		} else if received.IsZero() || in.ReceivedAt.Before(received) {
 			received = in.ReceivedAt
 		}
-		if accepted && in.MaxSourceAge > 0 && (in.SourceTime.IsZero() || in.SourceTime.After(in.ReceivedAt)) {
-			return false
+		if in.MaxSourceAge > 0 && (in.SourceTime.IsZero() || in.SourceTime.After(in.ReceivedAt) || in.ReceivedAt.Sub(in.SourceTime) >= in.MaxSourceAge) {
+			ageFailed = true
 		}
 		if in.SourceTime.IsZero() {
 			missingSource = true
@@ -173,39 +174,39 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 	if !received.Equal(o.ReceivedAt) || !oldest.Equal(o.SourceTime) || quality != o.Quality {
 		return false
 	}
+	// Rejection and acquisition failure can precede a complete input set.
 	if !accepted {
-		return s.validSuppression(o, oldest, newest)
+		// Missing or future source time can block an input before silence expires.
+		if !ageFailed && o.Freshness == "stale" && o.ValidUntil.After(s.PublishedAt) {
+			return false
+		}
+		switch {
+		case quality == "Bad" || quality == "Uncertain":
+			return s.Reason == "rejectedQuality"
+		case o.Freshness == "stale":
+			return s.Reason == "stale"
+		case s.Reason == "sourceFailure":
+			return o.ValidUntil.IsZero()
+		case s.Reason == "missingInput":
+			return o.ReceivedAt.IsZero() && o.ValidUntil.IsZero()
+		}
 	}
-	if o.Freshness != freshness || o.EvaluatedAt.IsZero() || !o.ValidUntil.IsZero() && !o.EvaluatedAt.Before(o.ValidUntil) {
-		return false
-	}
-	if s.MaxInputSkew > 0 && (oldest.IsZero() || newest.Sub(oldest) > s.MaxInputSkew) {
-		return false
-	}
-	return quality == "Good" || quality == "Unknown" && !s.RequireGood
-}
-
-// Check policy decisions in precedence order. A failure or missing input
-// can suppress evaluation before the quality and skew requirements apply.
-func (s Snapshot) validSuppression(o Observation, oldest, newest time.Time) bool {
-	if o.Freshness == "stale" && o.ValidUntil.After(s.PublishedAt) {
+	// Waiting and calculation outcomes require the same input clocks as a
+	// successful evaluation, even when the previous reading has expired.
+	if ageFailed || o.Freshness != freshness || !o.ValidUntil.Equal(deadline) ||
+		!deadline.IsZero() && !o.EvaluatedAt.Before(deadline) {
 		return false
 	}
 	switch {
-	case o.Quality == "Bad" || o.Quality == "Uncertain":
-		return s.Reason == "rejectedQuality"
-	case o.Freshness == "stale":
-		return s.Reason == "stale"
-	case s.Reason == "sourceFailure":
-		return o.ValidUntil.IsZero()
-	case s.Reason == "missingInput":
-		return o.ReceivedAt.IsZero() && o.ValidUntil.IsZero()
-	case s.RequireGood && o.Quality == "Unknown":
-		return s.Reason == "missingQuality"
+	case s.RequireGood && quality == "Unknown":
+		return !accepted && s.Reason == "missingQuality"
 	case s.MaxInputSkew > 0 && oldest.IsZero():
-		return s.Reason == "missingTimestamp"
+		return !accepted && s.Reason == "missingTimestamp"
 	case s.MaxInputSkew > 0 && newest.Sub(oldest) > s.MaxInputSkew:
-		return s.Reason == "inputSkew"
+		return !accepted && s.Reason == "inputSkew"
+	}
+	if accepted {
+		return !o.EvaluatedAt.IsZero() && (quality == "Good" || quality == "Unknown")
 	}
 	switch s.Reason {
 	case "waiting", "noResult", "evaluationError", "sequenceBlocked":

@@ -192,6 +192,10 @@ of expiry. The reason vocabulary is `waiting` (no completed decision yet),
 
 Check suppression reasons in order. Bad or Uncertain takes precedence,
 then stale input, then source failure or missing input (no new deadline).
+A missing, future or already expired source time under an enabled age
+limit blocks calculation even if the silence deadline is still ahead.
+This can explain a stale input. It cannot explain a waiting decision or
+prove that an earlier success expired.
 Require `missingQuality` only for Unknown under RequireGood. With a
 positive skew limit, incomplete source times give `missingTimestamp`.
 Only a measured spread strictly above that limit gives `inputSkew`.
