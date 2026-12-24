@@ -43,6 +43,7 @@ import (
 	"github.com/eclipse-basyx/basyx-datalink/internal/aasclient"
 	"github.com/eclipse-basyx/basyx-datalink/internal/admin"
 	"github.com/eclipse-basyx/basyx-datalink/internal/config"
+	"github.com/eclipse-basyx/basyx-datalink/internal/dataquality"
 	"github.com/eclipse-basyx/basyx-datalink/internal/discovery"
 	"github.com/eclipse-basyx/basyx-datalink/internal/dryrun"
 	"github.com/eclipse-basyx/basyx-datalink/internal/endpoint"
@@ -157,6 +158,10 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	}
 	go w.Run(ctx)
 	supervisor := runtime.NewSupervisor(pool, w, log)
+	if id := cfg.DataQuality.Submodel; id != "" {
+		repo := aasclient.Repository{Server: client.Server{HTTPClient: dataquality.Client(httpClient), BaseURL: cfg.AAS.SubmodelRepository}}
+		go supervisor.Publish(ctx, repo, id, owned(replicas))
+	}
 	devices := writer.NewDevices(pool, cfg.Devices.Writes.MaxPerSecond, log)
 	devices.Owns = owned(replicas)
 	supervisor.Devices, supervisor.WroteTo, supervisor.Retain = devices, w.WroteTo, w.Retain
@@ -172,6 +177,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 	defer supervisor.StopAll()
 
 	options := plan.Options{
+		Companion:      cfg.DataQuality,
 		OutputPolicy:   cfg.OutputPolicy,
 		Freshness:      cfg.Freshness,
 		Queues:         cfg.AAS.Writes.Queues,

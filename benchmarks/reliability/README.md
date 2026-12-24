@@ -116,7 +116,9 @@ hour, smoke tests, outages and replica handoff.
 
 The separate kind test extends the existing integration fixture with
 20 changing AAS inputs at two rounds per second before and during a
-stop or freeze. It uses that fixture's BaSyx Go 1.1.6 and PostgreSQL 18.
+stop or freeze. The shared fixture uses the floating `latest` tags for
+both BaSyx Go images and PostgreSQL 18. Record the resolved images when
+comparing handoff runs.
 Ten odd-numbered mappings have ordered queues of eight. The other ten
 use latest delivery. The proxy strips a pod name from the repository URL
 and logs completion time in Unix nanoseconds, phase, pod, method, path,

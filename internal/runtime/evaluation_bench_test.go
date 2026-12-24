@@ -22,7 +22,7 @@ func BenchmarkDirectEvaluation(b *testing.B) {
 	r.initOutputs()
 	b.ReportAllocs()
 	for b.Loop() {
-		r.refreshOutputs(true)
+		r.refreshOutputs(true, nil)
 		if err := r.evaluate(b.Context(), values); err != nil {
 			b.Fatal(err)
 		}

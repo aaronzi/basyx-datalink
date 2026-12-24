@@ -929,3 +929,50 @@ func TestDeferredCommandWithUnusedIntermediate(t *testing.T) {
 		}
 	})
 }
+
+func TestFailedAttemptFreshness(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := plan.Plan{Sources: []plan.Source{{ID: "x", Freshness: plan.Freshness{MaxSilence: time.Minute, MaxSourceAge: 10 * time.Second}}},
+			Sinks: []plan.Sink{{ID: "x", Entry: "Meter"}}}
+		r := Start(t.Context(), p, &fakeSources{}, newSinks(), quiet)
+		defer r.Stop()
+		now := time.Now().UTC()
+		r.send(measurement("x", 21.5, "Good", now))
+		synctest.Wait()
+		first := r.Status().Outputs["x"].LastUsable
+		if first == nil || first.Freshness != "fresh" {
+			t.Fatal(first)
+		}
+		check := func(u update, reason, want string) {
+			t.Helper()
+			r.send(u)
+			synctest.Wait()
+			o := r.Status().Outputs["x"]
+			if o.Reason != reason || o.Freshness != want || o.Evidence.Freshness != want || o.LastUsable != first || !o.Evidence.ValidUntil.IsZero() {
+				t.Fatalf("%s: got %s, evidence %+v", reason, o.Freshness, o.Evidence)
+			}
+		}
+		check(update{source: "x", err: errors.New("offline")}, "sourceFailure", "unknown")
+		for _, at := range []time.Time{{}, now.Add(time.Nanosecond), now.Add(-10 * time.Second)} {
+			check(measurement("x", 22, "Bad", at), "rejectedQuality", "unknown")
+		}
+		check(measurement("x", 22, "Uncertain", now), "rejectedQuality", "fresh")
+	})
+}
+
+func TestMaximumInputSkew(t *testing.T) {
+	var r Runner
+	sink := plan.Sink{Policy: plan.OutputPolicy{MaxInputSkew: math.MaxInt64}}
+	newest := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldest := newest.Add(-sink.Policy.MaxInputSkew)
+	for _, want := range []string{"", "inputSkew"} {
+		samples := map[string]Value{
+			"a": {Metadata: measurement("a", 1, "Good", oldest).meta},
+			"b": {Metadata: measurement("b", 2, "Good", newest).meta},
+		}
+		if _, got := r.assess(samples, []string{"a", "b"}, sink); got != want {
+			t.Fatalf("oldest %v: got %q, want %q", oldest, got, want)
+		}
+		oldest = oldest.Add(-time.Nanosecond)
+	}
+}

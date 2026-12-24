@@ -231,7 +231,7 @@ pending value at up to 50 writes/s per replica.
 | Control access | [Network allowlist and credentials](docs/design.md#security) · [Device writes](docs/writing-to-assets.md) |
 | Compare latest and ordered delivery | [Measured performance and recovery](benchmarks/results/comparison.md) · [Run the reliability tests](benchmarks/reliability/README.md) |
 | Operate DataLink | [Admin API](internal/admin/openapi.yaml) · [Metrics and traces](docs/design.md#observability) · [Scaling](docs/design.md#scaling) |
-| Understand the runtime | [Design](docs/design.md) · [Polling and subscriptions](docs/design.md#polling-and-push) · [Source freshness](docs/design.md#source-freshness) · [Output quality](docs/design.md#output-observations) |
+| Understand the runtime | [Design](docs/design.md) · [Polling and subscriptions](docs/design.md#polling-and-push) · [Source freshness](docs/design.md#source-freshness) · [Output quality](docs/design.md#output-observations) · [DataQuality submodel](docs/data-quality.md) |
 
 > [!WARNING]
 > DataLink is at version 0.x. Releases may include breaking changes.
@@ -243,7 +243,7 @@ You need Go 1.26 or later. Docker is needed only for the integration tests.
 
 ```bash
 go test -race ./...
-go test -tags integration ./cmd/...   # needs Docker
+go test -timeout 15m -tags integration ./cmd/...   # needs Docker
 # needs a kind cluster and the image; see cmd/datalink/failover_integration_test.go
 DATALINK_IMAGE=datalink:test go test -tags integration,kubernetes -run TestFailover ./cmd/datalink/
 golangci-lint run

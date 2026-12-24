@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
+#
+# SPDX-License-Identifier: MIT
+
+aas:
+  submodelRepository: https://repository.invalid
+freshness:
+  "https://example.org/aimc#0":
+    Reading: {maxSilence: 5s}
+dataQuality:
+  submodel: https://example.org/quality
+  allowValueCopy: true
+  entries:
+    Meter:
+      mapping: "https://example.org/aimc#0"
+      sink: Reading
+      target: {submodel: https://example.org/data, path: Reading}

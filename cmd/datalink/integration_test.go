@@ -59,7 +59,7 @@ import (
 )
 
 // The integration tests run DataLink against BaSyx Go with its event feed,
-// in containers: go test -tags integration ./cmd/datalink/
+// in containers: go test -timeout 15m -tags integration ./cmd/datalink/
 
 const (
 	aimcID      = "urn:studio:test:sm:asset-interfaces:aimc"
@@ -100,7 +100,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	start("postgres:18", []string{"postgres"},
 		testcontainers.WithEnv(map[string]string{"POSTGRES_USER": "basyx", "POSTGRES_PASSWORD": "basyx", "POSTGRES_DB": "basyx"}),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute)))
-	start("eclipsebasyx/basyxconfigurationservice-go:1.1.6", nil,
+	start("eclipsebasyx/basyxconfigurationservice-go:latest", nil,
 		testcontainers.WithEnv(env),
 		testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(2*time.Minute)))
 	server := map[string]string{
@@ -131,9 +131,9 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	}
 	if provider != noProvider {
 		var endpoint, issuer, tokenPath string
-		var formula map[string]any
+		var formula, rules map[string]any
 		switch provider {
-		case keycloak, keycloakKey, keycloakCert:
+		case keycloak, keycloakKey, keycloakCert, keycloakFilters:
 			client := map[string]any{"clientAuthenticatorType": "client-secret", "secret": "datalink-secret"}
 			st.auth = "clientSecret: { env: DATALINK_SECRET }"
 			t.Setenv("DATALINK_SECRET", "datalink-secret")
@@ -179,10 +179,14 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			// in the network, which checks it and fetches the keys from it.
 			// The token endpoint answers on whatever address it is called,
 			// which is the audience of a client assertion.
+			realm := keycloakRealm(client)
+			if provider == keycloakFilters {
+				rules = qualityAccessRules(realm)
+			}
 			kc := start("keycloak/keycloak:26.8.1", []string{"keycloak"},
 				testcontainers.WithCmd(cmd...),
 				testcontainers.WithFiles(append(kcFiles, testcontainers.ContainerFile{
-					HostFilePath: write("realm.json", keycloakRealm(client)), ContainerFilePath: "/opt/keycloak/data/import/basyx.json", FileMode: 0o644,
+					HostFilePath: write("realm.json", realm), ContainerFilePath: "/opt/keycloak/data/import/basyx.json", FileMode: 0o644,
 				})...),
 				testcontainers.WithExposedPorts(ports...),
 				testcontainers.WithWaitStrategy(wait.ForHTTP("/realms/basyx").WithPort("8080/tcp").WithStartupTimeout(3*time.Minute)))
@@ -260,11 +264,14 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			st.auth = fmt.Sprintf("  tls: { ca: %s, certificate: %s, key: %s }\n  auth:\n    oidc: { tokenUrl: \"%s%s\", clientId: datalink }\n",
 				st.ca, st.clientCert, st.clientKey, st.secureIDP, tokenPath)
 		}
+		if rules == nil {
+			rules = accessRules(formula)
+		}
 		files = append(files,
 			testcontainers.ContainerFile{HostFilePath: write("trustlist.json", []map[string]any{
 				{"issuer": issuer, "audience": "basyx-api"},
 			}), ContainerFilePath: "/app/security/trustlist.json", FileMode: 0o644},
-			testcontainers.ContainerFile{HostFilePath: write("access-rules.json", accessRules(formula)),
+			testcontainers.ContainerFile{HostFilePath: write("access-rules.json", rules),
 				ContainerFilePath: "/app/security/access-rules.json", FileMode: 0o644})
 		server["ABAC_ENABLED"] = "true"
 		server["OIDC_TRUSTLISTPATH"] = "/app/security/trustlist.json"
@@ -489,7 +496,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	for _, name := range aasNetworks {
 		extra = append(extra, network.WithNetworkName(nil, name))
 	}
-	c := start("eclipsebasyx/aasenvironment-go:1.1.6", nil, append(extra,
+	c := start("eclipsebasyx/aasenvironment-go:latest", nil, append(extra,
 		testcontainers.WithCmd("/app/aasenvironmentservice"),
 		testcontainers.WithEnv(server),
 		testcontainers.WithFiles(append(files, testcontainers.ContainerFile{
@@ -522,9 +529,10 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 type idp string
 
 const (
-	noProvider  idp = ""
-	keycloak    idp = "Keycloak"
-	keycloakKey idp = "Keycloak with a client key"
+	noProvider      idp = ""
+	keycloak        idp = "Keycloak"
+	keycloakKey     idp = "Keycloak with a client key"
+	keycloakFilters idp = "Keycloak with filtered readers"
 	// keycloakCert authenticates DataLink by its client certificate, at
 	// Keycloak over HTTPS and at an mTLS proxy in front of BaSyx Go.
 	keycloakCert idp = "Keycloak with a client certificate"

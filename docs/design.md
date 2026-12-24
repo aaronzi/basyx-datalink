@@ -49,7 +49,7 @@ Goals:
   nothing about a mapping is configured anywhere else. DataLink's own
   configuration covers only where the AAS servers are, how to reach them,
   which networks it may connect to, where the device credentials come
-  from and operational limits on delivery and source freshness.
+  from and operational limits on delivery, source freshness and optional publication of output evidence.
 * One mapping fails alone. An unreachable endpoint, a Lua error or an
   invalid reference stops only the mapping it belongs to, and the admin API
   and the metrics show it.
@@ -882,8 +882,9 @@ outputPolicy:
 
 Each entry needs at least one enabled check. Both default to off. The
 same restart, fingerprint and positional ID rules apply as for source
-limits. Use positive durations for `maxInputSkew`. It allows equality and
-compares the newest and oldest native source times in UTC. A missing
+limits. Use positive durations for `maxInputSkew`. The newest native
+source time must be at or before the oldest UTC time plus the limit.
+Compare timestamps directly to avoid capping the spread. A missing
 time blocks this check even for one input. Clock agreement is the
 operator's responsibility. Skew alone sets no age limit.
 
@@ -1272,7 +1273,7 @@ The writer:
 * keeps at most one pending value per sink. When the AAS server is slower
   than the sources, older pending values are replaced by newer ones instead
   of queueing up,
-* limits writes across all AAS servers on this replica to `aas.writes.maxPerSecond`,
+* limits scalar writes across all AAS servers on this replica to `aas.writes.maxPerSecond`,
 * holds a sink back after a failed write, with backoff from one second to
   30 seconds that only a successful write resets, so newer values do not
   undo it,
@@ -1291,6 +1292,56 @@ takes the value of a whole submodel, and whether servers treat a partial
 value as a partial update is not settled. The writer therefore coalesces
 rather than batches, and we revisit this once BaSyx Go's behaviour for
 partial submodel values is checked.
+
+### Optional DataQuality submodel
+
+The [provisional template and reader contract](data-quality.md) describe
+a stored observation for one Property. AID 1.2, AIMC 2.0, Lua and scalar
+writes stay unchanged. Without `dataQuality` there are no extra requests.
+
+The operator reserves a separate submodel in the configured repository
+and pins each entry to a mapping, sink and scalar address. No mapping
+may read or write the companion. This includes sources of device commands.
+The operator must authorize copying the scalar and restrict access to
+the copy as tightly as to the original. The reference does not propagate
+permissions. A consumer must treat a filtered record as unknown even
+when it can still read a freshness flag. Model authors cannot choose a
+publication destination. The initial implementation uses a fixed
+repository because a descriptor could move between validation and publication.
+
+The runner captures each contributing input's limits and clocks with
+the decision. A failed or rejected attempt needs its own clocks to
+claim freshness. It cannot inherit the last sample's freshness. Check
+elapsed time through evaluation or, for an unevaluated attempt, publication.
+A watch on the last success cannot mark a newer rejected attempt stale.
+Each monitored input in an accepted observation needs its own receipt.
+A missing receipt alone cannot establish that an attempt is stale.
+The earliest applicable absolute deadline travels with
+the result through retries. The AAS writer records the converted result
+before duplicate suppression. Its locked delivery snapshot distinguishes
+that result from the last successful PATCH. An equal new observation
+can renew the evidence without changing the historical write. A pending
+or rejected value never becomes a published reading by itself.
+
+One independent worker samples the latest state of opted-in outputs.
+It checks ownership, validates the pre-provisioned reference and types,
+and replaces only the Snapshot collection using one deep PUT with
+`If-Match: *`. The operator owns the immutable Target reference and must
+deny creation or retargeting. The publisher owns the entire Snapshot
+subtree. Native Properties expose the copied value in its target type,
+clocks, limits and decision evidence. Ordered lists retain per-input
+history. A property count detects incomplete projections. Require a store
+that returns the complete old or new snapshot and removes omitted children.
+Readers check expiry locally. No reader can infer the identity of a
+separately read scalar from a snapshot, even after an equal renewal.
+
+The worker makes at most ten attempts per second per replica, outside
+the scalar budget. Each takes at most two GETs and one PUT. Backoff
+and periodic checks for replacement or deletion are per entry. Slow
+repositories and bursts can delay renewals or hide intermediate states.
+There is no event log. Cancelling a runner drops its work and a single
+worker serializes replacements. A server may still apply a request
+after a timeout. No cross-request transaction or fencing is assumed.
 
 ### Ordered delivery to AAS Properties
 
@@ -1516,8 +1567,8 @@ plan is `degraded`. The runner does not evaluate with a stale value: the
 source is left out until it recovers. A Lua error fails one evaluation;
 the next value tries again. None of this affects other plans.
 
-The status is served by the admin API and summarised in metrics. Whether it is
-also written to the AAS is an open question of #1.
+The admin API and metrics report mapping status. Only selected output
+evidence goes to the optional [DataQuality submodel](data-quality.md).
 
 ## Security
 
@@ -2363,7 +2414,7 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   of #1, such as values
   arriving within one polling interval and reconfiguration without restart.
   They have the build tag `integration` and run in their own CI job
-  (`go test -tags integration ./cmd/...`). The first one runs DataLink
+  (`go test -timeout 15m -tags integration ./cmd/...`). The first one runs DataLink
   against BaSyx Go with the feed: writes to sinks restart nothing, a changed
   mapping restarts only its plan, and a deleted AIMC stops its plans.
   Another runs it against BaSyx Go's registries, behind a proxy in the test

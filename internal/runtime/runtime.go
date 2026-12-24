@@ -128,13 +128,14 @@ type queuedUpdate struct {
 
 // Runner runs one plan.
 type Runner struct {
-	plan    plan.Plan
-	sources Sources
-	sinks   Sinks
-	log     *slog.Logger
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
+	publications []*publication
+	plan         plan.Plan
+	sources      Sources
+	sinks        Sinks
+	log          *slog.Logger
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
 
 	// Sources deliver into latest without blocking, so a slow plan does not
 	// hold up an MQTT connection that other plans share.
@@ -608,7 +609,7 @@ func (r *Runner) run(ctx context.Context) {
 			before = owedBefore
 		}
 		unchanged := writes && len(changed) == 0 && len(first) == 0 && !owed
-		r.refreshOutputs(!unchanged)
+		r.refreshOutputs(!unchanged, nil)
 		if writes && (len(changed) > 0 || owed) {
 			check = r.writeCheck(values, causes)
 			targets = r.commandTargets(causes, r.missingInput(values) || len(stale) > 0)
@@ -733,7 +734,7 @@ func (r *Runner) run(ctx context.Context) {
 				r.applyUpdate(u, values)
 			}
 			if len(invalid) > 0 {
-				r.refreshOutputs(false)
+				r.refreshOutputs(false, invalid)
 			}
 			r.queue[0] = queuedUpdate{}
 			if len(r.queue) == 1 {
@@ -961,7 +962,7 @@ func (r *Runner) prime(ctx context.Context, before baseline, stale map[string]er
 	for _, sink := range r.plan.Sinks {
 		id := sink.ID
 		inputs := r.status.Outputs[id].Inputs
-		_, reason := r.assess(before.samples, inputs, sink.Policy)
+		_, reason := r.assess(before.samples, inputs, sink)
 		if reason != "" || slices.ContainsFunc(inputs, func(src string) bool { return before.expired(src, now) }) ||
 			!r.status.Outputs[id].usesFirst(first) {
 			delete(writes, id)
@@ -1062,9 +1063,10 @@ func Evaluate(ctx context.Context, p *plan.Plan, values map[string]any) (map[str
 
 // Supervisor keeps one runner per valid plan.
 type Supervisor struct {
-	sources Sources
-	sinks   Sinks
-	log     *slog.Logger
+	publications []*publication
+	sources      Sources
+	sinks        Sinks
+	log          *slog.Logger
 	// Devices writes the plans that write to devices, and WroteTo is the
 	// AAS writer's loop check. Set them before Apply.
 	Devices Devices
@@ -1163,6 +1165,7 @@ func (s *Supervisor) Apply(ctx context.Context, plans []plan.Plan) {
 			s.runners[fp] = start(ctx, p, s.sources, s.sinks, s.Devices, s.wroteTo(p), s.log)
 		}
 	}
+	s.indexPublications()
 }
 
 // wroteTo is the loop check of a plan that writes to devices: a value
