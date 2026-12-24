@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -720,4 +721,28 @@ func TestReaderChecksSourceAgeBeforeExpiry(t *testing.T) {
 	s.Current = good
 	s.Current.EvaluatedAt, s.PublishedAt = good.ValidUntil, good.ValidUntil
 	check("evaluationError", "unknown")
+}
+
+func TestMaximumInputSkew(t *testing.T) {
+	subs := models(t, "instance.json")
+	entries, _ := dq.Entries(subs[companion], companion)
+	e := entries["Other"]
+	s, ok := e.Decode()
+	if !ok {
+		t.Fatal("missing example")
+	}
+	s.MaxInputSkew = math.MaxInt64
+	in := s.Current.Inputs[0]
+	in.SourceTime = s.PublishedAt
+	s.Current.Inputs = []dq.Input{in, in}
+	oldest := s.PublishedAt.Add(-s.MaxInputSkew)
+	for _, want := range []string{"usableSnapshot", "unknown"} {
+		s.Current.SourceTime, s.Current.Inputs[0].SourceTime = oldest, oldest
+		s.LastUsable, s.Written.Observation = &s.Current, s.Current
+		e.Snapshot = element(t, s)
+		if got := dq.Read(e, subs[other.Submodel], other, s.PublishedAt, 0); got.State != want {
+			t.Fatalf("oldest %v: got %s, want %s", oldest, got.State, want)
+		}
+		oldest = oldest.Add(-time.Nanosecond)
+	}
 }

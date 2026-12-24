@@ -882,8 +882,9 @@ outputPolicy:
 
 Each entry needs at least one enabled check. Both default to off. The
 same restart, fingerprint and positional ID rules apply as for source
-limits. Use positive durations for `maxInputSkew`. It allows equality and
-compares the newest and oldest native source times in UTC. A missing
+limits. Use positive durations for `maxInputSkew`. The newest native
+source time must be at or before the oldest UTC time plus the limit.
+Compare timestamps directly to avoid capping the spread. A missing
 time blocks this check even for one input. Clock agreement is the
 operator's responsibility. Skew alone sets no age limit.
 

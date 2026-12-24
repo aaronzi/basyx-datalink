@@ -959,3 +959,20 @@ func TestFailedAttemptFreshness(t *testing.T) {
 		check(measurement("x", 22, "Uncertain", now), "rejectedQuality", "fresh")
 	})
 }
+
+func TestMaximumInputSkew(t *testing.T) {
+	var r Runner
+	sink := plan.Sink{Policy: plan.OutputPolicy{MaxInputSkew: math.MaxInt64}}
+	newest := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldest := newest.Add(-sink.Policy.MaxInputSkew)
+	for _, want := range []string{"", "inputSkew"} {
+		samples := map[string]Value{
+			"a": {Metadata: measurement("a", 1, "Good", oldest).meta},
+			"b": {Metadata: measurement("b", 2, "Good", newest).meta},
+		}
+		if _, got := r.assess(samples, []string{"a", "b"}, sink); got != want {
+			t.Fatalf("oldest %v: got %q, want %q", oldest, got, want)
+		}
+		oldest = oldest.Add(-time.Nanosecond)
+	}
+}

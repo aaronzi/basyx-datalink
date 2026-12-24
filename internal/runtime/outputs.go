@@ -284,7 +284,7 @@ func (r *Runner) assess(samples map[string]Value, ids []string, sink plan.Sink) 
 		return o, "missingQuality"
 	case policy.MaxInputSkew > 0 && o.SourceTimestamp.IsZero():
 		return o, "missingTimestamp"
-	case policy.MaxInputSkew > 0 && newest.Sub(o.SourceTimestamp) > policy.MaxInputSkew:
+	case policy.MaxInputSkew > 0 && newest.After(o.SourceTimestamp.Add(policy.MaxInputSkew)):
 		return o, "inputSkew"
 	}
 	return o, ""

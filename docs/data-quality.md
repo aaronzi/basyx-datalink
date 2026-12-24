@@ -211,7 +211,9 @@ is absent. A missing receipt alone cannot establish expiry.
 Expiry of an earlier success does not make a newer attempt stale.
 Require `missingQuality` only for Unknown under RequireGood. With a
 positive skew limit, incomplete source times give `missingTimestamp`.
-Only a measured spread strictly above that limit gives `inputSkew`.
+Only a newest source time later than the oldest plus the limit gives
+`inputSkew`. Compare timestamps directly so that a very large spread
+cannot saturate at the maximum representable duration.
 Use calculation and waiting reasons only after these checks. A contradiction
 gives unknown even after the earlier reading's deadline.
 

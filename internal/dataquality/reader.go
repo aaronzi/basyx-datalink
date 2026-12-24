@@ -202,7 +202,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		return !accepted && s.Reason == "missingQuality"
 	case s.MaxInputSkew > 0 && oldest.IsZero():
 		return !accepted && s.Reason == "missingTimestamp"
-	case s.MaxInputSkew > 0 && newest.Sub(oldest) > s.MaxInputSkew:
+	case s.MaxInputSkew > 0 && newest.After(oldest.Add(s.MaxInputSkew)):
 		return !accepted && s.Reason == "inputSkew"
 	}
 	if accepted {
