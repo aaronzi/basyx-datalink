@@ -232,9 +232,11 @@ unknown on contradictions even if the record says stale.
 3. For use, require a complete, unblocked current decision equal to
    `LastUsable`, `SameValue`, an acknowledged write, no outstanding
    delivery or failure, and valid inputs, policy and computed deadline.
-   Each evaluation must precede its own expiry. The written evaluation
-   cannot be newer than the last usable evaluation. A write may finish
-   after its inputs expire, without extending their lifetime.
+   Each usable evaluation must precede its own expiry. The written
+   evaluation and delivery attempts cannot be newer than `LastUsable`.
+   When present, `Current.EvaluatedAt` must be at least as recent as
+   `LastUsable.EvaluatedAt`. A write may finish after a later evaluation
+   or after its inputs expire, without extending their lifetime.
    No deadline or incomplete coverage gives unknown. Treat the record
    as a statement by a trusted producer. A reader cannot verify omitted
    events, authenticity or actual sensor behavior from syntax alone.

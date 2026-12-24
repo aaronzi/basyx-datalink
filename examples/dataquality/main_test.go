@@ -373,6 +373,22 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	invalid.Current.Freshness, invalid.Reason = "stale", "stale"
 	checkHistory(invalid, o.ValidUntil, "unknown")
 
+	// A suppressed decision can have older inputs, but its evaluation
+	// cannot precede the success that it claims to follow.
+	failure := snap
+	failure.Reason = "evaluationError"
+	failure.Current.ReceivedAt = now.Add(-time.Second)
+	failure.Current.Inputs = []dq.Input{{Quality: "Unknown", ReceivedAt: failure.Current.ReceivedAt, MaxSilence: time.Minute}}
+	failure.Current.ValidUntil = dq.Deadline(failure.Current.Inputs)
+	failure.Current.EvaluatedAt = now.Add(-time.Nanosecond)
+	checkHistory(failure, o.ValidUntil, "unknown")
+	failure.Current.EvaluatedAt = now
+	checkHistory(failure, o.ValidUntil, "stale")
+	failure.Current.EvaluatedAt = time.Time{}
+	failure.Current.Freshness, failure.Reason = "stale", "stale"
+	failure.PublishedAt = o.ValidUntil
+	checkHistory(failure, o.ValidUntil, "stale")
+
 	// A stale flag alone proves nothing about the stored reading.
 	expiry := snap
 	expiry.Current.Freshness, expiry.Reason = "stale", "stale"

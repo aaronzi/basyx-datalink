@@ -71,7 +71,7 @@ func Read(e Entry, target types.ISubmodel, addr Address, now time.Time, uncertai
 // attempt may have incomplete inputs, but cannot change the accepted history.
 func (s Snapshot) validHistory() bool {
 	last := s.LastUsable
-	if last == nil {
+	if last == nil || !s.Current.EvaluatedAt.IsZero() && s.Current.EvaluatedAt.Before(last.EvaluatedAt) {
 		return false
 	}
 	if s.Reason == "" {
