@@ -70,7 +70,9 @@ func (o Observation) ExpiredByDecision(publishedAt time.Time) bool {
 // watch on a previous reading. A failed age check can precede silence.
 func (o Observation) SupportsStale(publishedAt time.Time) bool {
 	for _, in := range o.Inputs {
-		if in.MaxSourceAge > 0 && !in.FreshAtReceipt() {
+		// Source age can reject a missing or future timestamp immediately.
+		// Without a receipt only an absolute deadline can prove a known time expired.
+		if in.MaxSourceAge > 0 && (in.SourceTime.IsZero() || !in.ReceivedAt.IsZero() && in.SourceTime.After(in.ReceivedAt)) {
 			return true
 		}
 	}

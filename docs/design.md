@@ -1313,8 +1313,9 @@ the decision. A failed or rejected attempt needs its own clocks to
 claim freshness. It cannot inherit the last sample's freshness. Check
 elapsed time through evaluation or, for an unevaluated attempt, publication.
 A watch on the last success cannot mark a newer rejected attempt stale.
-Each monitored input needs its own receipt. A deadline from another
-input cannot replace it. The earliest applicable absolute deadline travels with
+Each monitored input in an accepted observation needs its own receipt.
+A missing receipt alone cannot establish that an attempt is stale.
+The earliest applicable absolute deadline travels with
 the result through retries. The AAS writer records the converted result
 before duplicate suppression. Its locked delivery snapshot distinguishes
 that result from the last successful PATCH. An equal new observation

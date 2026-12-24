@@ -18,7 +18,7 @@ import (
 // Generate valid two-input records from independently chosen remaining
 // lifetimes, then invalidate one invariant. Ordinary go test runs the seeds.
 func FuzzReading(f *testing.F) {
-	const mutations = 18
+	const mutations = 19
 	for i := range mutations {
 		for _, policy := range []byte{0, 3, 4, 8, 16, 24, 32} {
 			f.Add(byte(i), policy, byte(i*11), byte(255-i*11), byte(i*7))
@@ -138,6 +138,16 @@ func FuzzReading(f *testing.F) {
 			e.Snapshot = element(t, s)
 			check(until, 0, "stale", &s)
 			s.Current.EvaluatedAt = until
+		case 18:
+			// No receipt means no comparison with the source time.
+			// Expiry still has independent evidence at the deadline.
+			s.Reason, s.Current.Freshness = "stale", "stale"
+			s.Current.Inputs = slices.Clone(o.Inputs)
+			s.Current.Inputs[1].ReceivedAt, s.Current.ReceivedAt = time.Time{}, time.Time{}
+			s.PublishedAt = until
+			e.Snapshot = element(t, s)
+			check(until, 0, "stale", &s)
+			s.PublishedAt = until.Add(-1)
 		}
 		e.Snapshot = element(t, s)
 		switch mutation {
@@ -162,7 +172,7 @@ func FuzzReading(f *testing.F) {
 			idx := int(age) % len(children)
 			record.SetValue(slices.Delete(children, idx, idx+1))
 		}
-		check(at, 0, "unknown", nil)
 		check(at.Add(2*time.Second), 0, "unknown", nil)
+		check(at, 0, "unknown", nil)
 	})
 }

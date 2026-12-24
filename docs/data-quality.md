@@ -204,8 +204,10 @@ then stale input, then source failure or missing input (no new deadline).
 For `missingInput`, require `unknown` freshness and no aggregate receipt.
 A missing, future or already expired source time under an enabled age
 limit blocks calculation even if the silence deadline is still ahead.
-This can explain a stale input. Otherwise a stale claim requires a
-computed deadline reached by publication, even if `ValidUntil` is absent.
+Under an age limit, a missing source time or a source time later than
+a known receipt can explain a stale claim immediately. In all other
+cases a deadline must have passed by publication, even if `ValidUntil`
+is absent. A missing receipt alone cannot establish expiry.
 Expiry of an earlier success does not make a newer attempt stale.
 Require `missingQuality` only for Unknown under RequireGood. With a
 positive skew limit, incomplete source times give `missingTimestamp`.
@@ -442,7 +444,7 @@ go test -race -v ./internal/runtime -run 'OfflineAndRecovery|Interleavings|Compa
 go test -race -v ./docs -run '^TestMixedSample$'
 ```
 
-Ordinary tests run 126 seeds for `FuzzReading`. They vary input limits,
+Ordinary tests run 133 seeds for `FuzzReading`. They vary input limits,
 quality, delivery state and clock uncertainty. The reader must accept the
 intact record and discard contradictory or partial evidence, even after
 the previous reading expires. To explore more inputs for 30 seconds, run
