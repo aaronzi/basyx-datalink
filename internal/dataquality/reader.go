@@ -172,7 +172,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 	if !received.Equal(o.ReceivedAt) || !oldest.Equal(o.SourceTime) || quality != o.Quality {
 		return false
 	}
-	if o.Freshness == "fresh" && freshness != "fresh" {
+	if o.Freshness == "fresh" && (freshness != "fresh" || o.ExpiredByDecision(s.PublishedAt)) {
 		return false
 	}
 	// Rejection and acquisition failure can precede a complete input set.

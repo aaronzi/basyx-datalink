@@ -1310,7 +1310,8 @@ repository because a descriptor could move between validation and publication.
 
 The runner captures each contributing input's limits and clocks with
 the decision. A failed or rejected attempt needs its own clocks to
-claim freshness. It cannot inherit the last sample's freshness.
+claim freshness. It cannot inherit the last sample's freshness. Check
+elapsed time through evaluation or, for an unevaluated attempt, publication.
 The earliest applicable absolute deadline travels with
 the result through retries. The AAS writer records the converted result
 before duplicate suppression. Its locked delivery snapshot distinguishes

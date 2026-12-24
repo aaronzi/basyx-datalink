@@ -55,6 +55,17 @@ type Observation struct {
 	Inputs      []Input   `json:"inputs,omitempty"`
 }
 
+// ExpiredByDecision checks the attempt even when a rejection omits
+// ValidUntil. An unevaluated attempt must still be fresh at publication.
+func (o Observation) ExpiredByDecision(publishedAt time.Time) bool {
+	at := o.EvaluatedAt
+	if at.IsZero() {
+		at = publishedAt
+	}
+	deadline := Deadline(o.Inputs)
+	return !deadline.IsZero() && !at.Before(deadline)
+}
+
 // Success records a scalar acknowledged by the repository.
 type Success struct {
 	Observation

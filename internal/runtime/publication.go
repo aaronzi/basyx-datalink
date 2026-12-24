@@ -66,6 +66,7 @@ func (p *publication) snapshot() dq.Snapshot {
 	d := r.sinks.Delivery(&r.plan, s.ID)
 	r.mu.Unlock()
 	snap := dq.Snapshot{
+		PublishedAt: time.Now().UTC(),
 		Target:      dq.Address{Submodel: s.Submodel, Path: s.Path},
 		ValueType:   stringification.MustDataTypeDefXSDToString(s.ValueType),
 		RequireGood: s.Policy.RequireGood, MaxInputSkew: s.Policy.MaxInputSkew,
@@ -73,6 +74,11 @@ func (p *publication) snapshot() dq.Snapshot {
 		Pending: evidence(d.Pending), Active: evidence(d.Active), Failed: evidence(d.Failed),
 	}
 	if o := evidence(&out.Observation); o != nil {
+		// A failed attempt can wait in the queue while the watch still
+		// tracks the previous successful sample.
+		if o.Freshness == "fresh" && o.ValidUntil.IsZero() && o.ExpiredByDecision(snap.PublishedAt) {
+			o.Freshness = "unknown"
+		}
 		snap.Current = *o
 	} else {
 		snap.Current = dq.Observation{Quality: "Unknown", Freshness: "unknown"}
@@ -244,7 +250,6 @@ func (p *publication) publish(ctx context.Context, repo publicationRepository, i
 			return "available", false
 		}
 	}
-	snap.PublishedAt = time.Now().UTC()
 	value, ok := snap.Element()
 	if !ok || !e.FitsReplacement(sm, value) {
 		return "invalid", false

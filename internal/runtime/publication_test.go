@@ -784,3 +784,34 @@ func TestPublicationNormalizesNumericReadback(t *testing.T) {
 		}
 	})
 }
+
+func TestQueuedRejectionExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := fixture(t)
+		s, r := runQuality(t, q, 0)
+		defer s.StopAll()
+		r.send(measurement("Reading", 21.5, "Good", time.Now().UTC()))
+		advance(150 * time.Millisecond)
+		first := q.read(t, time.Now(), "usableSnapshot").Snapshot
+		// The previous sample's watch is still live. The failed attempt has
+		// spent nearly its entire silence budget in the queue.
+		at := time.Now().UTC().Add(-5*time.Second + time.Nanosecond)
+		bad := measurement("Reading", 22, "Bad", at)
+		bad.meta.ReceivedAt = at
+		r.send(bad)
+		synctest.Wait()
+		pub := r.publications[0]
+		if got := pub.snapshot().Current.Freshness; got != "fresh" {
+			t.Fatal(got)
+		}
+		advance(time.Nanosecond)
+		if got := pub.snapshot().Current.Freshness; got != "unknown" {
+			t.Fatal(got)
+		}
+		advance(150 * time.Millisecond)
+		result := q.read(t, first.Written.ValidUntil, "stale")
+		if result.Snapshot.Current.Freshness != "unknown" || result.Snapshot.Reason != "rejectedQuality" || result.Snapshot.Written.ValidUntil != first.Written.ValidUntil {
+			t.Fatal(result)
+		}
+	})
+}

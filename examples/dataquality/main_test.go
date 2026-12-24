@@ -672,6 +672,27 @@ func TestReaderChecksSourceAgeBeforeExpiry(t *testing.T) {
 		s.Current.Freshness = "fresh"
 		check("rejectedQuality", "unknown")
 	}
+	// A rejected sample can arrive on time and expire in the queue.
+	// The attempted observation omits ValidUntil even with a known limit.
+	for _, reason := range []string{"sourceFailure", "rejectedQuality"} {
+		s.Current = good
+		s.Current.Inputs = slices.Clone(good.Inputs)
+		s.Current.Inputs[1].SourceTime = now.Add(-9 * time.Second)
+		s.Current.SourceTime = s.Current.Inputs[1].SourceTime
+		if reason == "rejectedQuality" {
+			s.Current.Inputs[1].Quality, s.Current.Quality = "Bad", "Bad"
+		}
+		s.Current.ValidUntil = time.Time{}
+		s.PublishedAt = now.Add(time.Second)
+		s.Current.EvaluatedAt = s.PublishedAt.Add(-time.Nanosecond)
+		check(reason, "stale")
+		s.Current.EvaluatedAt = s.PublishedAt
+		check(reason, "unknown")
+		s.Current.EvaluatedAt = time.Time{}
+		check(reason, "unknown")
+		s.Current.Freshness = "unknown"
+		check(reason, "stale")
+	}
 	s.Current = good
 	check("waiting", "stale")
 	s.Current.ValidUntil = time.Time{}

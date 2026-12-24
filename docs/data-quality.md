@@ -191,8 +191,11 @@ of expiry. The reason vocabulary is `waiting` (no completed decision yet),
 
 Check every `fresh` claim against the attempt's own inputs, including
 failed reads and quality rejections. Each input must have a receipt, an
-enabled limit and a passing source-age check when required. An attempt
-without this evidence cannot inherit freshness from the last success.
+enabled limit and a passing source-age check when required. Recompute
+the deadline from the inputs even if a failed attempt omits `ValidUntil`.
+A fresh claim requires `EvaluatedAt` strictly before that deadline. For
+an unevaluated attempt use `PublishedAt`. Neither clock renews the last
+successful reading.
 
 Check suppression reasons in order. Bad or Uncertain takes precedence,
 then stale input, then source failure or missing input (no new deadline).
