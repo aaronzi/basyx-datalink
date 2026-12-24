@@ -37,7 +37,7 @@ const companion = "https://example.org/quality"
 var meter = dq.Address{Submodel: "https://example.org/data", Path: "Reading"}
 var other = dq.Address{Submodel: "https://example.org/meter/β?slot=1#lab", Path: "Channels[0].Reading"}
 
-func models(t *testing.T, paths ...string) map[string]types.ISubmodel {
+func models(t testing.TB, paths ...string) map[string]types.ISubmodel {
 	t.Helper()
 	subs := map[string]types.ISubmodel{}
 	for _, path := range paths {

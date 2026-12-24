@@ -120,7 +120,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		quality, freshness = "Unknown", "unknown"
 	}
 	var received, oldest, newest time.Time
-	var missingSource, missingReceipt, ageFailed bool
+	var missingSource, missingReceipt, invalidClock bool
 	for _, in := range o.Inputs {
 		if in.SourceTime.Location() != time.UTC || in.ReceivedAt.Location() != time.UTC || in.ServerTime.Location() != time.UTC {
 			return false
@@ -130,7 +130,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		}
 		if !in.FreshAtReceipt() {
 			freshness = "unknown"
-			ageFailed = ageFailed || in.MaxSourceAge > 0
+			invalidClock = invalidClock || in.MaxSourceAge > 0 || in.MaxSilence > 0
 		}
 		switch in.Quality {
 		case "Good":
@@ -193,7 +193,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 	}
 	// Waiting and calculation outcomes require the same input clocks as a
 	// successful evaluation, even when the previous reading has expired.
-	if ageFailed || o.Freshness != freshness || !o.ValidUntil.Equal(deadline) ||
+	if invalidClock || o.Freshness != freshness || !o.ValidUntil.Equal(deadline) ||
 		!deadline.IsZero() && !o.EvaluatedAt.Before(deadline) {
 		return false
 	}

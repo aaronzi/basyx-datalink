@@ -172,7 +172,9 @@ and `ServerTime` (the upstream server's own timestamp), and optional
 limits `MaxSilenceNs` and `MaxSourceAgeNs`. The record carries no input
 values or device addresses.
 
-Compute each silence deadline from that input's original receipt and
+Require a receipt for each monitored input in an accepted observation,
+even when another input supplies an earlier deadline. Compute each
+silence deadline from that input's original receipt and
 each age deadline from its own source time. Take the minimum across all
 enabled limits. Adding the smallest limit to the oldest time can give
 the wrong answer. Never rebase on a retry, an evaluation, a successful
@@ -440,6 +442,24 @@ go test -race -v ./internal/runtime -run 'OfflineAndRecovery|Interleavings|Compa
 go test -race -v ./docs -run '^TestMixedSample$'
 ```
 
+Ordinary tests run 126 seeds for `FuzzReading`. They vary input limits,
+quality, delivery state and clock uncertainty. The reader must accept the
+intact record and discard contradictory or partial evidence, even after
+the previous reading expires. To explore more inputs for 30 seconds, run
+
+```sh
+go test ./examples/dataquality -run '^$' -fuzz '^FuzzReading$' -fuzztime=30s -parallel 4
+```
+
+`TestPublicationModel` compares the runner and writer with an independent
+delivery model under a virtual clock. It exercises 1,200 schedules and
+210 restarts. In each subtest name, `sS` marks scalar commit and reply,
+`cpP` marks companion capture, commit and reply, and `a` or `b` adds a
+new reading after A → B. The cases include dropped writes, lost replies
+and retries. The reader pairs every observed scalar value with every
+stored record just before and at expiry. These bounded schedules assume
+each repository write becomes visible as a whole.
+
 To repeat the Part 1 schema check with Python and jsonschema installed, run
 
 ```sh
@@ -482,7 +502,7 @@ snapshot to 12:00:09Z. It never changes `WrittenAt`.
 | --- | --- |
 | 1. Reuse, semantics and validation | Catalogue review above, `TestNativeTemplate`, `TestTemplateAndInstance`, SDK verification and schema checks |
 | 2. Exact targets and attempt evidence | `TestExactTarget`, `TestOutputDelivery`, `TestStudioPublication` with different source-age and silence clocks |
-| 3. Correlation and offline expiry | `TestInterleavings`, `TestReaderRejectsPartialEvidence`, `TestOfflineAndRecovery` and the [mixed-sample control](freshness-camel.md#control-for-mixed-samples) |
+| 3. Correlation and offline expiry | `TestPublicationModel`, `FuzzReading`, `TestInterleavings`, `TestReaderRejectsPartialEvidence`, `TestOfflineAndRecovery` and the [mixed-sample control](freshness-camel.md#control-for-mixed-samples) |
 | 4. Bounded transitions and isolation | `TestPublicationBudget`, `TestPublicationBacklog`, `TestPublicationCannotTriggerDevice` and compiler reservations |
 | 5. Opt-in, failures and lifecycle | `TestDataQualityAccessFilters`, `TestConfiguration`, `TestCompanionIsolation`, `TestPublicationRetirement` and unchanged `TestMixedSample` |
 | 6. Consumer and mapping compatibility | `TestReader`, `TestTemplateAndInstance`, `TestStudioOutputs` and `TestStudioPublication` |
