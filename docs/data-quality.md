@@ -285,6 +285,39 @@ of value, quality, list length and timestamp. These observations cover
 two runs with one database each and no access filters.
 They give no general guarantee for other stores or deployments.
 
+### Access filters
+
+The target and the copy have separate access rules. In the example, protect
+both `Reading` in the operational submodel and
+`Meter.Snapshot.Record.Written.Value` in the companion. A ModelReference
+does not transfer permissions. Prefer denying the whole companion to
+readers outside its access domain. If readers need some metadata, check
+the raw responses for each role, including direct element reads, lists
+and `$value`. Check history, exports, events and downstream caches separately.
+
+A reader can still see `Freshness = fresh` after a filter removes a
+deadline or a failed attempt. Studio and other consumers must validate
+the complete entry and target before displaying a verdict. Return
+`unknown` without a snapshot on a denied read, a masked value, a missing
+required field or a count mismatch. Never recompute `PropertyCount` on
+the filtered view. A filter on an optional field that the publisher
+already omitted leaves the record intact.
+
+On a disposable [BaSyx Go 1.1.8][release] Submodel Repository with strict
+verification, PostgreSQL 18.3 and access filters, the publisher replaced
+the collection in one conditional PUT (204). With only the original
+hidden, the raw companion still contained the reading even though the
+example consumer returned `unknown`. Hiding both Properties or masking
+both values withheld the reading in all 11 tested GET views.
+
+The run covered 19 identities across five cases (95 checks). During 40
+alternating replacements, 788 concurrent reads matched one of the two
+expected responses for their identity. With writes stopped, the complete
+reader went from `usableSnapshot` to `stale`. Eight restricted or partial
+views stayed `unknown`. These results cover synthetic AAS reads on one
+repository. They do not establish the permissions of another deployment
+or cover history, exports or events.
+
 ## DataLink deployment
 
 Use the [YAML example][yaml] with a fixed Submodel Repository. Omit
@@ -408,7 +441,18 @@ PY
 `TestReader` runs a complete HTTP example against a disposable repository.
 The hosted integration job runs `TestDataQualityReplacement` against
 BaSyx Go `latest`. It replaces the example through the SDK and reads back both
-the two-input and one-input forms. For a provisioned test service use
+the two-input and one-input forms. `TestDataQualityAccessFilters` uses the
+same floating images with Keycloak, synthetic client identities and the
+BaSyx Go access rules. It checks raw visibility, the consumer at publication
+and expiry, and concurrent reads during replacement. The image versions
+and read counts can differ from the 1.1.8 run above. To run both tests
+on a disposable Docker host use
+
+```sh
+go test -count=1 -tags integration -run '^TestDataQuality(Replacement|AccessFilters)$' -v ./cmd/datalink
+```
+
+For a provisioned test service use
 
 ```sh
 go run ./examples/dataquality -repository "$REPOSITORY" -entry Meter -target https://example.org/data -path Reading -uncertainty 10ms
@@ -425,7 +469,7 @@ snapshot to 12:00:09Z. It never changes `WrittenAt`.
 | 2. Exact targets and attempt evidence | `TestExactTarget`, `TestOutputDelivery`, `TestStudioPublication` with different source-age and silence clocks |
 | 3. Correlation and offline expiry | `TestInterleavings`, `TestReaderRejectsPartialEvidence`, `TestOfflineAndRecovery` and the [mixed-sample control](freshness-camel.md#control-for-mixed-samples) |
 | 4. Bounded transitions and isolation | `TestPublicationBudget`, `TestPublicationBacklog`, `TestPublicationCannotTriggerDevice` and compiler reservations |
-| 5. Opt-in, failures and lifecycle | `TestConfiguration`, `TestCompanionIsolation`, `TestPublicationRetirement` and unchanged `TestMixedSample` |
+| 5. Opt-in, failures and lifecycle | `TestDataQualityAccessFilters`, `TestConfiguration`, `TestCompanionIsolation`, `TestPublicationRetirement` and unchanged `TestMixedSample` |
 | 6. Consumer and mapping compatibility | `TestReader`, `TestTemplateAndInstance`, `TestStudioOutputs` and `TestStudioPublication` |
 
 At a five-second silence limit, 100 equal observations in ten simulated

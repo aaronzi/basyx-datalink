@@ -131,9 +131,9 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	}
 	if provider != noProvider {
 		var endpoint, issuer, tokenPath string
-		var formula map[string]any
+		var formula, rules map[string]any
 		switch provider {
-		case keycloak, keycloakKey, keycloakCert:
+		case keycloak, keycloakKey, keycloakCert, keycloakFilters:
 			client := map[string]any{"clientAuthenticatorType": "client-secret", "secret": "datalink-secret"}
 			st.auth = "clientSecret: { env: DATALINK_SECRET }"
 			t.Setenv("DATALINK_SECRET", "datalink-secret")
@@ -179,10 +179,14 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			// in the network, which checks it and fetches the keys from it.
 			// The token endpoint answers on whatever address it is called,
 			// which is the audience of a client assertion.
+			realm := keycloakRealm(client)
+			if provider == keycloakFilters {
+				rules = qualityAccessRules(realm)
+			}
 			kc := start("keycloak/keycloak:26.8.1", []string{"keycloak"},
 				testcontainers.WithCmd(cmd...),
 				testcontainers.WithFiles(append(kcFiles, testcontainers.ContainerFile{
-					HostFilePath: write("realm.json", keycloakRealm(client)), ContainerFilePath: "/opt/keycloak/data/import/basyx.json", FileMode: 0o644,
+					HostFilePath: write("realm.json", realm), ContainerFilePath: "/opt/keycloak/data/import/basyx.json", FileMode: 0o644,
 				})...),
 				testcontainers.WithExposedPorts(ports...),
 				testcontainers.WithWaitStrategy(wait.ForHTTP("/realms/basyx").WithPort("8080/tcp").WithStartupTimeout(3*time.Minute)))
@@ -260,11 +264,14 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 			st.auth = fmt.Sprintf("  tls: { ca: %s, certificate: %s, key: %s }\n  auth:\n    oidc: { tokenUrl: \"%s%s\", clientId: datalink }\n",
 				st.ca, st.clientCert, st.clientKey, st.secureIDP, tokenPath)
 		}
+		if rules == nil {
+			rules = accessRules(formula)
+		}
 		files = append(files,
 			testcontainers.ContainerFile{HostFilePath: write("trustlist.json", []map[string]any{
 				{"issuer": issuer, "audience": "basyx-api"},
 			}), ContainerFilePath: "/app/security/trustlist.json", FileMode: 0o644},
-			testcontainers.ContainerFile{HostFilePath: write("access-rules.json", accessRules(formula)),
+			testcontainers.ContainerFile{HostFilePath: write("access-rules.json", rules),
 				ContainerFilePath: "/app/security/access-rules.json", FileMode: 0o644})
 		server["ABAC_ENABLED"] = "true"
 		server["OIDC_TRUSTLISTPATH"] = "/app/security/trustlist.json"
@@ -522,9 +529,10 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 type idp string
 
 const (
-	noProvider  idp = ""
-	keycloak    idp = "Keycloak"
-	keycloakKey idp = "Keycloak with a client key"
+	noProvider      idp = ""
+	keycloak        idp = "Keycloak"
+	keycloakKey     idp = "Keycloak with a client key"
+	keycloakFilters idp = "Keycloak with filtered readers"
 	// keycloakCert authenticates DataLink by its client certificate, at
 	// Keycloak over HTTPS and at an mTLS proxy in front of BaSyx Go.
 	keycloakCert idp = "Keycloak with a client certificate"

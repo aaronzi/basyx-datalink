@@ -1302,7 +1302,9 @@ The operator reserves a separate submodel in the configured repository
 and pins each entry to a mapping, sink and scalar address. No mapping
 may read or write the companion. This includes sources of device commands.
 The operator must authorize copying the scalar and restrict access to
-the copy as tightly as to the original. Model authors cannot choose a
+the copy as tightly as to the original. The reference does not propagate
+permissions. A consumer must treat a filtered record as unknown even
+when it can still read a freshness flag. Model authors cannot choose a
 publication destination. The initial implementation uses a fixed
 repository because a descriptor could move between validation and publication.
 
