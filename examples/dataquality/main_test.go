@@ -394,7 +394,11 @@ func TestReaderRejectsPartialEvidence(t *testing.T) {
 	expiry.Current.Freshness, expiry.Reason = "stale", "stale"
 	checkHistory(expiry, now, "unknown")
 	checkHistory(expiry, o.ValidUntil, "unknown") // impossible at publication
+	expiry.Current.ValidUntil = time.Time{}
+	checkHistory(expiry, o.ValidUntil, "unknown")
 	expiry.PublishedAt = o.ValidUntil
+	checkHistory(expiry, o.ValidUntil, "stale")
+	expiry.Current.ValidUntil = o.ValidUntil
 	checkHistory(expiry, o.ValidUntil, "stale")
 	unbounded := dq.Observation{Quality: "Unknown", Freshness: "unknown", ReceivedAt: now, EvaluatedAt: now, Inputs: []dq.Input{{Quality: "Unknown", ReceivedAt: now}}}
 	expiry.Current, expiry.LastUsable = unbounded, &unbounded

@@ -177,8 +177,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 	}
 	// Rejection and acquisition failure can precede a complete input set.
 	if !accepted {
-		// Missing or future source time can block an input before silence expires.
-		if !ageFailed && o.Freshness == "stale" && o.ValidUntil.After(s.PublishedAt) {
+		if o.Freshness == "stale" && !o.SupportsStale(s.PublishedAt) {
 			return false
 		}
 		switch {

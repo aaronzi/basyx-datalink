@@ -66,6 +66,18 @@ func (o Observation) ExpiredByDecision(publishedAt time.Time) bool {
 	return !deadline.IsZero() && !at.Before(deadline)
 }
 
+// SupportsStale checks the attempt's own inputs, independently of any
+// watch on a previous reading. A failed age check can precede silence.
+func (o Observation) SupportsStale(publishedAt time.Time) bool {
+	for _, in := range o.Inputs {
+		if in.MaxSourceAge > 0 && !in.FreshAtReceipt() {
+			return true
+		}
+	}
+	deadline := Deadline(o.Inputs)
+	return !deadline.IsZero() && !publishedAt.Before(deadline)
+}
+
 // Success records a scalar acknowledged by the repository.
 type Success struct {
 	Observation

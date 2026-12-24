@@ -202,8 +202,9 @@ then stale input, then source failure or missing input (no new deadline).
 For `missingInput`, require `unknown` freshness and no aggregate receipt.
 A missing, future or already expired source time under an enabled age
 limit blocks calculation even if the silence deadline is still ahead.
-This can explain a stale input. It cannot explain a waiting decision or
-prove that an earlier success expired.
+This can explain a stale input. Otherwise a stale claim requires a
+computed deadline reached by publication, even if `ValidUntil` is absent.
+Expiry of an earlier success does not make a newer attempt stale.
 Require `missingQuality` only for Unknown under RequireGood. With a
 positive skew limit, incomplete source times give `missingTimestamp`.
 Only a measured spread strictly above that limit gives `inputSkew`.

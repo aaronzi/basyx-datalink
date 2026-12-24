@@ -63,6 +63,10 @@ func (p *publication) snapshot() dq.Snapshot {
 	r.mu.Lock()
 	r.expire(time.Now())
 	out := r.status.Outputs[s.ID]
+	failed := out.Reason == "stale" && slices.ContainsFunc(out.Inputs, func(id string) bool {
+		_, ok := r.status.SourceFailures[id]
+		return ok
+	})
 	d := r.sinks.Delivery(&r.plan, s.ID)
 	r.mu.Unlock()
 	snap := dq.Snapshot{
@@ -78,6 +82,15 @@ func (p *publication) snapshot() dq.Snapshot {
 		// tracks the previous successful sample.
 		if o.Freshness == "fresh" && o.ValidUntil.IsZero() && o.ExpiredByDecision(snap.PublishedAt) {
 			o.Freshness = "unknown"
+		}
+		if o.Freshness == "stale" && !o.SupportsStale(snap.PublishedAt) {
+			o.Freshness = "unknown"
+			if snap.Reason == "stale" {
+				snap.Reason = "missingInput"
+				if failed {
+					snap.Reason = "sourceFailure"
+				}
+			}
 		}
 		snap.Current = *o
 	} else {

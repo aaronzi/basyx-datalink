@@ -815,3 +815,33 @@ func TestQueuedRejectionExpiry(t *testing.T) {
 		}
 	})
 }
+
+func TestRejectedSampleOutlivesReading(t *testing.T) {
+	for _, reason := range []string{"rejectedQuality", "sourceFailure", "missingInput"} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q := fixture(t)
+				s, r := runQuality(t, q, 0)
+				defer s.StopAll()
+				r.send(measurement("Reading", 21.5, "Good", time.Now().UTC()))
+				advance(time.Second)
+				first := q.read(t, time.Now(), "usableSnapshot").Snapshot
+				u := update{source: "Reading"}
+				switch reason {
+				case "rejectedQuality":
+					u = measurement("Reading", 22, "Bad", time.Now().UTC())
+				case "sourceFailure":
+					u.err = errors.New("offline")
+					u.meta.ReceivedAt = time.Now()
+				}
+				r.send(u)
+				advance(4200 * time.Millisecond)
+				// The watch expired for 21.5. The attempt is a second newer.
+				got := q.read(t, time.Now(), "stale").Snapshot
+				if got.Current.Freshness != "unknown" || got.Reason != reason || got.Written.ValidUntil != first.Written.ValidUntil {
+					t.Fatalf("watch relabeled the attempt: %+v", got)
+				}
+			})
+		})
+	}
+}
