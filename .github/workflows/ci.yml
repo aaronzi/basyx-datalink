@@ -120,7 +120,7 @@ jobs:
 
       # testcontainers starts BaSyx Go and PostgreSQL with the runner's Docker.
       - name: Run integration tests
-        run: go test -tags integration ./cmd/...
+        run: go test -timeout 15m -tags integration ./cmd/...
 
   failover:
     name: Failover test

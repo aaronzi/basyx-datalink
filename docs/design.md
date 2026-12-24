@@ -2407,7 +2407,7 @@ adding a library, and dials through the allowlist like HTTP and MQTT.
   of #1, such as values
   arriving within one polling interval and reconfiguration without restart.
   They have the build tag `integration` and run in their own CI job
-  (`go test -tags integration ./cmd/...`). The first one runs DataLink
+  (`go test -timeout 15m -tags integration ./cmd/...`). The first one runs DataLink
   against BaSyx Go with the feed: writes to sinks restart nothing, a changed
   mapping restarts only its plan, and a deleted AIMC stops its plans.
   Another runs it against BaSyx Go's registries, behind a proxy in the test

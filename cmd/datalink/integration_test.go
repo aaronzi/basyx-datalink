@@ -59,7 +59,7 @@ import (
 )
 
 // The integration tests run DataLink against BaSyx Go with its event feed,
-// in containers: go test -tags integration ./cmd/datalink/
+// in containers: go test -timeout 15m -tags integration ./cmd/datalink/
 
 const (
 	aimcID      = "urn:studio:test:sm:asset-interfaces:aimc"
