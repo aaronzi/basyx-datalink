@@ -100,7 +100,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	start("postgres:18", []string{"postgres"},
 		testcontainers.WithEnv(map[string]string{"POSTGRES_USER": "basyx", "POSTGRES_PASSWORD": "basyx", "POSTGRES_DB": "basyx"}),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute)))
-	start("eclipsebasyx/basyxconfigurationservice-go:1.1.6", nil,
+	start("eclipsebasyx/basyxconfigurationservice-go:latest", nil,
 		testcontainers.WithEnv(env),
 		testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(2*time.Minute)))
 	server := map[string]string{
@@ -489,7 +489,7 @@ func basyx(t *testing.T, registries bool, broker string, provider idp) stack {
 	for _, name := range aasNetworks {
 		extra = append(extra, network.WithNetworkName(nil, name))
 	}
-	c := start("eclipsebasyx/aasenvironment-go:1.1.6", nil, append(extra,
+	c := start("eclipsebasyx/aasenvironment-go:latest", nil, append(extra,
 		testcontainers.WithCmd("/app/aasenvironmentservice"),
 		testcontainers.WithEnv(server),
 		testcontainers.WithFiles(append(files, testcontainers.ContainerFile{

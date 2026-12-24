@@ -51,8 +51,9 @@ attributes. The [draft](freshness.md) checks the template packages against
 [Part 1 v3.2.0][part1] (21 July 2026) and [Part 2 v3.2.1][part2]
 (2 December 2026). The operations used below also appear in [API v3.2.0][api0]
 (21 July 2026). [DataLink](../go.mod) uses aas-core3.2-golang v1.0.0-rc.1
-and aas-client3.2-golang v1.0.0-rc.2. [BaSyx Go 1.1.6][go], the target of
-the repository integration suite, advertises 3.2. No new 3.1 server
+and aas-client3.2-golang v1.0.0-rc.2. The integration and failover
+suites use floating `latest` tags for both BaSyx Go images. The loopback
+checks below used [1.1.6][go] and [1.1.8][release] with the 3.2 API. No new 3.1 server
 compatibility claim follows from the older examples.
 
 [Part 1 Submodel][core] distinguishes Template and Instance. A schema
@@ -260,19 +261,20 @@ torn record, substituted field or unauthorized writer. The API defines
 no cross-submodel commit or shared revision token. Validate the store
 before deployment, including authorization and any read replicas.
 
-[BaSyx Go 1.1.6][go] handles [PUT in a transaction][tx] and
+[BaSyx Go 1.1.8][release] handles [PUT in a transaction][tx] and
 [reconciles child elements][reconcile]. Its [value-only PATCH decoder][patcher]
 updates supplied fields, so omission can retain an earlier timestamp.
 The [history profile][history] is optional. Neither history nor a response
 code establishes the identity of a separately read scalar.
 
-On a disposable loopback Submodel Repository 1.1.6 with strict verification
-and PostgreSQL 18.3, a synthetic replacement removed a timestamp and
+On disposable loopback Submodel Repositories 1.1.6 and 1.1.8 with strict
+verification and PostgreSQL 18.3, a synthetic replacement removed a timestamp and
 shortened a list. A malformed update returned 400 and preserved the
 previous value. A conditional PUT at an absent path returned 412. During
-40 alternating replacements, 151 overlapping GETs observed only complete
-old or new combinations of value, quality, list length and timestamp.
-These observations cover that run with one database and no access filters.
+40 alternating replacements on each version, 151 overlapping GETs on
+1.1.6 and 148 on 1.1.8 observed only complete old or new combinations
+of value, quality, list length and timestamp. These observations cover
+two runs with one database each and no access filters.
 They give no general guarantee for other stores or deployments.
 
 ## DataLink deployment
@@ -397,7 +399,7 @@ PY
 
 `TestReader` runs a complete HTTP example against a disposable repository.
 The hosted integration job runs `TestDataQualityReplacement` against
-BaSyx Go. It replaces the example through the SDK and reads back both
+BaSyx Go `latest`. It replaces the example through the SDK and reads back both
 the two-input and one-input forms. For a provisioned test service use
 
 ```sh
@@ -450,10 +452,11 @@ temperature continued. These tests establish client behavior only.
 [rfc]: https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1
 [elements]: https://industrialdigitaltwin.io/aas-specifications/IDTA-01001/v3.2/spec-metamodel/submodel-elements.html
 [put]: https://github.com/admin-shell-io/aas-specs-api/blob/v3.2.1/SubmodelRepositoryServiceSpecification/V3.2_SSP-001.yaml#L907-L943
+[release]: https://github.com/eclipse-basyx/basyx-go-components/releases/tag/v1.1.8
 [go]: https://github.com/eclipse-basyx/basyx-go-components/tree/v1.1.6
-[reconcile]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/submodelrepository/persistence/submodel_element_reconciliation.go#L43-L107
-[patcher]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/common/model/model_value_only_decoder.go#L147-L206
-[tx]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/internal/submodelrepository/persistence/submodel_element_write_database.go#L500-L566
-[history]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.6/docu/user/aas_api_v3_2.md#history-configuration
+[reconcile]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.8/internal/submodelrepository/persistence/submodel_element_reconciliation.go#L43-L107
+[patcher]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.8/internal/common/model/model_value_only_decoder.go#L147-L206
+[tx]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.8/internal/submodelrepository/persistence/submodel_element_write_database.go#L504-L570
+[history]: https://github.com/eclipse-basyx/basyx-go-components/blob/v1.1.8/docu/user/aas_api_v3_2.md#history-configuration
 [aid]: https://raw.githubusercontent.com/admin-shell-io/submodel-templates/e629f8ecfa05253b0e3b3e9aa1e2307404855bdd/published/Asset%20Interfaces%20Description/1/2/IDTA%2002017_Submodel_Asset%20Interfaces%20Description.pdf
 [aimc]: https://raw.githubusercontent.com/admin-shell-io/submodel-templates/e629f8ecfa05253b0e3b3e9aa1e2307404855bdd/published/Asset%20Interfaces%20Mapping%20Configuration/2/0/1/IDTA%2002027_Submodel%20Asset%20Interfaces%20Mapping%20Configuration.pdf
