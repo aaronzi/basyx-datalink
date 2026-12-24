@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 the Eclipse BaSyx Authors
 SPDX-License-Identifier: MIT
 -->
 
-# DataQuality 2.0, a provisional BaSyx Submodel Template
+# DataQuality 1.0, a provisional BaSyx Submodel Template
 
 A stored 21.5 can outlive its publisher. Read the [companion instance][instance]
 and the operational Property through the AAS API. The companion holds a
@@ -77,7 +77,7 @@ operational submodels need no additions or edits.
 
 The Eclipse BaSyx DataLink project maintains the proposed identifiers in
 its GitHub namespace. Append the suffix below to
-`https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/`.
+`https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/`.
 Each semantic ID is an ExternalReference with one GlobalReference key.
 `Template` identifies the template object. Assign each instance a distinct
 global ID. Use a new version for incompatible changes. The identifiers
@@ -95,7 +95,7 @@ are names, with no lookup or dereferencing requirement.
 placeholder. Use a stable idShort such as `Meter`. Match the submodel ID,
 entry and target together. Reject duplicate targets, changed bindings
 and unrecognized structures. Descriptions, display names and proprietary
-Extensions cannot override these rules. Version 2.0 is closed to extra
+Extensions cannot override these rules. Version 1.0 is closed to extra
 children and snapshot members. Keep vendor diagnostics outside this model.
 
 Follow [Part 1 Reference and Key][ref], especially AASd-123, 125 and 128.
@@ -113,12 +113,11 @@ identifier can be indistinguishable from the original asset.
 
 ### Snapshot vocabulary
 
-Version 2.0 replaces the earlier 1.0 draft's string Property with native
-[Part 1 elements][elements]. Reprovision the companion and update readers
-together. Never reinterpret an old entry. A generic browser can inspect
+Each snapshot uses native [Part 1 elements][elements].
+A generic browser can inspect
 `Meter.Snapshot.Record.Current.ValidUntil` and discover its semantic ID.
 A consumer still needs the decision rules below. The example CLI prints
-a JSON summary for convenience. No Property contains a serialized record.
+a JSON summary for convenience.
 
 In the following tables each name is both a fixed idShort and a suffix
 in the namespace above. Use SubmodelElementCollections for groups and

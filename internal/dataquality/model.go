@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Package dataquality defines the provisional DataQuality 2.0 exchange format.
+// Package dataquality defines the provisional DataQuality 1.0 exchange format.
 package dataquality
 
 import (
@@ -16,7 +16,7 @@ import (
 )
 
 // Namespace separates this proposal from identifiers assigned by IDTA.
-const Namespace = "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/2/0/"
+const Namespace = "https://github.com/eclipse-basyx/basyx-datalink/semantics/DataQuality/1/0/"
 
 // Address names a Property by its globally identified submodel and exact path.
 type Address struct {
@@ -38,7 +38,7 @@ func isConcept(ref types.IReference, name string) bool {
 	return ref != nil && ref.Type() == types.ReferenceTypesExternalReference && len(ref.Keys()) == 1 && ref.Keys()[0].Type() == types.KeyTypesGlobalReference && ref.Keys()[0].Value() == Namespace+name
 }
 
-// Entries checks the closed 2.0 profile, including unique Property addresses.
+// Entries checks the closed 1.0 profile, including unique Property addresses.
 // AASd-128 uses a position after a list, even if the child has an idShort.
 func Entries(sm types.ISubmodel, id string) (map[string]Entry, bool) {
 	if sm == nil || sm.ID() != id || sm.KindOrDefault() != types.ModellingKindInstance || !semantic(sm, "Submodel") || len(sm.SubmodelElements()) == 0 || verification.Verify(sm, func(*verification.VerificationError) bool { return true }) {
