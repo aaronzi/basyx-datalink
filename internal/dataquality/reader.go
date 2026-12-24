@@ -188,7 +188,7 @@ func (s Snapshot) validObservation(o Observation, accepted bool) bool {
 		case s.Reason == "sourceFailure":
 			return o.ValidUntil.IsZero()
 		case s.Reason == "missingInput":
-			return o.ReceivedAt.IsZero() && o.ValidUntil.IsZero()
+			return o.Freshness == "unknown" && o.ReceivedAt.IsZero() && o.ValidUntil.IsZero()
 		}
 	}
 	// Waiting and calculation outcomes require the same input clocks as a

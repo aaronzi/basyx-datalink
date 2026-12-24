@@ -579,6 +579,16 @@ func TestReaderChecksPolicyRejections(t *testing.T) {
 	for _, reason := range []string{"missingQuality", "missingTimestamp", "inputSkew", "missingInput", "sourceFailure", "invalid"} {
 		check(s, reason, "unknown")
 	}
+	// A missing input cannot be fresh. Only consistent evidence lets the
+	// reader report expiry of the earlier success.
+	missing := s
+	missing.Current = dq.Observation{Quality: "Unknown", Freshness: "fresh", Inputs: []dq.Input{
+		{Quality: "Unknown", MaxSilence: s.Current.Inputs[0].MaxSilence},
+	}}
+	check(missing, "missingInput", "unknown")
+	missing.Current.Freshness = "unknown"
+	check(missing, "missingInput", "stale")
+
 	// A new rejection leaves the previous Good reading's deadline intact.
 	t0 := s.PublishedAt
 	good := s.Current

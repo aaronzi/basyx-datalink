@@ -192,6 +192,7 @@ of expiry. The reason vocabulary is `waiting` (no completed decision yet),
 
 Check suppression reasons in order. Bad or Uncertain takes precedence,
 then stale input, then source failure or missing input (no new deadline).
+For `missingInput`, require `unknown` freshness and no aggregate receipt.
 A missing, future or already expired source time under an enabled age
 limit blocks calculation even if the silence deadline is still ahead.
 This can explain a stale input. It cannot explain a waiting decision or
