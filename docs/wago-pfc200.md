@@ -351,6 +351,60 @@ We verified 113 distinct matches over 126 seconds after the restart
 request. All mappings resumed without manual changes to subscriptions,
 certificates or blocks.
 
+## 24-hour endurance run
+
+On 23–24 December 2026, stock DataLink 0.4.1 ran the same four mappings
+for 24 hours. **78,506 of 78,539 complete MQTT groups (99.958%)** matched
+all 27 raw and five calculated properties in a single AAS polling cycle
+within 1.5 seconds of the ninth message.
+
+An independent MQTT subscriber recorded 706,859 messages at QoS 1 with
+retain off. Each group started with `Voltage` and contained one message
+per signal. We excluded the eight messages of a final incomplete group.
+
+The monitor read the four submodels in sequence over 214,171 cycles.
+The median interval between cycle completions was 415.5 ms and the
+longest was 2.88 seconds. We replayed each 1.5-second window independently,
+including reads that fell in overlapping windows. The replay agreed with
+the live monitor on every complete group.
+
+All four mappings reported `running` in all 78,260 status checks. The
+monitor recorded no AAS or mapping API read errors. Across 1,438 Docker
+samples, DataLink, the broker and the AAS server kept the same start
+times and reported zero restarts. DataLink container memory peaked at
+31.02 MiB in those samples. It averaged 29.79 MiB in hours 12–18 and
+29.71 MiB in hours 18–24.
+
+### Intermediate value preservation
+
+For the 33 remaining groups we checked the five seconds before and after
+the ninth message. We counted a value only in its expected property.
+
+| What the AAS reads showed | Groups |
+| --- | ---: |
+| Each submodel matched in full, across different cycles | 14 |
+| Every expected value appeared, but at least one submodel never matched in full | 4 |
+| At least one expected value never appeared in that window | 15 |
+
+In five of the 15 groups, the only missing value was on the OPC UA
+path. Three involved voltage and two involved energy. For example,
+the MQTT and Modbus submodels showed 238, 234 and 230 V. The OPC UA
+reads went from 238 to 230 V. Two cycles matched the other 31 properties
+while OPC UA still showed 238 V.
+
+The comparison starts with groups the MQTT observer received. During
+a separate 5.50-second gap between MQTT voltage messages, the MQTT
+submodel stayed at 222 V while both OPC UA and Modbus showed 218, 214,
+250 and 246 V. Those four intermediate readings had no corresponding
+MQTT group to compare.
+
+These results measure agreement at read time. Values can repeat, and
+a short-lived update can fall between reads. Without a PLC sequence
+number and a trace of notifications and writes, we cannot distinguish
+a missed read from an update that never reached the AAS. This run used
+the default queues in 0.4.1. We did not test a larger OPC UA queue on
+this PLC.
+
 ## Limits
 
 These checks cover this PLC program, firmware and DataLink version.

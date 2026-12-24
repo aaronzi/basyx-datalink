@@ -187,7 +187,9 @@ DataLink writes all five results to `DerivedData`.
 
 Both views replay the same recorded sample with example hostnames.
 See the [WAGO test results](docs/wago-pfc200.md) for photos, matched
-readings and what happened when certificate checks failed.
+readings and what happened when certificate checks failed. The
+[24-hour endurance run](docs/wago-pfc200.md#24-hour-endurance-run)
+tracks memory use and shows which intermediate values appeared in the AAS.
 
 ## Device benchmarks
 
