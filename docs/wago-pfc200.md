@@ -401,15 +401,86 @@ MQTT group to compare.
 These results measure agreement at read time. Values can repeat, and
 a short-lived update can fall between reads. Without a PLC sequence
 number and a trace of notifications and writes, we cannot distinguish
-a missed read from an update that never reached the AAS. This run used
-the default queues in 0.4.1. We did not test a larger OPC UA queue on
-this PLC.
+a missed read from an update that never reached the AAS. This first run used
+the default queues in 0.4.1.
+
+## Second endurance run
+
+On 25–26 December 2026 we repeated the 24-hour test with the same
+controller, four mappings and 1.5-second comparison window. After four
+communication disruptions, the affected mappings recovered automatically.
+The share of groups that matched all 32 properties fell from **99.958%
+to 99.930%**.
+
+The second run used a local build of [commit 19e82f6](https://github.com/eclipse-basyx/basyx-datalink/commit/19e82f6dcc2a2c9f0016a72ee8efcebb27dca6b1).
+Only the OPC UA mapping used [ordered delivery](design.md#ordered-delivery-to-aas-properties).
+
+| Setting or observation | First run | Second run |
+| --- | ---: | ---: |
+| Requested OPC UA sampling interval | 500 ms | 200 ms |
+| Requested queue size per monitored item | 1 | 4 |
+| Delivery from OPC UA to AAS properties | Latest value | Ordered, 32 updates |
+| Complete MQTT groups evaluated | 78,539 | 78,537 |
+| All 32 properties matched in one cycle | 78,506 | 78,482 |
+| Unconfirmed groups | 33 | 55 |
+| Groups missing a value in the ±5 s window | 15 | 52 |
+| AAS polling cycles | 214,171 | 202,638 |
+| Median interval between cycle completions | 415.5 ms | 435.2 ms |
+| Mean DataLink memory in the final 12 hours | 29.75 MiB | 29.27 MiB |
+| Peak sampled DataLink memory | 31.02 MiB | 31.20 MiB |
+
+In the second run the observer recorded 706,853 MQTT messages. Eight
+arrived before the first `Voltage` message and three formed an incomplete
+group later in the run. Of the 78,538 complete groups, the last arrived
+with only 79 ms left. It had no match before shutdown, so we excluded it from
+the rate. Neither run recorded a container restart or an AAS or mapping
+API read error.
+
+In 12 of the 52 groups with a value absent from the wider window, only
+one OPC UA value was missing. The first run had five such groups.
+The server can revise the requested sampling interval and queue size.
+The build, settings and communication conditions changed together, so
+these results cannot isolate the effect of any one change.
+
+### Recovery after communication gaps
+
+On 25 December, 45 of the 55 unconfirmed groups fell within 41 minutes.
+During that period Modbus TCP reads timed out four times. The OPC UA
+watchdog also timed out during the first incident. The affected mappings
+returned to `running` without operator intervention.
+
+| Incident in time order | Gap between MQTT voltage messages | Ordered queue overflows in the surrounding minute | Time to a fresh match |
+| --- | ---: | ---: | ---: |
+| 1 | 11.87 s | 33 | 4.26 s |
+| 2 | 6.31 s | 4 | 1.59 s |
+| 3 | 6.11 s | 0 | 1.37 s |
+| 4 | 6.64 s | 5 | 1.39 s |
+
+We started the timer when the last affected mapping reported `running`.
+We then looked for a new MQTT group that began after that status change.
+The timer stopped at the end of the first AAS read cycle that matched
+such a group across all 32 properties. These times exclude the outage.
+
+After the longest voltage gap, the MQTT observer received ten complete
+groups in 87 ms. About 0.6 s later the OPC UA mapping had 29 updates
+queued. We did not record individual OPC UA notifications or establish
+the cause of the gaps.
+
+The 32 slots in DataLink's ordered queue cover all nine OPC UA signals
+and include the update being written. We sampled
+`datalink_queue_overflows_total` about once a minute in the second run
+only. The counter recorded 42 updates that DataLink could not admit
+because the queue was full. It counts individual updates across the
+mapping. Each MQTT group represents nine values. During the third
+incident's sampling interval, five groups went unconfirmed even though
+the counter did not increase.
 
 ## Limits
 
-These checks cover this PLC program, firmware and DataLink version.
-Each recovery test ran once. The timings include PLC startup, network
-and service delays where applicable. They do not predict a worst case.
+These checks cover this PLC program, firmware and the two DataLink builds
+described above. Each controlled recovery test ran once. The timings
+include PLC startup, network and service delays where applicable. They
+do not predict a worst case.
 
 The PLC certificate change required a reboot. We measured 47 seconds of
 port downtime and started stock DataLink after the new certificate was
