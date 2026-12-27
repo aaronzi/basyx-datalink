@@ -5,6 +5,7 @@
 package luasandbox
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -135,6 +136,38 @@ func TestDeadlineReply(t *testing.T) {
 		_, err := decodeReply(encodeDeadline(time.Millisecond, cpu), limits, time.Second)
 		if err == nil || !strings.Contains(err.Error(), "roundTrip=1s workerElapsed=1ms workerCPU="+want+" ") {
 			t.Errorf("CPU time %s: %v", cpu, err)
+		}
+	}
+}
+
+func TestDeadlineReplyRacesWatchdog(t *testing.T) {
+	l := limits
+	l.Timeout = 100 * time.Millisecond
+	var frame bytes.Buffer
+	if err := writeFrame(&frame, encodeDeadline(l.Timeout, 5*time.Nanosecond)); err != nil {
+		t.Fatal(err)
+	}
+	// A short read must not turn a missing CPU measurement into zero.
+	partial, err := readFrame(bytes.NewReader(frame.Bytes()[:frame.Len()-1]), maxReply)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("short read: %v", err)
+	}
+	complete, err := readFrame(&frame, maxReply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		reply []byte
+		want  string
+	}{
+		"complete": {complete, "workerElapsed=100ms workerCPU=5ns"},
+		"partial":  {partial, "workerElapsed=unavailable workerCPU=unavailable"},
+		"other":    {encodeReply(nil, errors.New("private")), "workerElapsed=unavailable workerCPU=unavailable"},
+	} {
+		got := l.watchdogError(tc.reply, 201*time.Millisecond)
+		want := "lua: worker response deadline exceeded (watchdog 200ms, lua.timeout 100ms) roundTrip=201ms " + tc.want + " workerTerminated=true"
+		if got.Error() != want {
+			t.Errorf("%s: got %v, want %s", name, got, want)
 		}
 	}
 }

@@ -2231,8 +2231,9 @@ Studio's ADR 0055 keeps live device access out of Studio.
   carries the same error and plan ID. On an execution timeout the worker
   reports elapsed time (`workerElapsed`) and process CPU time (`workerCPU`,
   user and system across all threads) from receipt of the request through
-  evaluation. Both are `unavailable` without a reply, as is CPU time when
-  the system cannot supply it.
+  evaluation. If the watchdog fires as the reply arrives, DataLink keeps
+  the timings from a complete timeout reply. Without one both are
+  `unavailable`, as is CPU time when the system cannot supply it.
 * Metrics, with OpenTelemetry's instruments and its Prometheus exporter, at
   `GET /metrics` on `metrics.listen`:
   * `datalink_plans{state}`, the plans on this replica by state;

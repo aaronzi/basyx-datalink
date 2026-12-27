@@ -104,9 +104,7 @@ func (w *Workers) run(ctx context.Context, source string, limits Limits, sources
 		case ctx.Err() != nil:
 			return nil, fmt.Errorf("lua: %w", ctx.Err())
 		case errors.Is(err, errOverrun):
-			return nil, fmt.Errorf("lua: worker response deadline exceeded (watchdog %s, lua.timeout %s) "+
-				"roundTrip=%s workerElapsed=unavailable workerCPU=unavailable workerTerminated=true",
-				limits.watchdog(), limits.Timeout, roundTrip)
+			return nil, limits.watchdogError(reply, roundTrip)
 		}
 		w.log.Debug("a Lua worker process ended", "error", err, "reason", reason)
 		// What earlier evaluations left in a used worker, or its death while
@@ -119,6 +117,13 @@ func (w *Workers) run(ctx context.Context, source string, limits Limits, sources
 }
 
 func (l Limits) watchdog() time.Duration { return 2 * l.Timeout }
+
+func (l Limits) watchdogError(reply []byte, roundTrip time.Duration) error {
+	elapsed, cpu, _ := decodeDeadline(reply)
+	return fmt.Errorf("lua: worker response deadline exceeded (watchdog %s, lua.timeout %s) "+
+		"roundTrip=%s workerElapsed=%s workerCPU=%s workerTerminated=true",
+		l.watchdog(), l.Timeout, roundTrip, elapsed, cpu)
+}
 
 func (w *Workers) takeIdle() (*worker, bool) {
 	w.mu.Lock()
@@ -309,6 +314,8 @@ func readFrame(r io.Reader, limit uint32) ([]byte, error) {
 		return nil, fmt.Errorf("a message of %d bytes, more than %d", n, limit)
 	}
 	b := make([]byte, n)
-	_, err := io.ReadFull(r, b)
-	return b, err
+	if _, err := io.ReadFull(r, b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }

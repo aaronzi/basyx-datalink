@@ -67,6 +67,23 @@ func encodeDeadline(elapsed, cpu time.Duration) []byte {
 	return binary.AppendUvarint(b, uint64(cpu))
 }
 
+// A complete deadline reply can arrive just as the watchdog fires.
+func decodeDeadline(b []byte) (elapsed, cpu string, ok bool) {
+	const missing = "unavailable"
+	if len(b) == 0 || b[0] != replyDeadline {
+		return missing, missing, false
+	}
+	d := decoder{b: b[1:]}
+	wall, used := time.Duration(d.uint()), time.Duration(d.uint())
+	if d.err != nil || len(d.b) != 0 || wall < 0 {
+		return missing, missing, false
+	}
+	if used < 0 {
+		return wall.String(), missing, true
+	}
+	return wall.String(), used.String(), true
+}
+
 func decodeReply(b []byte, limits Limits, roundTrip time.Duration) (map[string]any, error) {
 	if len(b) == 0 {
 		return nil, errMessage
@@ -77,17 +94,13 @@ func decodeReply(b []byte, limits Limits, roundTrip time.Duration) (map[string]a
 		results, _ := d.value().(map[string]any)
 		return results, d.err
 	case replyDeadline:
-		elapsed, cpu := time.Duration(d.uint()), time.Duration(d.uint())
-		if d.err != nil || len(d.b) != 0 || elapsed < 0 {
+		elapsed, cpu, ok := decodeDeadline(b)
+		if !ok {
 			return nil, errMessage
-		}
-		cpuTime := "unavailable"
-		if cpu >= 0 {
-			cpuTime = cpu.String()
 		}
 		return nil, fmt.Errorf("lua: execution deadline exceeded (lua.timeout %s, watchdog %s) "+
 			"roundTrip=%s workerElapsed=%s workerCPU=%s workerTerminated=false",
-			limits.Timeout, limits.watchdog(), roundTrip, elapsed, cpuTime)
+			limits.Timeout, limits.watchdog(), roundTrip, elapsed, cpu)
 	case replyScriptError:
 		return nil, &ScriptError{errors.New(d.string())}
 	}
