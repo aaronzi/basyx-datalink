@@ -90,19 +90,21 @@ func (w *Workers) run(ctx context.Context, source string, limits Limits, sources
 				return nil, fmt.Errorf("lua: start a worker process: %w", err)
 			}
 		}
-		reply, err := p.evaluate(ctx, 2*limits.Timeout, request)
+		start := time.Now()
+		reply, err := p.evaluate(ctx, limits.watchdog(), request)
+		roundTrip := time.Since(start)
 		if err == nil {
 			w.mu.Lock()
 			w.idle = append(w.idle, p)
 			w.mu.Unlock()
-			return decodeReply(reply)
+			return decodeReply(reply, limits, roundTrip)
 		}
 		reason := p.stop()
 		switch {
 		case ctx.Err() != nil:
 			return nil, fmt.Errorf("lua: %w", ctx.Err())
 		case errors.Is(err, errOverrun):
-			return nil, fmt.Errorf("lua: a library function ran past the time limit of %s", limits.Timeout)
+			return nil, limits.watchdogError(reply, roundTrip)
 		}
 		w.log.Debug("a Lua worker process ended", "error", err, "reason", reason)
 		// What earlier evaluations left in a used worker, or its death while
@@ -112,6 +114,15 @@ func (w *Workers) run(ctx context.Context, source string, limits Limits, sources
 		}
 		used = false
 	}
+}
+
+func (l Limits) watchdog() time.Duration { return 2 * l.Timeout }
+
+func (l Limits) watchdogError(reply []byte, roundTrip time.Duration) error {
+	elapsed, cpu, _ := decodeDeadline(reply)
+	return fmt.Errorf("lua: worker response deadline exceeded (watchdog %s, lua.timeout %s) "+
+		"roundTrip=%s workerElapsed=%s workerCPU=%s workerTerminated=true",
+		l.watchdog(), l.Timeout, roundTrip, elapsed, cpu)
 }
 
 func (w *Workers) takeIdle() (*worker, bool) {
@@ -253,6 +264,7 @@ func serve(memory string, stdin io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		start, cpu := time.Now(), processCPU()
 		source, limits, sources, err := decodeRequest(request)
 		if err != nil {
 			return err
@@ -268,7 +280,20 @@ func serve(memory string, stdin io.Reader, out io.Writer) error {
 			}
 			scripts[source] = s
 		}
-		if err := writeFrame(out, encodeReply(s.run(context.Background(), sources))); err != nil {
+		// The cache is keyed by source. Limits belong to the current request.
+		s.limits = limits
+		results, err := s.run(context.Background(), sources)
+		var reply []byte
+		if errors.Is(err, context.DeadlineExceeded) {
+			elapsed := time.Since(start)
+			if cpu >= 0 {
+				cpu = processCPU() - cpu
+			}
+			reply = encodeDeadline(elapsed, cpu)
+		} else {
+			reply = encodeReply(results, err)
+		}
+		if err := writeFrame(out, reply); err != nil {
 			return err
 		}
 	}
@@ -289,6 +314,8 @@ func readFrame(r io.Reader, limit uint32) ([]byte, error) {
 		return nil, fmt.Errorf("a message of %d bytes, more than %d", n, limit)
 	}
 	b := make([]byte, n)
-	_, err := io.ReadFull(r, b)
-	return b, err
+	if _, err := io.ReadFull(r, b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }

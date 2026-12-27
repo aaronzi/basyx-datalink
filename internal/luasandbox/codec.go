@@ -16,11 +16,12 @@ import (
 // The messages between DataLink and its workers. JSON would lose NaN, the
 // infinities and strings that are not UTF-8, which devices deliver.
 
-// The kinds of a reply: the results, an error, or the error of a ScriptError.
+// The kinds of a reply. Only an execution deadline carries worker timings.
 const (
 	replyResults = iota
 	replyError
 	replyScriptError
+	replyDeadline
 )
 
 func encodeRequest(source string, limits Limits, sources map[string]any) ([]byte, error) {
@@ -61,7 +62,29 @@ func encodeReply(results map[string]any, err error) []byte {
 	return appendString([]byte{kind}, text)
 }
 
-func decodeReply(b []byte) (map[string]any, error) {
+func encodeDeadline(elapsed, cpu time.Duration) []byte {
+	b := binary.AppendUvarint([]byte{replyDeadline}, uint64(elapsed))
+	return binary.AppendUvarint(b, uint64(cpu))
+}
+
+// A complete deadline reply can arrive just as the watchdog fires.
+func decodeDeadline(b []byte) (elapsed, cpu string, ok bool) {
+	const missing = "unavailable"
+	if len(b) == 0 || b[0] != replyDeadline {
+		return missing, missing, false
+	}
+	d := decoder{b: b[1:]}
+	wall, used := time.Duration(d.uint()), time.Duration(d.uint())
+	if d.err != nil || len(d.b) != 0 || wall < 0 {
+		return missing, missing, false
+	}
+	if used < 0 {
+		return wall.String(), missing, true
+	}
+	return wall.String(), used.String(), true
+}
+
+func decodeReply(b []byte, limits Limits, roundTrip time.Duration) (map[string]any, error) {
 	if len(b) == 0 {
 		return nil, errMessage
 	}
@@ -70,6 +93,14 @@ func decodeReply(b []byte) (map[string]any, error) {
 	case replyResults:
 		results, _ := d.value().(map[string]any)
 		return results, d.err
+	case replyDeadline:
+		elapsed, cpu, ok := decodeDeadline(b)
+		if !ok {
+			return nil, errMessage
+		}
+		return nil, fmt.Errorf("lua: execution deadline exceeded (lua.timeout %s, watchdog %s) "+
+			"roundTrip=%s workerElapsed=%s workerCPU=%s workerTerminated=false",
+			limits.Timeout, limits.watchdog(), roundTrip, elapsed, cpu)
 	case replyScriptError:
 		return nil, &ScriptError{errors.New(d.string())}
 	}
