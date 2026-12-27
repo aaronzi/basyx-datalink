@@ -283,9 +283,9 @@ func TestWorkIsBounded(t *testing.T) {
 		"long literal":           {steps, `string.rep("a", 4000):find("a*" .. string.rep("a", 2000) .. "b")`, "too many steps"},
 		"wide set":               {steps, `string.rep("a", 2^20):find("[" .. string.rep("b", 4090) .. "]")`, "too many steps"},
 		"gmatch":                 {steps, `string.gmatch(string.rep("a", 5000), "a*a*a*b")()`, "too many steps"},
-		"gsub with Go function":  {short, `(function() local t = setmetatable({}, { __index = table.concat }); for i = 1, 100000 do t[i] = "" end; return string.gsub(string.rep("a", 20000), "x*", t) end)()`, "deadline exceeded"},
-		"sort with Go function":  {short, `(function() local a = string.rep("a", 2^20); local t = {}; for i = 1, 2000 do t[i] = (i % 2 == 0) and a or a .. "b" end; table.sort(t, string.upper) end)()`, "deadline exceeded"},
-		"format with __tostring": {short, `(function() local t = setmetatable({}, { __tostring = table.concat }); for i = 1, 100000 do t[i] = "" end; local a = {}; for i = 1, 20000 do a[i] = t end; return string.format(string.rep("%s", 20000), unpack(a)) end)()`, "deadline exceeded"},
+		"gsub with Go function":  {short, `(function() local t = setmetatable({}, { __index = table.concat }); for i = 1, 100000 do t[i] = "" end; return string.gsub(string.rep("a", 20000), "x*", t) end)()`, "execution deadline exceeded"},
+		"sort with Go function":  {short, `(function() local a = string.rep("a", 2^20); local t = {}; for i = 1, 2000 do t[i] = (i % 2 == 0) and a or a .. "b" end; table.sort(t, string.upper) end)()`, "execution deadline exceeded"},
+		"format with __tostring": {short, `(function() local t = setmetatable({}, { __tostring = table.concat }); for i = 1, 100000 do t[i] = "" end; local a = {}; for i = 1, 20000 do a[i] = t end; return string.format(string.rep("%s", 20000), unpack(a)) end)()`, "execution deadline exceeded"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			script, err := Compile("function aimc_main(s) local x = "+c.source+" return {} end", c.limits)
