@@ -292,6 +292,54 @@ end`, luasandbox.Limits{Workers: workers, Timeout: time.Second, CallStackSize: 6
 	}
 }
 
+func TestLuaTimeoutDiagnostics(t *testing.T) {
+	telemetrytest.Start()
+	var log logBuffer
+	logger := slog.New(slog.NewJSONHandler(&log, nil))
+	workers := luasandbox.NewWorkers(1, 0, logger)
+	defer workers.Close()
+	script, err := luasandbox.Compile(`function aimc_main(s)
+  if s.x then while true do end end
+  return { out = "private result" }
+end`, luasandbox.Limits{Workers: workers, Timeout: 100 * time.Millisecond, CallStackSize: 64, RegistryMaxSize: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := plan.Plan{ID: "timeout#0", Fingerprint: "timeout", Script: script,
+		Sources: []plan.Source{{ID: "x"}}, Sinks: []plan.Sink{{ID: "out"}}}
+	sources, sinks := &fakeSources{}, newSinks()
+	s := NewSupervisor(sources, sinks, logger)
+	defer s.StopAll()
+	s.Apply(t.Context(), []plan.Plan{p})
+	waitFor(t, "subscription", sources.subscribed)
+	sources.push("private input")
+	waitFor(t, "timeout", func() bool { return s.Status()[0].State == "failing" })
+	message := s.Status()[0].Error
+	if !strings.Contains(message, "execution deadline exceeded") || !strings.Contains(message, "roundTrip=") {
+		t.Fatalf("got %q", message)
+	}
+	sources.push(false)
+	waitFor(t, "recovery", func() bool { return s.Status()[0].State == "running" && sinks.get("out") == "private result" })
+	var found bool
+	for line := range strings.Lines(log.String()) {
+		var record struct{ Plan, Error string }
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Plan == p.ID && record.Error == message {
+			found = true
+		}
+	}
+	if !found || strings.Contains(log.String(), "private") {
+		t.Errorf("log: %s", log.String())
+	}
+	if !slices.ContainsFunc(telemetrytest.Spans("evaluate"), func(span sdktrace.ReadOnlySpan) bool {
+		return slices.Contains(span.Attributes(), attribute.String("datalink.plan", p.ID)) && span.Status().Description == message
+	}) {
+		t.Errorf("no evaluation span for %s with %q", p.ID, message)
+	}
+}
+
 func TestRunnerPairsByID(t *testing.T) {
 	p := plan.Plan{
 		ID: "aimc#1", Fingerprint: "fp",

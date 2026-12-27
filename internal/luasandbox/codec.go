@@ -16,11 +16,12 @@ import (
 // The messages between DataLink and its workers. JSON would lose NaN, the
 // infinities and strings that are not UTF-8, which devices deliver.
 
-// The kinds of a reply: the results, an error, or the error of a ScriptError.
+// The kinds of a reply. Only an execution deadline carries worker timings.
 const (
 	replyResults = iota
 	replyError
 	replyScriptError
+	replyDeadline
 )
 
 func encodeRequest(source string, limits Limits, sources map[string]any) ([]byte, error) {
@@ -61,7 +62,12 @@ func encodeReply(results map[string]any, err error) []byte {
 	return appendString([]byte{kind}, text)
 }
 
-func decodeReply(b []byte) (map[string]any, error) {
+func encodeDeadline(elapsed, cpu time.Duration) []byte {
+	b := binary.AppendUvarint([]byte{replyDeadline}, uint64(elapsed))
+	return binary.AppendUvarint(b, uint64(cpu))
+}
+
+func decodeReply(b []byte, limits Limits, roundTrip time.Duration) (map[string]any, error) {
 	if len(b) == 0 {
 		return nil, errMessage
 	}
@@ -70,6 +76,18 @@ func decodeReply(b []byte) (map[string]any, error) {
 	case replyResults:
 		results, _ := d.value().(map[string]any)
 		return results, d.err
+	case replyDeadline:
+		elapsed, cpu := time.Duration(d.uint()), time.Duration(d.uint())
+		if d.err != nil || len(d.b) != 0 || elapsed < 0 {
+			return nil, errMessage
+		}
+		cpuTime := "unavailable"
+		if cpu >= 0 {
+			cpuTime = cpu.String()
+		}
+		return nil, fmt.Errorf("lua: execution deadline exceeded (lua.timeout %s, watchdog %s) "+
+			"roundTrip=%s workerElapsed=%s workerCPU=%s workerTerminated=false",
+			limits.Timeout, limits.watchdog(), roundTrip, elapsed, cpuTime)
 	case replyScriptError:
 		return nil, &ScriptError{errors.New(d.string())}
 	}

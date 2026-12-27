@@ -7,6 +7,7 @@ package luasandbox
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"math"
 	"reflect"
@@ -117,8 +118,23 @@ func TestBrokenMessages(t *testing.T) {
 		}
 	}
 	for _, b := range []string{"", "\x00", "\x00m\xff\xff\xff\xff\x0f", "\x00?"} {
-		if _, err := decodeReply([]byte(b)); err == nil {
+		if _, err := decodeReply([]byte(b), limits, 0); err == nil {
 			t.Errorf("read the reply %q", b)
+		}
+	}
+}
+
+func TestDeadlineReply(t *testing.T) {
+	reply := encodeDeadline(time.Millisecond, -1)
+	for i := range reply {
+		if _, err := decodeReply(reply[:i], limits, time.Second); !errors.Is(err, errMessage) {
+			t.Errorf("deadline reply cut after %d bytes: %v", i, err)
+		}
+	}
+	for cpu, want := range map[time.Duration]string{-1: "unavailable", 0: "0s", time.Microsecond: "1µs"} {
+		_, err := decodeReply(encodeDeadline(time.Millisecond, cpu), limits, time.Second)
+		if err == nil || !strings.Contains(err.Error(), "roundTrip=1s workerElapsed=1ms workerCPU="+want+" ") {
+			t.Errorf("CPU time %s: %v", cpu, err)
 		}
 	}
 }
@@ -135,22 +151,68 @@ func TestRepliesAreBounded(t *testing.T) {
 	}
 }
 
-// TestOverrunEndsWorker: the time limit can not interrupt a library function
-// or the growth of a table, so the worker is ended, and the next evaluation
-// gets another.
-func TestOverrunEndsWorker(t *testing.T) {
+func TestExecutionDeadlineKeepsWorker(t *testing.T) {
 	w, l := newWorkers(t, 1)
-	short := l
-	short.Timeout = 10 * time.Millisecond
-	_, err := eval(t, `function aimc_main(s) local t = {} t[67108863] = 1 return {} end`, short, nil)
-	if err == nil || !strings.Contains(err.Error(), "past the time limit of 10ms") {
+	l.Timeout = time.Second
+	const source = `function aimc_main(s)
+  if s.x then while true do end end
+  return { x = "private result" }
+end`
+	if _, err := eval(t, source, l, nil); err != nil {
+		t.Fatal(err)
+	}
+	p := w.idle[0]
+	l.Timeout = 100 * time.Millisecond // same cached code, different limit
+	_, err := eval(t, source, l, map[string]any{"x": "private value"})
+	if err == nil || !strings.HasPrefix(err.Error(), "lua: execution deadline exceeded (lua.timeout 100ms, watchdog 200ms)") {
 		t.Fatalf("got %v", err)
 	}
-	if len(w.idle) != 0 {
+	for _, field := range []string{"roundTrip=", "workerElapsed=", "workerCPU=", "workerTerminated=false"} {
+		if !strings.Contains(err.Error(), field) {
+			t.Errorf("missing %s in %v", field, err)
+		}
+	}
+	if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "workerElapsed=unavailable") {
+		t.Errorf("got %v", err)
+	}
+	if processCPU() >= 0 && strings.Contains(err.Error(), "workerCPU=unavailable") {
+		t.Errorf("missing worker CPU time: %v", err)
+	}
+	if r, err := eval(t, source, l, nil); err != nil || r["x"] != "private result" || w.idle[0] != p {
+		t.Fatalf("expected recovery on the same worker, got %v, %v", r, err)
+	}
+}
+
+func TestOverrunEndsWorker(t *testing.T) {
+	w, l := newWorkers(t, 1)
+	if _, err := eval(t, echo, l, nil); err != nil {
+		t.Fatal(err)
+	}
+	p := w.idle[0]
+	// Drop the request so the worker cannot reply or hit its own deadline.
+	p.in = struct {
+		io.Writer
+		io.Closer
+	}{io.Discard, p.in}
+	short := l
+	short.Timeout = 10 * time.Millisecond
+	_, err := eval(t, echo, short, map[string]any{"x": "private value"})
+	if err == nil || !strings.HasPrefix(err.Error(), "lua: worker response deadline exceeded (watchdog 20ms, lua.timeout 10ms)") {
+		t.Fatalf("got %v", err)
+	}
+	for _, field := range []string{"roundTrip=", "workerElapsed=unavailable", "workerCPU=unavailable", "workerTerminated=true"} {
+		if !strings.Contains(err.Error(), field) {
+			t.Errorf("missing %s in %v", field, err)
+		}
+	}
+	if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "function") {
+		t.Errorf("got %v", err)
+	}
+	if len(w.idle) != 0 || p.cmd.ProcessState == nil {
 		t.Error("the worker is still in use")
 	}
-	if r, err := eval(t, echo, l, map[string]any{"x": 1.0}); err != nil || r["x"] != 1.0 {
-		t.Fatalf("got %v, %v", r, err)
+	if r, err := eval(t, echo, l, map[string]any{"x": 1.0}); err != nil || r["x"] != 1.0 || w.idle[0] == p {
+		t.Fatalf("expected recovery on a new worker, got %v, %v", r, err)
 	}
 }
 
@@ -180,7 +242,7 @@ func TestCancelEndsEvaluation(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 { // one runs and one waits for the worker
 		wg.Go(func() {
-			if _, err := s.Run(ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
+			if _, err := s.Run(ctx, nil); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "lua.timeout") {
 				t.Errorf("got %v", err)
 			}
 		})

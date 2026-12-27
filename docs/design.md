@@ -1201,9 +1201,12 @@ The sandbox:
   `registryMaxSize`.
 * A transformation longer than 64 KiB is an error of the mapping, since
   gopher-lua's parser and compiler recurse once per nesting level.
-* An evaluation that has not returned after twice `lua.timeout` is inside a
-  Go function that the time limit can not interrupt. Its worker process is
-  ended, as is that of a plan that stops.
+* If the worker reports an execution deadline at `lua.timeout`, it can
+  serve the next evaluation. A separate watchdog in DataLink allows twice
+  `lua.timeout` for writing the request and receiving the reply. It starts
+  after worker startup. If it expires, DataLink ends the worker, as it
+  does when the plan stops. A missing reply tells us neither which function
+  ran nor what delayed the response.
 
 gopher-lua can not limit the memory of the tables and strings a script
 allocates, and a loop of `s = s .. s` reaches gigabytes within the timeout.
@@ -2222,6 +2225,14 @@ Studio's ADR 0055 keeps live device access out of Studio.
   text is cut to 1 KiB, since a transformation can raise an error of any
   size, and decoding errors name the type and length of a value rather
   than quote it.
+  A Lua timeout identifies the execution deadline or the worker response
+  deadline, both limits, the parent round trip (`roundTrip`) and whether
+  DataLink ended the worker (`workerTerminated`). The evaluation span
+  carries the same error and plan ID. On an execution timeout the worker
+  reports elapsed time (`workerElapsed`) and process CPU time (`workerCPU`,
+  user and system across all threads) from receipt of the request through
+  evaluation. Both are `unavailable` without a reply, as is CPU time when
+  the system cannot supply it.
 * Metrics, with OpenTelemetry's instruments and its Prometheus exporter, at
   `GET /metrics` on `metrics.listen`:
   * `datalink_plans{state}`, the plans on this replica by state;
