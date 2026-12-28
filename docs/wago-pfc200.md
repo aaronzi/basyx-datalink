@@ -415,20 +415,6 @@ to 99.930%**.
 The second run used a local build of [commit 19e82f6](https://github.com/eclipse-basyx/basyx-datalink/commit/19e82f6dcc2a2c9f0016a72ee8efcebb27dca6b1).
 Only the OPC UA mapping used [ordered delivery](design.md#ordered-delivery-to-aas-properties).
 
-| Setting or observation | First run | Second run |
-| --- | ---: | ---: |
-| Requested OPC UA sampling interval | 500 ms | 200 ms |
-| Requested queue size per monitored item | 1 | 4 |
-| Delivery from OPC UA to AAS properties | Latest value | Ordered, 32 updates |
-| Complete MQTT groups evaluated | 78,539 | 78,537 |
-| All 32 properties matched in one cycle | 78,506 | 78,482 |
-| Unconfirmed groups | 33 | 55 |
-| Groups missing a value in the ±5 s window | 15 | 52 |
-| AAS polling cycles | 214,171 | 202,638 |
-| Median interval between cycle completions | 415.5 ms | 435.2 ms |
-| Mean DataLink memory in the final 12 hours | 29.75 MiB | 29.27 MiB |
-| Peak sampled DataLink memory | 31.02 MiB | 31.20 MiB |
-
 In the second run the observer recorded 706,853 MQTT messages. Eight
 arrived before the first `Voltage` message and three formed an incomplete
 group later in the run. Of the 78,538 complete groups, the last arrived
@@ -466,18 +452,167 @@ groups in 87 ms. About 0.6 s later the OPC UA mapping had 29 updates
 queued. We did not record individual OPC UA notifications or establish
 the cause of the gaps.
 
-The 32 slots in DataLink's ordered queue cover all nine OPC UA signals
-and include the update being written. We sampled
-`datalink_queue_overflows_total` about once a minute in the second run
-only. The counter recorded 42 updates that DataLink could not admit
+In run 2, the 32 slots in DataLink's ordered queue covered all nine
+OPC UA signals and included the update being written. We sampled
+`datalink_queue_overflows_total` about once a minute from the second run
+onward. It recorded 42 updates in run 2 that DataLink could not admit
 because the queue was full. It counts individual updates across the
 mapping. Each MQTT group represents nine values. During the third
 incident's sampling interval, five groups went unconfirmed even though
 the counter did not increase.
 
+## Comparing four 24-hour runs
+
+In run 4, the AAS writes from the OPC UA mapping matched all 511,397
+changes observed over MQTT in order per signal. The monitor still
+could not confirm 468 complete groups within 1.5 seconds.
+A polling cycle checks whether 32 properties agree when read. A trace
+can also show updates between reads.
+
+Runs 2 and 3 used the same local build of `19e82f6`. On 26–27 December
+2026 we changed only the OPC UA mapping's ordered queue capacity from
+32 to 128. On 27–28 December we kept those settings and added tracing
+to DataLink and its OPC UA client (gopcua v0.9.5). This diagnostic build
+has its own timing and memory costs. We did not measure them separately.
+
+| Setting or observation | Run 1 | Run 2 | Run 3 | Run 4 |
+| --- | ---: | ---: | ---: | ---: |
+| DataLink | Stock 0.4.1 | `19e82f6` | `19e82f6` | `19e82f6` with tracing |
+| Requested OPC UA sampling interval | 500 ms | 200 ms | 200 ms | 200 ms |
+| Requested queue size per monitored item | 1 | 4 | 4 | 4 |
+| OPC UA delivery to the AAS | Latest value | Ordered, 32 | Ordered, 128 | Ordered, 128 |
+| Complete MQTT groups evaluated | 78,539 | 78,537 | 78,542 | 78,543 |
+| All 32 properties matched in one cycle | 78,506 | 78,482 | 78,458 | 78,075 |
+| Matched within 1.5 s | 99.958% | 99.930% | 99.893% | 99.404% |
+| Unconfirmed groups | 33 | 55 | 84 | 468 |
+| Most groups completed in 250 ms | 2 | 10 | 2 | 6 |
+| Peak ordered queue depth in status polls | N/A | 30 | 18 | 36 |
+| Ordered queue overflows | N/A | 42 | 0 | 0 |
+| AAS polling cycles | 214,171 | 202,638 | 205,705 | 209,201 |
+| Median interval between cycle completions | 415.5 ms | 435.2 ms | 432.4 ms | 427.1 ms |
+| Mean DataLink memory in the final 12 hours | 29.75 MiB | 29.27 MiB | 29.49 MiB | 41.29 MiB |
+| Peak sampled DataLink memory | 31.02 MiB | 31.20 MiB | 32.20 MiB | 55.82 MiB |
+| Mean sampled DataLink CPU | 2.13% | 2.27% | 2.30% | 2.83% |
+
+In run 4 the server granted **300 ms** sampling for all nine items,
+four entries per item and a 100 ms publishing interval. We did not
+record the negotiated settings in earlier runs. The ordered queue in
+DataLink is separate from the nine queues on the server.
+
+### What the polls could confirm
+
+Run 3 recorded 706,894 MQTT messages. Seven preceded the first
+`Voltage` message. The last complete group had only 143 ms left and
+only the block results matched before the cutoff. We excluded that
+group. Run 4 recorded 706,887 messages in complete groups and the last
+group matched before the cutoff. Replaying each 1.5-second window
+independently reproduced the monitor's classifications in both runs.
+
+For each unconfirmed group we also checked the five seconds before and
+after its ninth message. The rows below are mutually exclusive.
+
+| What appeared in the wider window | Run 1 | Run 2 | Run 3 | Run 4 |
+| --- | ---: | ---: | ---: | ---: |
+| All 32 properties matched in one cycle | 0 | 1 | 0 | 3 |
+| Each submodel matched in full across different cycles | 14 | 1 | 17 | 131 |
+| Every value appeared, but some submodels never matched in full | 4 | 1 | 13 | 65 |
+| At least one value never appeared in its property | 15 | 52 | 54 | 269 |
+
+In run 3, 27 groups missed the deadline only on the OPC UA path and
+lacked a single OPC UA value in the wider window. These involved voltage
+20 times and humidity seven times. Run 4 had 36 such groups. Only run 4
+recorded the individual writes.
+
+### How 234 V fell between reads
+
+In one run 4 group, the OPC UA submodel appeared to jump from 238 to
+230 V, just as in the first run. The trace showed what happened in
+run 4. Times are relative to the ninth MQTT message.
+
+| Elapsed time | Observation |
+| ---: | --- |
+| 1.014 s | The OPC UA client received 234 V. |
+| 1.396–1.404 s | The monitor read 238 V from the OPC UA submodel. |
+| 1.467 s | The AAS acknowledged the write of 234 V. |
+| 1.487 s | The AAS acknowledged the write of 230 V. |
+| 1.752–1.760 s | The monitor read 230 V. |
+
+The acknowledgements were 20 ms apart. They give no exact measure of
+how long 234 V was visible. We cannot reconstruct the first run's writes
+from this example.
+
+### Following each change through DataLink
+
+We used the first MQTT reading of each signal as its baseline. We
+skipped consecutive equal readings and counted a return to a previous
+value as a new change. We aligned the beginning and end of each sequence
+by value and time, then compared every change in order.
+
+| Signal | Changes per signal |
+| --- | ---: |
+| Voltage, current, active power, active energy, humidity and CO₂ | 78,542 each |
+| Temperature | 8,727 |
+| Error code and error name | 15,709 each |
+
+For each of the 511,397 changes, the decoded notification, callback,
+ordered queue admission and successful AAS write agreed in value and
+order within that signal. The trace covered the full day with no gaps
+in the recorded notification sequence numbers and no reported trace
+drops or OPC UA overflow flags.
+
+The trace began before the MQTT comparison and ended after it. Of
+511,452 notifications, 32 preceded the aligned baselines, nine supplied
+the baselines and 14 followed the observation period. One of those 14
+was still queued when the trace ended. All other notifications had a
+successful write response.
+
+This comparison starts with changes observed over MQTT. The PLC
+supplied no shared sequence number. Equal values, changes missed by
+both observers and changes before server sampling limit what we can
+infer. The trace covers only the OPC UA mapping. Across all mappings,
+the counters recorded 25 source replacements and 4,028 sink replacements
+in run 4. Those counters do not identify the affected signals.
+The comparison cannot establish that every PLC update reached every
+submodel or that a reader could observe all nine signals together.
+
+### Bursts, timeouts and recovery
+
+Run 3 had no degraded mapping transitions. Its longest interval between
+MQTT voltage messages was 2.44 s. Run 4 saw two longer gaps alongside
+Modbus read timeouts. The Modbus mapping recovered automatically.
+We timed fresh matches [as in run 2](#recovery-after-communication-gaps).
+
+| Voltage gap | MQTT groups received after the gap | Time from `running` to a fresh match |
+| ---: | --- | ---: |
+| 6.56 s | Six groups completed in 222 ms | 1.73 s |
+| 6.16 s | Five groups completed in 155 ms | 1.59 s |
+
+During the first burst the trace recorded 37 of 128 slots in use,
+one more than the highest status poll. The disturbances differed
+between runs. We cannot tell how a 32-slot queue would have handled
+these same events.
+
+The block mapping also reported three Lua timeouts in run 4. It
+returned to `running` after 0.84, 0.93 and 5.58 s respectively. The
+first error reported a context deadline. The other two named a library
+function and a 100 ms limit. That message came from the parent process
+waiting up to 200 ms for a worker response. It could not identify a
+slow function. [Issue #112](https://github.com/eclipse-basyx/basyx-datalink/issues/112)
+describes the problem. The build used here did not include the fix in
+[PR #113](https://github.com/eclipse-basyx/basyx-datalink/pull/113).
+
+The monitor recorded two AAS read timeouts in run 3 and four in run 4,
+plus one mapping API timeout in run 4. Intervals between polling loop
+starts exceeded two seconds twice in run 3 and 17 times in run 4.
+No read cycle finished in four unconfirmed windows in run 3 and
+17 in run 4. We retained four unconfirmed groups in run 3 that coincided
+with local preparation for run 4. Timing alone cannot establish a cause.
+The sampled start times and restart counts showed no container restarts
+in either run.
+
 ## Limits
 
-These checks cover this PLC program, firmware and the two DataLink builds
+These checks cover this PLC program, firmware and the DataLink builds
 described above. Each controlled recovery test ran once. The timings
 include PLC startup, network and service delays where applicable. They
 do not predict a worst case.

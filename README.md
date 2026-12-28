@@ -188,9 +188,9 @@ DataLink writes all five results to `DerivedData`.
 Both views replay the same recorded sample with example hostnames.
 See the [WAGO test results](docs/wago-pfc200.md) for photos, matched
 readings and what happened when certificate checks failed. The
-[comparison of two 24-hour runs](docs/wago-pfc200.md#second-endurance-run)
-shows how the mappings recovered after timeouts and how many updates
-DataLink rejected when its ordered queue filled.
+[comparison of four 24-hour runs](docs/wago-pfc200.md#comparing-four-24-hour-runs)
+shows how the mappings recovered after timeouts and how a 234 V update
+reached the AAS between two reads.
 
 ## Device benchmarks
 
