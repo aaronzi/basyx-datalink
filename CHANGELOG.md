@@ -6,6 +6,72 @@ SPDX-License-Identifier: MIT
 
 # Changelog
 
+## 0.5.0 (2026-12-28)
+
+DataLink can stop using a reading when its publisher falls silent, even
+if the connection stays up. The mappings API shows which inputs a result
+depends on and what DataLink last wrote.
+
+### Upgrading from 0.4.1
+
+The new settings need no changes to AIDs or AIMCs. The new limits and
+the DataQuality submodel are off by default. Check these changes even
+with the defaults.
+
+* If a device read fails, DataLink suppresses results that depend on that
+  input, even when Lua supplies a default. This also applies to
+  `POST /dry-run`. If DataLink cannot tell which inputs a Lua result uses,
+  it treats all inputs as dependencies. Test mappings that must keep
+  updating other outputs during a failure. See
+  [Output observations](docs/design.md#output-observations).
+* A change to an input can cancel a pending unordered device command
+  that used it, even when Lua returns no replacement. An ordered device
+  sequence without Lua needs all its inputs. A failure can stop the
+  remaining steps, including a reset. A send already in flight can finish.
+
+### New
+
+* `opcua.queueSize` sets how many changes DataLink asks the OPC UA server
+  to keep per monitored item (#102). The default is 1. The server can
+  revise the request. To queue changes after they reach DataLink, set
+  [ordered delivery](docs/design.md#ordered-delivery-to-aas-properties)
+  separately. See [Polling and Push](docs/design.md#polling-and-push).
+* The [mappings API](docs/design.md#source-observations) reports receipt
+  time and, for OPC UA, the source and server timestamps when available,
+  status code and severity (#93). A failed read appears in
+  `sourceFailures` and leaves the last usable reading intact. The new
+  `outputs` field separates the current decision from pending and
+  completed writes (#95).
+* Set [freshness](docs/design.md#source-freshness) per source in YAML
+  (#94). `maxSilence` limits the time between observations, including
+  repeated values. `maxSourceAge` requires a device timestamp. For
+  periodic plain MQTT messages, use `maxSilence` alone. A source that
+  reports only changes can stay quiet while healthy. An expired input
+  blocks dependent outputs until a usable reading arrives.
+* Set `outputPolicy` per sink to require Good quality (`requireGood`) or
+  limit the time between the oldest and newest input timestamps
+  (`maxInputSkew`) (#95). Only OPC UA supplies native quality. A missing
+  timestamp blocks an output with a skew limit.
+* An optional [DataQuality submodel](docs/data-quality.md) lets AAS
+  clients read a copy of a value with its quality and expiry information
+  (#96). This is a provisional BaSyx template. Provision a separate
+  submodel in a fixed repository and bind each entry to a mapping,
+  sink and target Property. Protect the copy as tightly as the original
+  before setting `dataQuality.allowValueCopy` to `true`. See the
+  [deployment steps](docs/data-quality.md#datalink-deployment).
+
+### Fixes
+
+* Lua timeout errors distinguish the execution deadline from the
+  worker response deadline (#112). The latter used to blame a library
+  function and report half the actual limit. The error now gives the
+  round trip, whether DataLink ended the worker and, when available,
+  worker elapsed and CPU times. See
+  [Observability](docs/design.md#observability).
+* When workers run Lua transformations, the main process releases its
+  copy of the compiled code after checking the mapping (#90). See the
+  [memory measurements](docs/design.md#lua-memory-with-1000-mappings).
+
 ## 0.4.1 (2026-12-23)
 
 DataLink's memory no longer grows over hours, and more OPC UA servers accept
